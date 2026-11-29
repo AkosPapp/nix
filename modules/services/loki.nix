@@ -431,9 +431,16 @@ in {
           loki.source.journal "read" {
             forward_to    = [loki.process.journal.receiver]
             relabel_rules = loki.relabel.journal.rules
-            // Persisted read cursor: without it every Alloy restart re-reads from "now" and
-            // the journal gap during a restart is lost.
-            path          = "/var/lib/alloy/positions-journal.yml"
+            // NO path: the empty default is journalctl's own directory resolution
+            // (persistent /var/log/journal + runtime /run merged). A positions-FILE
+            // path here made newTailer open it as a journal directory and fail
+            // every start: "failed to open journal in directory
+            // /var/lib/alloy/positions-journal.yml: no such file or directory"
+            // (measured 2026-11-30: the component sat unhealthy with
+            // target_lines_total=0 on hp for >=7 days - query_range over
+            // {job="systemd-journal"} empty - and akos01/legion5 the same way).
+            // Alloy persists no cursor either way; the tailer follows from the
+            // head of the live journal.
             labels        = {
               job  = "systemd-journal",
               host = "${config.networking.hostName}",

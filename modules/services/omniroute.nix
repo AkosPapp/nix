@@ -929,6 +929,20 @@ in {
         # the LIMITS row's memMax (3G) with ~1G slack for off-heap; keep the two
         # numbers coherent (limits.nix is the sizing owner - read the row here).
         OMNIROUTE_MEMORY_MB = "2048";
+        # The heap raise did NOT end the [HEALTHZ] "event loop stalled 18-190s"
+        # events: a CDP stack sample of the frozen loop caught `processTimers ->
+        # getUsage -> transform` - the background-services wheel (quota
+        # refreshes/health sweeps over every connection; upstream's own setting
+        # string: "disable all background services, including quota refreshes")
+        # spinning one core at 100% even between requests. Measured 2026-11-30:
+        # every PONG queued 26-55s behind it (direct futurelab: 0.25s) and the
+        # management API itself timed out. Nothing in the fleet uses /v1/batches
+        # or the live quota tiles (grep fleet-wide); re-enable if either ever
+        # lands. Detailed call logging (per-chunk synchronous parse, ~800 MB/day
+        # into call_logs/) went off the same day - DB keys
+        # detailedLogsEnabled/callLogPipelineEnabled=false, set through the app's
+        # own sqlite, which is why they are a comment here and not an env.
+        OMNIROUTE_DISABLE_BACKGROUND_SERVICES = "1";
       };
 
       environmentFiles = [secretsFile];
