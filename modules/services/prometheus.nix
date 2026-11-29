@@ -267,6 +267,23 @@ in {
       ];
     })
 
+    # prometheus 3.x exits 2/INVALIDARGUMENT on a REPEATED boolean flag (measured on
+    # akos01 2026-11-30: coroot's receiver flag + acceptRemoteWrite's receiver flag
+    # merged into a doubled --web.enable-remote-write-receiver and every activation of
+    # the hub died + rolled back). extraFlags is a list option, so any two modules can
+    # collide exactly like this; fail at eval instead.
+    (mkIf cfg.enable {
+      assertions = let
+        flags = config.services.prometheus.extraFlags;
+        dupes = lib.filter (f: builtins.length (lib.filter (g: g == f) flags) > 1) (lib.unique flags);
+      in [
+        {
+          assertion = dupes == [];
+          message = "services.prometheus.extraFlags carries a duplicate flag (${lib.concatStringsSep ", " dupes}): Prometheus refuses repeated boolean flags; make exactly one module the writer.";
+        }
+      ];
+    })
+
     # The single funnel: every contributor's scrapeJobs, host-stamped by the option's
     # apply, land in the generated prometheus.yml here. Nothing else may assign
     # services.prometheus.scrapeConfigs (the single-writer doctrine, cf. sshClient.blocks).

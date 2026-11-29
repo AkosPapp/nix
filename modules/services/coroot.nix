@@ -546,9 +546,15 @@ in {
       # Coroot also writes its own derived metrics back into this host's Prometheus
       # (POST /api/v1/write); without the remote-write receiver that endpoint 404s and
       # coroot floods its log with "failed to write: got 404 from prometheus" (seen live
-      # on akos01's first coroot boot, 2026-10-25). Idempotent: extraFlags merge as a list
-      # option, and a host without coroot keeps its default flag set.
-      services.prometheus.extraFlags = ["--web.enable-remote-write-receiver"];
+      # on akos01's first coroot boot, 2026-10-25). NOT idempotent the way this comment
+      # once claimed: prometheus 3.12 rejects a repeated boolean flag (status=2
+      # INVALIDARGUMENT - measured on akos01 2026-11-30, the duplicate with
+      # prometheus.nix's acceptRemoteWrite writer made every activation of the hub
+      # generation fail and roll back). The receiver is exactly one flag: skip ours
+      # where the hub module already ships it.
+      services.prometheus.extraFlags = lib.optionals (!config.MODULES.services.prometheus.acceptRemoteWrite) [
+        "--web.enable-remote-write-receiver"
+      ];
 
       MODULES.networking.traefik.enable = true;
       MODULES.networking.traefik.services.coroot = "127.0.0.1:${toString config.PORTS.coroot}";
