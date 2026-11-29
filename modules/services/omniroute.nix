@@ -349,16 +349,21 @@
       extraApiKeySecrets = ["futurelab_api_key2" "futurelab_api_key3"];
       seedModels = ["futurelab/qwen3.8-flash-next"];
       # Owner ask 2026-11-13: never more than FOUR outbound requests to futurelab at
-      # once, fleet-wide through this gateway. Excess inbound traffic queues (is
-      # batched) inside OmniRoute rather than spilling past the cap - and it waits the
-      # LONGEST the management API allows (queueMaxWaitMs: the zod schema rejects
-      # >120000 outright, measured 2026-11-13) instead of the upstream 30s default, so
-      # a harness survives a busy slot rather than seeing a 429. The gateway's
-      # /v1/batches API is exposed on the same public funnel route (PathPrefix + the
-      # /v1/:path* rewrite) and its items dispatch back through loopback
-      # /v1/chat/completions, so batched traffic rides the SAME limiter: the cap holds
-      # for it too.
-      maxConcurrent = 4;
+      # once, fleet-wide through this gateway.
+      # Owner call 2026-11-29 (REVERSES the 4): "the gateway must not be a bottleneck,
+      # as fast as the direct futurelab API." Measured with the 4-slot cap live: every
+      # omp session streams a 100k+ token context for 45-112s (genuine futurelab
+      # decode time), so the cap keeps all four slots busy continuously, every new
+      # request waits behind them ([RATE-LIMIT] remainingForQueue=115s+ on EVERY
+      # chat call in the gateway log) and anything queued past the 120s budget dies
+      # 503 "queue budget exceeded" - while direct-to-futurelab the same sessions ran
+      # side by side at 0.25s first-byte. 16 slots: real headroom over the fleet's
+      # concurrent harnesses (omp x N + hermes + paseo), while the per-key 429
+      # cooldown path in the rotator still guards the actual upstream limits.
+      maxConcurrent = 16;
+      # Waits the longest the management API allows (the zod schema rejects >120000
+      # outright, measured 2026-11-13). The /v1/batches API dispatches back through
+      # loopback /v1/chat/completions, so batched traffic rides the SAME limiter.
       queueMaxWaitMs = 120000;
     };
   };
