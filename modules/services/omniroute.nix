@@ -942,7 +942,11 @@ in {
         # into call_logs/) went off the same day - DB keys
         # detailedLogsEnabled/callLogPipelineEnabled=false, set through the app's
         # own sqlite, which is why they are a comment here and not an env.
-        OMNIROUTE_DISABLE_BACKGROUND_SERVICES = "1";
+        # The startup env validator is a zod enum: "1" fails the boot outright
+        # ("expected one of \"true\"|\"false\"", measured on the first hp
+        # activation 2026-11-30 00:51 - the container died twice and deploy-rs
+        # rolled the switch back). It must be the literal string.
+        OMNIROUTE_DISABLE_BACKGROUND_SERVICES = "true";
       };
 
       environmentFiles = [secretsFile];
