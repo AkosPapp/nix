@@ -181,6 +181,16 @@ in {
         };
       };
     })
+    (mkIf (cfg.enable && !config.MODULES.services.grafana.enable && config.MODULES.services.loki.fleetGrafanaUrl != null) {
+      # This host has no Grafana of its own - the observability hub does (2026-11-26: hp
+      # retired its Grafana, akos01 is the fleet's single instance). A plain link tile:
+      # the status widget needs a loopback Grafana, so a remote one is href-only.
+      MODULES.services.homepage.services.grafana = {
+        href = config.MODULES.services.loki.fleetGrafanaUrl;
+        icon = "${config.MODULES.services.loki.fleetGrafanaUrl}/public/img/fav32.png";
+        description = "Dashboards & logs (hub Grafana)";
+      };
+    })
     (mkIf (cfg.enable && config.MODULES.services.prometheus.enable) {
       MODULES.services.homepage.services.prometheus = {
         icon = "${traefik.urlOf "prometheus"}/favicon.svg";
@@ -190,11 +200,12 @@ in {
         };
       };
     })
-    (mkIf (cfg.enable && config.MODULES.services.loki.enable) {
+    (mkIf (cfg.enable && config.MODULES.services.loki.enable && config.MODULES.services.loki.fleetGrafanaUrl != null) {
       # Loki has no web UI of its own (just an HTTP push/query API) - logs are actually browsed
-      # through Grafana's Explore view instead, using the Loki datasource wired up in loki.nix.
+      # through Grafana's Explore view, on whichever host runs Grafana (here, or the hub -
+      # fleetGrafanaUrl resolves the local instance when this host has one).
       MODULES.services.homepage.services.loki = {
-        href = "${traefik.urlOf "grafana"}/explore";
+        href = "${config.MODULES.services.loki.fleetGrafanaUrl}/explore";
         icon = "loki.png";
       };
     })

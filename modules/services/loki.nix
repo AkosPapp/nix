@@ -6,11 +6,14 @@
 #     MODULES.services.loki.extraAlloyBlocks (the sshClient.blocks pattern: this module is
 #     the single writer of /etc/alloy/config.alloy, contributors just append River blocks);
 #   * contributed streams are written to `loki.write.fleet`, which pushes every URL in
-#     MODULES.services.loki.fleetPushTargets. On the aggregator (hp) that list is empty,
-#     which resolves to the local Loki; on a tap/edge host (akos01) it mirrors to hp AND
-#     keeps a local copy. Grafana's "Loki (fleet)" datasource (MODULES.services.loki
-#     .fleetQueryUrl) is what the IDS/edge dashboards query, so every Grafana in the fleet
-#     shows the same IDS and public-edge picture regardless of which host wrote the line.
+#     MODULES.services.loki.fleetPushTargets. On the aggregator that list is empty, which
+#     resolves to the local Loki; on a pushing host it mirrors to the aggregator AND keeps
+#     a local copy. Since 2026-11-26 the aggregator is akos01 (the observability hub,
+#     where Grafana lives); with MODULES.services.loki.journalFleetPush the journald spine
+#     rides the same writer, so the hub holds every host's journal too. Grafana's "Loki
+#     (fleet)" datasource (MODULES.services.loki.fleetQueryUrl) is what the IDS/edge
+#     dashboards query, so every Grafana in the fleet shows the same IDS and public-edge
+#     picture regardless of which host wrote the line.
 #
 # Cardinality contract for contributors: Loki LABELS stay low-cardinality (event_type,
 # signature, country, router...); anything unbounded (client IPs, URIs, full user-agents)
@@ -138,6 +141,20 @@ in {
       '';
     };
 
+    journalFleetPush = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Ship this host's journald spine (loki.process "journal") to
+        MODULES.services.loki.fleetPushTargets in addition to the local Loki, so the
+        aggregator (and with it the hub's Grafana) sees every host's journal, not just
+        the contributed fleet streams. Off by default: the original design kept journals
+        local for volume and per-host noise reasons; flip it on hosts where the hub is
+        the place you actually read journals (observability-hub topology, 2026-11-26).
+        The hub keeps a local copy either way; this only decides the forwarding target.
+      '';
+    };
+
     fleetPushFrom = mkOption {
       type = types.nullOr (types.listOf types.str);
       default = null;
@@ -200,6 +217,36 @@ in {
         fleet Loki; today's remote reader, akos01's Grafana, is covered by its own
         fleetPushTargets. A new query-only host will show up as connection refused on
         the datasource, not as a silent gap.
+      '';
+    };
+
+    fleetGrafanaUrl = mkOption {
+      type = types.nullOr types.str;
+      readOnly = true;
+      default =
+        if config.MODULES.services.grafana.enable
+        then config.MODULES.networking.traefik.urlOf "grafana"
+        else let
+          hubs = lib.filter (u: u != null) (
+            lib.mapAttrsToList (
+              h: hc:
+                if h != configName && hc.config.services.grafana.enable or false
+                then hc.config.MODULES.networking.traefik.urlOf "grafana"
+                else null
+            )
+            nixosConfigurations
+          );
+        in
+          if hubs != []
+          then lib.head hubs
+          else null;
+      description = ''
+        Where Grafana actually lives for THIS host's UI links: the local instance when
+        one runs here, otherwise the observability hub's (the flake host running
+        services.grafana). Since 2026-11-26 the hub is akos01 and hp has no Grafana, so
+        hp's homepage log/dashboard tiles point across the tailnet at it. null only
+        when no flake host runs Grafana at all (microVM guests, which see no
+        nixosConfigurations and enable none of this anyway).
       '';
     };
     geoipDatabase = mkOption {
@@ -364,8 +411,10 @@ in {
           // stream labels are exactly the ones this spine mints; label_keep pins that set so
           // a future field addition (or the component's auto job label churn) can't explode
           // the index. Measured 2026-11-11 while wiring the IDS dashboards.
+          // With journalFleetPush the spine rides `fleet` too (a SECOND endpoint, not a
+          // replacement - the local copy stays, per the hub topology's local-first rule).
           loki.process "journal" {
-            forward_to = [loki.write.local.receiver]
+            forward_to = [${concatStringsSep ", " (["loki.write.local.receiver"] ++ lib.optionals cfg.journalFleetPush ["loki.write.fleet.receiver"])}]
 
             stage.match {
               selector = "{kernel_field=\"kernel\"}"
@@ -397,10 +446,9 @@ in {
             }
           }
 
-          // Fleet streams (IDS, public edge): pushed to MODULES.services.loki.fleetPushTargets,
-          // which defaults to the local Loki on the aggregator. Contributors forward here; the
-          // journal spine above deliberately stays local-only (volume, and per-host noise has
-          // no fleet query value).
+          // Fleet streams (IDS, public edge, and the journal spine when journalFleetPush
+          // is on): pushed to MODULES.services.loki.fleetPushTargets, which defaults to the
+          // local Loki on the aggregator. Contributors forward here.
           loki.write "fleet" {
           ${concatStringsSep "\n" (map (url: ''
           endpoint {
@@ -412,8 +460,9 @@ in {
       '';
 
       # Alloy's own /metrics: the suricata_* and edge_* series the contributed pipelines
-      # mint (stage.metrics) are exposed here and scraped by the local Prometheus.
-      services.prometheus.scrapeConfigs = lib.optionals config.MODULES.services.prometheus.enable [
+      # mint (stage.metrics) are exposed here and scraped by the local Prometheus. Rides
+      # the scrapeJobs funnel so the hub can tell which host minted each series.
+      MODULES.services.prometheus.scrapeJobs = lib.optionals config.MODULES.services.prometheus.enable [
         {
           job_name = "alloy";
           static_configs = [

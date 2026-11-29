@@ -3,6 +3,8 @@
   lib,
   pkgs,
   pkgs-unstable,
+  nixosConfigurations ? {},
+  configName ? "",
   ...
 }:
 with lib; let
@@ -24,6 +26,31 @@ with lib; let
 in {
   options.MODULES.networking.traefik = {
     enable = mkEnableOption "Traefik reverse proxy";
+
+    # (declared first so the fleet-edge board block below can read it) peer hosts whose
+    # Traefik serves accessLogs - the fleet's public edge. Derivation pattern of loki.nix.
+    fleetAccessLogHosts = lib.mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      default = lib.mapAttrsToList (h: hc: h) (
+        lib.filterAttrs (
+          h: hc:
+            h
+            != configName
+            && hc.config.MODULES.networking.traefik.enable or false
+            && hc.config.MODULES.networking.traefik.accessLogs.enable or false
+        )
+        nixosConfigurations
+      );
+      description = ''
+        Flake host names whose Traefik runs the edge-analytics access-log pipeline. The
+        observability hub (the host that runs Grafana, see MODULES.services.loki
+        .fleetGrafanaUrl) provisions the fleet-edge board when such a peer exists, even
+        without access logs of its own - the job=traefik-access streams ride
+        MODULES.services.loki.fleetPushTargets into the hub's Loki (hp is the public door,
+        akos01 the dashboard, 2026-11-26).
+      '';
+    };
 
     accessLogs = {
       enable = mkOption {
@@ -516,13 +543,6 @@ in {
         ''
       ];
 
-      # The "where do requests come from" board (uid fleet-edge, folder "Fleet"),
-      # git-provisioned by modules/services/grafana.nix. Country/device/IP panels read
-      # job=traefik-access; the DPI cross-check pairs it with the suricata loopback tap.
-      MODULES.services.grafana.providedDashboards = lib.mkIf config.MODULES.services.grafana.enable {
-        "fleet-edge.json" = ../../dashboards/fleet-edge.json;
-      };
-
       # Access-log analytics only pay off where there IS public traffic to analyze; the
       # journald copy already covers tailnet-only hosts.
       assertions = [
@@ -532,6 +552,20 @@ in {
         }
       ];
     }))
+
+    # The "where do requests come from" board (uid fleet-edge, folder "Fleet"),
+    # git-provisioned by modules/services/grafana.nix. Country/device/IP panels read
+    # job=traefik-access; the DPI cross-check pairs it with the suricata loopback tap.
+    # Lives OUTSIDE the accessLogs block because the Grafana that shows it is the hub's,
+    # which does not run access logs itself (2026-11-26 hub split: hp produces the
+    # streams, akos01's Grafana renders them). Either the host has the streams locally
+    # or the fleet's edge hosts ship theirs here via MODULES.services.loki
+    # .fleetPushTargets - fleetAccessLogHosts says which peers do.
+    (mkIf (cfg.enable && config.MODULES.services.grafana.enable && (cfg.accessLogs.enable || cfg.fleetAccessLogHosts != [])) {
+      MODULES.services.grafana.providedDashboards = {
+        "fleet-edge.json" = ../../dashboards/fleet-edge.json;
+      };
+    })
 
     (mkIf cfg.funnel.enable {
       assertions =

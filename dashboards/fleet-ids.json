@@ -8,7 +8,7 @@
   "editable": true,
   "refresh": "1m",
   "time": { "from": "now-24h", "to": "now" },
-  "description": "Provisioned by modules/security/service-graph.nix. Loki panels query the FLEET Loki (both taps: hp + akos01); Prometheus panels (job=alloy) only show THIS host's engine stats - Alloy scrapes localhost. Prometheus is referenced by type (the default datasource), Loki by uid.",
+  "description": "Provisioned by modules/security/service-graph.nix. Loki panels query the FLEET Loki (both taps: hp + akos01); Prometheus panels (job=alloy) are scoped by the same $host variable - since the 2026-11-26 hub move the hub store carries BOTH hosts series, host-labeled. Loki panels pin the uids provisioned by modules/services/loki.nix (loki / loki-fleet); Prometheus is referenced by type (the default datasource - its provisioned row has no pinned uid).",
   "links": [
     {
       "title": "Public edge board",
@@ -183,13 +183,13 @@
           "refId": "A",
           "datasource": { "type": "prometheus" },
           "legendFormat": "decoded {{tap}}",
-          "expr": "sum by (tap) (rate(suricata_decoder_packets_total[$__rate_interval]))"
+          "expr": "sum by (tap) (rate(suricata_decoder_packets_total{host=~\"$host\"}[$__rate_interval]))"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus" },
           "legendFormat": "kernel drops {{tap}}",
-          "expr": "sum by (tap) (increase(suricata_capture_kernel_drops_total[$__rate_interval]))"
+          "expr": "sum by (tap) (increase(suricata_capture_kernel_drops_total{host=~\"$host\"}[$__rate_interval]))"
         }
       ]
     },
@@ -212,19 +212,19 @@
           "refId": "A",
           "datasource": { "type": "prometheus" },
           "legendFormat": "uptime {{tap}}",
-          "expr": "suricata_uptime_seconds"
+          "expr": "suricata_uptime_seconds{host=~\"$host\"}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus" },
           "legendFormat": "sessions {{tap}}",
-          "expr": "suricata_tcp_sessions"
+          "expr": "suricata_tcp_sessions{host=~\"$host\"}"
         },
         {
           "refId": "C",
           "datasource": { "type": "prometheus" },
           "legendFormat": "alerts/min {{tap}}",
-          "expr": "increase(suricata_detect_alerts_total[1m])"
+          "expr": "increase(suricata_detect_alerts_total{host=~\"$host\"}[1m])"
         }
       ]
     }

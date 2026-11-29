@@ -1,22 +1,22 @@
-# Kilo Code CLI (`kilo`) with declarative gateway config - the fleet's twin of
-# modules/services/opencode.nix for the OpenCode fork Kilo ships (docs: "The
+# Kilo Code CLI (`kilo`) with declarative gateway config - the fleet's twin of the
+# retired modules/services/opencode.nix for the OpenCode fork Kilo ships (docs: "The
 # Kilo CLI is a fork of OpenCode and supports the same configuration options",
 # kilo.ai/docs/code-with-ai/platforms/cli). nixpkgs `kilo` is broken
 # (NixOS/nixpkgs#542516), so the package comes from packages/kilo-cli.nix.
 #
-# Differences from opencode that matter here (each verified against the v7.8.18
+# Differences from (upstream) OpenCode that matter here (each verified against the v7.8.18
 # binary or the CLI docs on 2026-11-05):
 #   * Config dir is ~/.config/kilo and the file is kilo.json(c) - the legacy
 #     opencode.json fallback is read, but ~/.config/opencode is NOT (docs warn
 #     explicitly), so this module renders its own file instead of sharing
 #     opencode's. Same keyless + {file:<sops path>} apiKey doctrine as
-#     modules/services/opencode.nix, which the fork's schema accepts verbatim.
+#     the retired modules/services/opencode.nix, which the fork's schema accepts verbatim.
 #   * {env:VAR}/{file:VAR} references resolve ONLY in trusted config (global
 #     ~/.config/kilo, KILO_CONFIG, or org-managed) - never in project config -
 #     so the sops-mount apiKey form below must stay in the GLOBAL layer; a
 #     project ./kilo.json cannot use it to exfiltrate. The per-user file the
 #     merge unit writes IS the global layer.
-#   * The opencode discovery plugin has no kilo twin: kilo ships its own
+#   * OpenCode's discovery plugin has no kilo twin: kilo ships its own
 #     provider registry and the openai-compatible provider honours baseUrl +
 #     model overrides from config, which is enough for the two gateways here.
 #     Gateway models outside kilo's registry need static rows (catalogue
@@ -59,8 +59,8 @@
     then {}
     else builtins.head hits;
 
-  # The gateways, shared with modules/services/pi.nix / omp.nix /
-  # opencode.nix (same gateways, same sops keys, so every harness offers the
+  # The gateways, shared with modules/services/pi.nix / omp.nix
+  # (same gateways, same sops keys, so every harness offers the
   # identical set). futurelab is the static Aqueduct endpoint; omniroute is
   # the subscription-bypass gateway (its wire model ids carry the connection
   # prefix, e.g. "openrouter/anthropic/claude-sonnet-4.5", and the model is
@@ -70,8 +70,8 @@
       npm = "@ai-sdk/openai-compatible";
       baseUrl = "https://futurelab.robo4you.at/v1";
       # Aqueduct key 1 of 3; the per-harness key split is documented in pi.nix's
-      # defaultProviders comment (kilo 1, omp 2, opencode 3, pi 1; the gateways
-      # carry all three keys and rotate per request).
+      # defaultProviders comment (kilo 1, omp 2, pi 1; key 3's opencode retired
+      # 2026-11-27; the gateways carry all three keys and rotate per request).
       apiKeySecret = "futurelab_api_key1";
       # One-model endpoint; nothing to discover. Keyed by directName, facts
       # filled from the shared table at render time (AGENTS.md Rule 2).
@@ -97,7 +97,7 @@
   # ignored and kilo then errors "Invalid URL" on the first turn (measured
   # legion5 2026-11-05). Model `name` rows carry the fully-qualified
   # "<provider>/<id>" spelling so the picker distinguishes gateways (same
-  # doctrine as opencode.nix/pi.nix).
+  # doctrine as omp.nix/pi.nix).
   providerPackage = _pname: p: {
     inherit (p) npm;
     name = _pname;
@@ -280,7 +280,7 @@ in {
                     cost = mkOption {
                       type = types.attrsOf (types.attrsOf types.number);
                       default = {};
-                      description = "cost override (opencode-spelled keys); defaults from MODULES.services.modelCatalog by directName.";
+                      description = "cost override (catalogue-spelled keys: input, output, cache_read, cache_write); defaults from MODULES.services.modelCatalog by directName.";
                     };
                     options = mkOption {
                       type = types.attrs;
@@ -374,17 +374,11 @@ in {
         '';
       }
       {
-        # The sops mounts are shared with pi/opencode/omp; sops-nix mounts each
+        # The sops mounts are shared with pi/omp (and the retired opencode); sops-nix mounts each
         # name with one owner, so all harness modules must agree on it.
         assertion =
           !config.MODULES.services.pi.enable || cfg.secretOwner == config.MODULES.services.pi.secretOwner;
         message = "MODULES.services.kilo.secretOwner must equal MODULES.services.pi.secretOwner (both mount the gateway API-key secrets).";
-      }
-      {
-        assertion =
-          !config.MODULES.services.opencode.enable
-          || cfg.secretOwner == config.MODULES.services.opencode.secretOwner;
-        message = "MODULES.services.kilo.secretOwner must equal MODULES.services.opencode.secretOwner (both mount the gateway API-key secrets).";
       }
       {
         assertion =

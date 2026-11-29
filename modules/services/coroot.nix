@@ -319,9 +319,10 @@ in {
       # The "who is dialing out, how many sockets, how many bytes" board (uid
       # fleet-connections): the per-container eBPF TCP counters the agent exposes on its
       # own /metrics (PORTS.corootNodeAgent, scraped by prometheus.nix's
-      # coroot-node-agent job - e.g. omniroute -> futurelab 195.202.147.94:443). The
-      # series live in the HOST's own Prometheus, so a Grafana shows only the host it
-      # runs on; on hp that is the gateway box, exactly where the question lands.
+      # coroot-node-agent job - e.g. omniroute -> futurelab 195.202.147.94:443). Since
+      # the 2026-11-26 hub move the series ride every host's remote_write into the hub's
+      # Prometheus too, so the hub's Grafana shows any host (the board's $host variable
+      # scopes them); the host-local store still answers until a push lands.
       MODULES.services.grafana.providedDashboards =
         lib.mkIf
         (config.MODULES.services.grafana.enable && config.MODULES.services.prometheus.enable)

@@ -19,7 +19,12 @@
             # The hc bridge already contributes this folder at its active path.
             # A second passive ~/servers mirror would duplicate its Syncthing ID
             # and bypass the bridge's intentionally narrow ignore policy.
-            builtins.filter (s: lib.hasPrefix "/var/lib" s.path && s.path != "/var/lib/herdr-machine-registry")
+            # Same reason /var/lib/prometheus-rules is excluded since 2026-11-29:
+            # legion5 started running Prometheus itself (fleet monitoring owner
+            # ask), so prometheus.nix contributes that share NATIVELY here; the
+            # passive mirror would double-share the folder ID (the assertion in
+            # syncthing.nix caught it at eval).
+            builtins.filter (s: lib.hasPrefix "/var/lib" s.path && s.path != "/var/lib/herdr-machine-registry" && s.path != "/var/lib/prometheus-rules")
             (nixosConfigurations.${host}.config.MODULES.services.syncthing.shares)
           )
       )
@@ -171,6 +176,29 @@ in {
   # X-Mcp-Token read from the sops mount so it never hits the store/attic). The URL
   # derives through nixosConfigurations to hp's funnel /install/mcp.
   MODULES.services.mcpPerplexity.client.users = ["akos"];
+  # Fleet monitoring membership (owner ask 2026-11-29, "akos01 does the entire
+  # monitoring"): the laptop scraped NOTHING and pushed NOTHING before - its node
+  # metrics and journald spine never reached the hub. Same shape as hp's block
+  # (hosts/hp/default.nix): local scrape + local TSDB as transport buffer, whole
+  # thing remote-written to the hub; journalFleetPush rides the journald spine to
+  # the hub's Loki too. The akos01 literals are the audit #6 push DECLARATION -
+  # both sides' firewall rules and service-graph edges derive from exactly these
+  # option lists (prometheus.nix + loki.nix), so no service-graph edit is needed.
+  # Battery laptop: the Alloy journal reader persists cursors under /var/lib/alloy,
+  # so offline gaps ship in one batch on wake instead of being lost.
+  MODULES.services.prometheus = {
+    enable = true;
+    remoteWriteTargets = [
+      "http://100.83.255.5:${toString config.PORTS.prometheus}/api/v1/write"
+    ];
+  };
+  # Short local retention: the hub is the store, this box only buffers reboots.
+  services.prometheus.retentionTime = "7d";
+  MODULES.services.loki = {
+    enable = true;
+    fleetPushTargets = ["http://100.83.255.5:${toString config.PORTS.loki}/loki/api/v1/push"];
+    journalFleetPush = true;
+  };
   MODULES.security.serviceGraph = {
     enable = true;
     enforce = true;
@@ -228,7 +256,7 @@ in {
   # its own automation profile (module defaults - see
   # modules/services/playwright-mcp.nix). legion5-only for now: it opens a
   # visible Brave, which only makes sense on a host with a desktop session.
-  # Since 2026-11-19 this is its own feed module (omp + opencode dialects);
+  # Since 2026-11-19 this is its own feed module (omp dialect);
   # on omp it also ships browser.enabled=false in the settings overlay,
   # because omp's native browser prelude would otherwise drop the server.
   MODULES.services.playwrightMcp.enable = true;
@@ -236,8 +264,9 @@ in {
   # installer leftovers in akos's home). Retired by request: its whole purpose was writing
   # ~/.pi/agent/models.json, ~/.config/opencode/opencode.json and the daemon's
   # credentials into the home, and those harness configs are now NixOS-declarative
-  # (MODULES.services.pi, MODULES.services.opencode - same gateways, same sops keys, no
-  # plaintext keys on disk). hp keeps its paseo hub + paseo-hermes; only this machine is
+  # (MODULES.services.omp today - pi/opencode when this note was written; same
+  # gateways, same sops keys, no plaintext keys on disk).
+  # hp keeps its paseo hub + paseo-hermes; only this machine is
   # gone. Leftover state was removed from ~akos after the switch (see
   # packages/paseo/machine/cleanup-home.sh for the canonical list).
   MODULES.networking.tailscale.hostIP = "100.126.232.60";

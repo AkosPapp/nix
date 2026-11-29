@@ -1,5 +1,5 @@
 # Claude Code (`claude`) pointed at the fleet's OmniRoute gateway - the
-# Anthropic-wire twin of modules/services/pi.nix / opencode.nix.
+# Anthropic-wire twin of modules/services/pi.nix.
 #
 # Why env and not a config file: Claude Code takes its endpoint and credential
 # entirely from the environment (ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN,
@@ -149,7 +149,7 @@ in {
         then builtins.head cfg.users
         else "root";
       defaultText = literalExpression "the first configured user";
-      description = "Owner of the mounted API-key secret; doctrine in modules/services/pi.nix. The omniroute key mount is shared with pi/opencode/omp/kilo/cline, so this must match what those modules declare on the host.";
+      description = "Owner of the mounted API-key secret; doctrine in modules/services/pi.nix. The omniroute key mount is shared with pi/omp/kilo/cline, so this must match what those modules declare on the host.";
     };
 
     secretGroup = mkOption {
@@ -193,11 +193,11 @@ in {
           MODULES.services.claudeCode.secretGroup is "${cfg.secretGroup}" but
           MODULES.services.claudeCode.users is non-empty: the claude wrapper runs as those
           users and would cat an unreadable mount (empty ANTHROPIC_AUTH_TOKEN,
-          401). Use group "users" (the pi/opencode mount group on this fleet).
+          401). Use group "users" (the pi/omp mount group on this fleet).
         '';
       }
       {
-        # Same secret name as the pi/opencode/omp mounts: sops-nix mounts each
+        # Same secret name as the pi/omp mounts: sops-nix mounts each
         # name with one owner, so the modules may not disagree.
         assertion =
           !config.MODULES.services.pi.enable
@@ -227,11 +227,15 @@ in {
     # no L+ symlink - pi.nix's merge doctrine instead: deep-merge the managed
     # fragment, user keys survive, named servers re-asserted. /etc holds only
     # the keyless fragment; the merge runs as root over the users' homes.
-    # mkIf'd on the VALUES (a top-level conditional attrset union would force
-    # cfg during the module system's key push-down - infinite recursion).
-    environment.etc."claude-code/mcp-managed.json".text = lib.mkIf (cfg.mcp.servers != {}) (builtins.toJSON {
-      mcpServers = cfg.mcp.servers;
-    });
+    # mkIf'd on the VALUES at the ENTRY level - a leaf-level `...text = mkIf
+    # cond` instantiates the etc submodule anyway, and etc.nix forces the source
+    # of every ENABLED entry: a host enabling claude-code with no MCP feed would
+    # die on the valueless entry (the akos01/omp trap, 2026-11-27).
+    environment.etc."claude-code/mcp-managed.json" = lib.mkIf (cfg.mcp.servers != {}) {
+      text = builtins.toJSON {
+        mcpServers = cfg.mcp.servers;
+      };
+    };
 
     systemd.services.claude-mcp-merge = lib.mkIf (cfg.mcp.servers != {}) {
       description = "Merge declared Claude Code user-scope MCP servers (MODULES.services.claudeCode)";

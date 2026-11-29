@@ -361,7 +361,15 @@ in {
     MODULES.services.omp.mcp.servers = mkIf config.MODULES.services.omp.enable {
       documents = {
         type = "stdio";
-        command = officeMcpPython;
+        # The STABLE profile name of the office-python wrapper (already in
+        # cfg.packages -> systemPackages above): /run/current-system/sw/bin
+        # survives switches + GC, where the env's literal store path baked
+        # into the user-writable ~/.omp/agent/mcp.json rots when its
+        # generation is collected (the 2026-11-28 omp-config de-store-pathing;
+        # same GC doctrine that moved office_mcp.py to /etc in the first
+        # place). The Hermes feed below keeps its store path: that config is
+        # nix-rendered wholesale every activation, never user-written.
+        command = "/run/current-system/sw/bin/office-python";
         args = [officeMcpPath];
         timeout = 180000; # a first soffice conversion bootstraps its profile
       };

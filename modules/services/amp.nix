@@ -1,5 +1,5 @@
 # Amp (Sourcegraph's agentic coding CLI, `amp`) behind the fleet's OmniRoute
-# gateway - the amp twin of modules/services/pi.nix / opencode.nix, adapted to
+# gateway - the amp twin of modules/services/pi.nix, adapted to
 # the one harness here whose model routing is NOT local config.
 #
 # How Amp routes models (verified against the 0.0.1794225648-g45053b CLI on
@@ -95,7 +95,7 @@
     {
       # The binary comes from the Nix store; self-update must stay off
       # (settings key AND the AMP_SKIP_UPDATE_CHECK env, which Amp's docs say
-      # overrides the setting - belt and braces like pi/opencode).
+      # overrides the setting - belt and braces like pi/omp).
       "amp.updates.mode" = "disabled";
     }
     // lib.optionalAttrs (cfg.mcp.servers != {}) {"amp.mcpServers" = cfg.mcp.servers;};

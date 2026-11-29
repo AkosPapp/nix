@@ -36,7 +36,7 @@
 #     so this module claims it for OmniRoute (the subscription pool: every
 #     hosted model answers through one base URL). The futurelab endpoint has
 #     no second slot to live in; harnesses that want it directly (pi, omp,
-#     opencode, kilo) have their own two-provider configs.
+#     kilo) have their own two-provider configs.
 #   * `cline -p ... --provider <id>` (legion5 2026-11-05) REBUILDS that id's
 #     slot from CLI defaults (model gpt-4o, no apiKey/baseUrl) and persists
 #     it, wiping what this module wrote until the next activation. Plain
@@ -234,7 +234,7 @@ in {
         then builtins.head cfg.users
         else "root";
       defaultText = literalExpression "the first configured user";
-      description = "Owner of the mounted provider API-key secret; doctrine in modules/services/pi.nix. The gateway key mount is shared with pi/opencode/omp/kilo, so this must match what those modules declare on the host.";
+      description = "Owner of the mounted provider API-key secret; doctrine in modules/services/pi.nix. The gateway key mount is shared with pi/omp/kilo, so this must match what those modules declare on the host.";
     };
 
     secretGroup = mkOption {
@@ -287,12 +287,6 @@ in {
         assertion =
           !config.MODULES.services.pi.enable || cfg.secretOwner == config.MODULES.services.pi.secretOwner;
         message = "MODULES.services.cline.secretOwner must equal MODULES.services.pi.secretOwner (both mount the gateway API-key secrets).";
-      }
-      {
-        assertion =
-          !config.MODULES.services.opencode.enable
-          || cfg.secretOwner == config.MODULES.services.opencode.secretOwner;
-        message = "MODULES.services.cline.secretOwner must equal MODULES.services.opencode.secretOwner (both mount the gateway API-key secrets).";
       }
     ];
 

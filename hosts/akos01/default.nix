@@ -55,11 +55,39 @@
     ];
     MODULES.services.syncthing.deviceID = "ZNMNOF4-NH6MXMO-VCFTEPL-4CUQ2DC-Y7VR6WI-NHFOUKS-OK2GXAR-A7SVWQ2";
     MODULES.networking.traefik.enable = true;
+    # omp on this server's root account (owner ask 2026-11-27, same shape as hp's
+    # root block - akos has no uid here). The omniroute provider's default
+    # https://omniroute.hp/v1 reaches hp's gateway over tailnet DNS + the step-ca
+    # root trust (step-ca.nix trustRoot=true fleet default), exactly like the
+    # laptop installers' mint flow; the futurelab provider keeps the direct path.
+    MODULES.services.omp = {
+      enable = true;
+      users = ["root"];
+      secretOwner = "root";
+      secretGroup = "root";
+      defaultModel = "omniroute/futurelab/qwen3.8-flash-next";
+    };
     MODULES.services.vaultwarden.enable = true;
     MODULES.services.grafana.enable = true;
     MODULES.services.homepage.enable = true;
     MODULES.services.prometheus.enable = true;
+    # 2026-11-26 (owner ask): this host is the fleet's observability HUB. hp retired its
+    # Grafana and remote-writes its whole TSDB here (acceptRemoteWrite below makes the
+    # /api/v1/write receiver + the derived firewall/service-graph admit hp); every host's
+    # FLEET logs (hp's journald spine + edge/IDS streams, this host's tap) land in the
+    # Loki here (acceptFleetPush); this one Grafana serves it all, its "Loki (fleet)"
+    # datasource now being plain loopback over the merged store. The old direction -
+    # akos01 mirroring its EVE up to hp as aggregator - is inverted.
     MODULES.services.loki.enable = true;
+    MODULES.services.loki.acceptFleetPush = true;
+    # journalFleetPush stays off HERE on purpose: this host IS the hub, its journal
+    # already lands in the local Loki via loki.write.local; enabling the fleet writer
+    # too would only double-write the same store (fleetUrls falls back to loopback when
+    # fleetPushTargets is empty, and empty is exactly the aggregator's declaration).
+    MODULES.services.prometheus.acceptRemoteWrite = true;
+    # Author the §1.7 PSI-pressure alert rules here; Syncthing ships them to every
+    # Prometheus (the hub evaluates them over the merged fleet data).
+    MODULES.system.limits.managePressureRules = true;
     # Coroot server - THE fleet aggregation point since 2026-10-26: hp's own server half was
     # disabled and hp (plus the vm-agents guest) now push here as agents; this server
     # visualises the whole fleet. UI publishes through Traefik on this host
@@ -105,15 +133,15 @@
     };
     # 2026-11-12: akos01 has no public door (no cloudflare services, no funnel), so
     # MODULES.networking.traefik.accessLogs stays off here - traefik.nix asserts it,
-    # and there is no public traffic to analyze. What akos01 DOES do is mirror its
-    # FLEET streams (suricata EVE from this host's tap) to hp's Loki - hp is the
-    # aggregator (acceptFleetPush) - while the journal spine keeps going to the
-    # local Loki. Grafana here queries the same fleet Loki via fleetQueryUrl, so
-    # both boxes' IDS dashboards show the whole tailnet picture either way.
-    MODULES.services.loki = {
-      fleetPushTargets = ["http://100.92.36.52:${toString config.PORTS.loki}/loki/api/v1/push"];
-      fleetQueryUrl = "http://100.92.36.52:${toString config.PORTS.loki}";
-    };
+    # and there is no public traffic to analyze.
+    # 2026-11-26 (owner ask): the FLEET log direction flipped with the hub move - hp now
+    # pushes its journald spine + edge/IDS streams DOWN here (acceptFleetPush set above;
+    # hp's fleetPushTargets name this host, which is itself the audit #6 firewall
+    # declaration), so this Loki is the single fleet store and the old fleetPushTargets/
+    # fleetQueryUrl pointing at hp are deleted: the "Loki (fleet)" datasource resolves to
+    # the loopback default, which now genuinely holds every host's fleet streams. This
+    # host's own journal already lands here via loki.write.local; journalFleetPush is
+    # deliberately off (it would double-write the same store).
     MODULES.security.audit.enable = true;
     MODULES.security.audit.execUsers = ["postgres"];
     # PLAN §4: L1 on this box; the hp replica (L2) arrives pushed - no local schedule

@@ -50,17 +50,22 @@ follow, not to re-litigate):
   on that interface holding an address from `addressPrefix`).
 - `modules/services/model-catalog.nix` - the fleet's single model fact
   table (`MODULES.services.modelCatalog.models`, keyed by LiteLLM name, with
-  a `lookup` helper). opencode, paseo, paseo-machine and hermes-agent all
+  a `lookup` helper). omp, paseo, paseo-machine and hermes-agent all
   take their context/output lengths, thinking levels and costs from it by
   default.
-- `modules/services/opencode.nix` - renders its default provider catalogue
+- `modules/services/omp.nix` - renders its default provider catalogue
   from the model catalog; a host/user that just wants the standard setup
-  sets `enable` + model choices, nothing else.
+  sets `enable` + model choices, nothing else. (Legion5's akos and hp's +
+  akos01's root run it; the opencode twin of this module was deleted
+  fleet-wide 2026-11-27.)
 - `modules/services/hermes-agent.nix` - owns the agent tool set
   (`ocrLanguages`, `extraPackages`), the notes-share wiring
-  (`notes.{enable,shareDir,shareOwner}`: tmpfiles modes, `BindPaths`, the
-  `hermes-notes-edit` escalation tool), and the `modelContextLength` pin
-  (defaults from the catalog).
+  (`notes.{enable,shareDir,shareOwner,hostView,editableShares}`: tmpfiles modes,
+  `BindPaths`, the host-visible bind), and the `modelContextLength` pin
+  (defaults from the catalog). The notes doctrine since 2026-11-27: the vault IS
+  the share (Joplin-style tree at the root, no agent-only `hermes/` folder, no
+  grant/revoke tool) and the agent edits it everywhere - share 2775, syncthing
+  pulls 0664 via `UMask=0002` (modules/services/syncthing.nix).
 - `modules/system/znapzend.nix` - owns the push-destination side
   (`acceptPush.{enable,datasetPrefix,authorizedKey}` composes the
   forced-command `authorized_keys` line) and the pg-dump dataset creation
@@ -118,14 +123,28 @@ follow, not to re-litigate):
   from another module), lands in Loki as `job=suricata`/`suricata-edge`,
   and the stats events become `suricata_*` Prometheus gauges on Alloy's own
   /metrics (scraped via `PORTS.alloy`). Fleet streams ride
-  `MODULES.services.loki.fleetPushTargets` to the aggregator's Loki (hp,
-  `acceptFleetPush`); the `loki-fleet` datasource plus the git-provisioned
-  `fleet-ids`/`fleet-edge` boards
+  `MODULES.services.loki.fleetPushTargets` to the aggregator's Loki (akos01,
+  `acceptFleetPush`, since 2026-11-26); the `loki-fleet` datasource plus the
+  git-provisioned `fleet-ids`/`fleet-edge` boards
   (`MODULES.services.grafana.providedDashboards`) are how you actually SEE
   it. `suricata.edge` is the loopback DPI tap for the public Traefik entry
   points; the log-side twin is `MODULES.networking.traefik.accessLogs`
   (JSON access log -> Alloy -> `job=traefik-access`, country from
   CF-IPCountry, device_class from UA).
+- **Observability hub = akos01** (owner call 2026-11-26, mirrors the Coroot
+  server-move precedent): the single Grafana, the metrics store and the log
+  aggregator. Every host still runs its OWN Prometheus (the per-service scrape
+  jobs are host-scoped by nature) and ships its TSDB via
+  `MODULES.services.prometheus.remoteWriteTargets` (audit #6 derivation again:
+  naming the hub there is the push declaration); the hub flips
+  `acceptRemoteWrite`. Logs follow the same shape one layer down: every host's
+  Loki stays, `fleetPushTargets` + `journalFleetPush` decide the copy that
+  lands on the hub. The `host` label on every series is load-bearing for the
+  merged store - scrape jobs enter ONLY through
+  `MODULES.services.prometheus.scrapeJobs` (the stamping funnel; contributing
+  straight to `services.prometheus.scrapeConfigs` is the redefine trap, cf.
+  sshClient.blocks), and hub-side alert rules/dashboards MUST group/filter by
+  `host` (instance="127.0.0.1:9100" is identical on every machine).
 
 ## Rule 2 - no duplicated blocks, ever
 
@@ -157,7 +176,7 @@ them:
   calls (exit-node advertisement, `acceptRoutes`, lab-forward gating on
   `wlo1`) show the option shape.
 - The opencode provider/model catalogue lived in `users/akos.nix` *and*
-  `hosts/hp/default.nix`; it is now the opencode module's `providers`
+  `hosts/hp/default.nix`; it is now the omp module's `providers`
   default rendered from the catalog.
 - Cross-host facts flow through the flake's `nixosConfigurations`
   specialArgs (hp's Traefik zone list, Syncthing mirror lists, the

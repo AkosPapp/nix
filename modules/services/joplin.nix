@@ -77,9 +77,9 @@ in {
         attachments under .resource/) - and where Hermes reads and writes them directly. It lives
         inside the hermes state dir on purpose: Hermes' sandbox already bind-mounts that tree
         rw (hermes-agent.nix), and the container runs as PUID/PGID = exactly that uid, so every
-        file carries both sides as OWNER - no group tricks, no `hermes-notes-edit grant`, no
-        chmod pass (the syncthing share in hermes-agent.nix needs all of those because its files
-        belong to a foreign uid; these belong to hermes).
+        file carries both sides as OWNER - no group tricks, no chmod pass (the syncthing share
+        in hermes-agent.nix runs on the group bits because its files belong to a foreign uid;
+        these belong to hermes).
 
         One-time manual step, because the sync target is a Joplin preference and the image takes
         no env var for it: open https://joplin.<host> (login only if webUser is set - user

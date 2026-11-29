@@ -1,6 +1,6 @@
 # Playwright MCP ("@playwright/mcp", the official Playwright MCP server; the
 # nixpkgs `playwright-mcp` package): registers a stdio server with the
-# configured browser-capable harnesses (opencode, omp) so a session can drive
+# configured browser-capable harness (omp) so a session can drive
 # a real Chromium-family browser - navigate, click, type, screenshot - in its
 # own persistent automation profile, never attached to the user's daily-driver
 # profile (logins made there survive restarts but stay out of the daily one).
@@ -10,14 +10,17 @@
 # interactive agent for akos) and it became a blender-mcp-style FEED: the
 # module writes the `playwright` entry through each harness module's generic
 # `mcp.servers` option, in that harness's own config dialect:
-#   opencode  {type="local"; command=[...]; enabled=true;}  (OpenCode dialect;
-#             {env:HOME} is expanded by opencode at config load, because
-#             /etc/opencode.json is user-agnostic)
-#   omp       {type="stdio"; command; args;}               (omp expands ${VAR}
+#   omp       {type="stdio"; command; args; env;}          (omp expands ${VAR}
 #             placeholders in mcp.json at discovery - measured 2026-11-19 with
 #             a probe stdio server echoing its argv: ${HOME} arrived expanded)
-# Store paths inline, so no PATH or node/npx at spawn time - the doctrine
-# mcp-for-blender.nix inherited from the original opencode implementation.
+# The omp feed names the server through the STABLE /run/current-system/sw/bin
+# profile (the package lands there via environment.systemPackages below), NOT
+# an inline store path: mcp.json is user-writable and survives a GC'd
+# generation, so a baked store path is a time bomb (2026-11-28). The other
+# dialects (pi/codex/amp/etc, disabled fleet-wide since the 2026-11-19
+# consolidation) still carry the inline store path from the original opencode
+# implementation - a NixOS-rewritten config, never user-written, so the
+# expiry risk is one switch away at worst there.
 #
 # The omp feed has a load-order precondition, and this module enforces it:
 # while omp's native browser prelude is callable (browser.enabled, the
@@ -46,6 +49,17 @@
 
   cfg = config.MODULES.services.playwrightMcp;
 
+  # The active system profile's bin dir: a STABLE path (survives switches and
+  # GC, readable by ordinary user processes; herdr's units already ship this
+  # PATH spelling). The server binary and the browser both live behind it, so
+  # nothing in the rendered mcp.json names a /nix/store path - a literal store
+  # path baked into a user-writable config file silently breaks when the
+  # generation that rooted it is collected (measured 2026-11-28: the brave +
+  # playwright-mcp store paths in legion5's mcp.json outlived their gen only
+  # by luck of retention; an update GC would kill the server exactly like the
+  # 2026-11-26 office_mcp.py GC incident in agent-documents.nix).
+  systemBin = "/run/current-system/sw/bin";
+
   # Shared playwright-mcp CLI flags; only the --user-data-dir value differs
   # per dialect (each harness's HOME-substitution spelling). --browser
   # chromium is the engine for ANY Chromium-based binary handed to
@@ -57,7 +71,7 @@
     "--browser"
     "chromium"
     "--executable-path"
-    (lib.getExe cfg.browser)
+    "${systemBin}/${lib.baseNameOf (lib.getExe cfg.browser)}"
     "--caps"
     "vision,pdf"
   ];
@@ -67,7 +81,7 @@ in {
   options.MODULES.services.playwrightMcp = {
     enable = mkEnableOption ''
       the Playwright MCP server (drive a real browser from the agent): fed to
-      every configured browser-capable harness (opencode, omp) through their
+      every configured browser-capable harness (omp) through their
       mcp.servers options. Off by default: an agent with hands on a browser is
       a big capability, so each host opts in explicitly. On omp it also flips
       browser.enabled=false (the native prelude would drop this server).
@@ -101,11 +115,10 @@ in {
       default = ".local/share/playwright-mcp/profile";
       description = ''
         Home-RELATIVE profile directory for the launched browser; the feed
-        renders it under each dialect's HOME placeholder ({env:HOME} for
-        opencode, ''${HOME} for omp - both expand at config load). One profile
+        renders it under ''${HOME} (omp expands it at config load). One profile
         is shared ACROSS the harnesses this module feeds: Chromium locks its
-        user-data-dir, so opencode and omp must not drive playwright at the
-        same time (harmless since the 2026-11-19 consolidation, which left omp
+        user-data-dir, so concurrent drivers must not run playwright at
+        the same time (harmless since the 2026-11-19 consolidation, which left omp
         as the only enabled consumer; give a second concurrent harness its own
         value through an extraArgs --user-data-dir override or per-host option).
         Must be writable and must be set: without it playwright-mcp puts its
@@ -132,26 +145,37 @@ in {
       description = ''
         omp's per-server MCP request timeout for this entry. The client default
         is 30 s, and a navigate/screenshot on a slow page legitimately exceeds
-        it; opencode has no equivalent knob (it manages its own MCP timeouts).
+        it.
       '';
     };
   };
 
   config = mkIf cfg.enable {
-    # The two harness feeds (each module merges these into the user's own
+    # /run/current-system/sw/bin/{playwright-mcp,<browser>} must exist: the
+    # entry below names both through the stable profile instead of store
+    # paths (see systemBin's comment; the profile dedups if a user module
+    # already ships the browser).
+    environment.systemPackages = [cfg.package cfg.browser];
+
+    # The harness feed (each module merges these into the user's own
     # file; user-added servers survive, see the mcp.servers options).
-    MODULES.services.opencode.mcp.servers = {
-      playwright = {
-        type = "local";
-        command = [(lib.getExe cfg.package)] ++ commonArgs ++ (dirArgs "{env:HOME}");
-        enabled = true;
-      };
-    };
     MODULES.services.omp.mcp.servers = {
       playwright = {
         type = "stdio";
-        command = lib.getExe cfg.package;
+        command = "${systemBin}/${lib.baseNameOf (lib.getExe cfg.package)}";
         args = commonArgs ++ (dirArgs "\${HOME}");
+        # THE ISOLATION FIX (measured 2026-11-28, exit-1 at every omp start
+        # since the 0.0.83 bump): the nixpkgs wrapper exports
+        # PLAYWRIGHT_MCP_ISOLATED=1 unless PLAYWRIGHT_MCP_USER_DATA_DIR is set
+        # in the ENVIRONMENT, and playwright 1.64's config validation then
+        # throws "Browser userDataDir is not supported in isolated mode"
+        # because the CLI --user-data-dir arrives while isolated is on. Same
+        # both-spelled-equals-path doctrine as hermes-desktop.nix's unit: the
+        # env satisfies the wrapper's isolation check, the flag names the
+        # profile for the server. omp expands ${HOME} in mcp.json `env`
+        # values at discovery (docs/mcp-config.md, verified against the
+        # 19.0.0 bundle), so the literal path never bakes this user's home in.
+        env.PLAYWRIGHT_MCP_USER_DATA_DIR = "\${HOME}/${cfg.userDataDir}";
         timeout = cfg.requestTimeoutMs;
       };
     };

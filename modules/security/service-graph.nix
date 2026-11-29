@@ -221,6 +221,26 @@
         from = config.MODULES.services.loki.fleetAggregators or [];
       }
     ])
+    # Prometheus remote write, the metrics twin of the loki edges above (observability
+    # hub on akos01, 2026-11-26): the hub declares the INGRESS from exactly the list
+    # prometheus.nix feeds its iptables rule (remoteWriteSources - audit #6 doctrine),
+    # and every pusher declares its own OUTBOUND SYNs to the hub (URL-derived, so a
+    # guest that spells the hub IP literally is covered without seeing the flake).
+    ++ (lib.optionals (config.MODULES.services.prometheus.acceptRemoteWrite or false) [
+      {
+        name = "prometheus-remote-write";
+        ports = [p.prometheus];
+        from = config.MODULES.services.prometheus.remoteWriteSources or [];
+      }
+    ])
+    ++ (lib.optionals ((config.MODULES.services.prometheus.remoteWriteTargets or []) != []) [
+      {
+        name = "prometheus-remote-write-push";
+        direction = "outbound";
+        ports = [p.prometheus];
+        from = config.MODULES.services.prometheus.remoteWritePeers or [];
+      }
+    ])
     ++ (lib.optionals (config.MODULES.services.coroot.enable or false) [
       {
         name = "coroot";
@@ -772,20 +792,37 @@ in {
                   rules:
                     # The Alloy-minted suricata_* series expire (max_idle 5m) when an
                     # engine stops writing EVE stats: host down, unit down, or tap gone.
-                    # absent() over 10m, not 5m, so the expiry grace can't flap the page.
+                    # 10m, not 5m, so the expiry grace can't flap the page.
+                    # 2026-11-26 hub merge: bare absent() could never fire for a quiet
+                    # PEER (it only tests the hub's own store, and a dead peer's last
+                    # pushed samples sit there for the retention period). Per-host form:
+                    # each host the alloy job scrapes locally (up{job="alloy"},
+                    # host-stamped by the scrapeJobs funnel; up=0 counts - Alloy being
+                    # down IS the thing to alert on) must carry suricata stats; the
+                    # unless-pairing is 1:1 on the stamped host label. Scope caveat,
+                    # honest by design: the scrape is local, so the rule watches THIS
+                    # host's tap - akos01 (the hub, where the rules evaluate) covers
+                    # akos01; hp still evaluates the same file on its own Prometheus,
+                    # where it covers hp. The hub cannot see a peer's tap liveness (the
+                    # remote_write staleness problem), and Grafana-alerting over Loki
+                    # stats lines is the upgrade when cross-host tap-down is ever worth
+                    # the move. The degenerate case the absent() covered (host runs Alloy
+                    # but has zero suricata series at all) is implicit in this form.
+                    # (`or` stays out: it has lower precedence than `unless`, and its
+                    # bare result would drop the host label.)
                     - alert: SuricataTapDown
-                      expr: absent(suricata_uptime_seconds)
+                      expr: 'count by (host) (up{job="alloy"}) unless count by (host) (suricata_uptime_seconds)'
                       for: 10m
                       labels: { severity: warning }
                       annotations:
-                        summary: "No suricata stats on {{ $labels.instance }} - tap engine down or host silent"
-                        description: "suricata_uptime_seconds absent > 10m. Check systemctl status suricata suricata-edge and journalctl -u suricata; alert history lives in Loki {job=~\"suricata.*\"}."
+                        summary: "No suricata stats on {{ $labels.host }} - tap engine down or host silent"
+                        description: "suricata_uptime_seconds absent > 10m on a host whose Alloy is scraped. Check systemctl status suricata suricata-edge and journalctl -u suricata; alert history lives in Loki {job=~\"suricata.*\"}."
                     - alert: SuricataCaptureDrops
                       expr: increase(suricata_capture_kernel_drops_total[15m]) > 100
                       for: 15m
                       labels: { severity: warning }
                       annotations:
-                        summary: "Suricata tap {{ $labels.tap }} is dropping packets"
+                        summary: "Suricata tap {{ $labels.host }}/{{ $labels.tap }} is dropping packets"
                         description: "The capture ring is overflowing: the IDS (and SG-DRIFT) is going blind under load. Raise af-packet ring sizes or reduce the tap scope."
             '';
           systemd.tmpfiles.rules = lib.mkIf config.MODULES.services.prometheus.enable [

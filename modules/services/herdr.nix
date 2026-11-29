@@ -316,7 +316,7 @@
   # Per-user submodule. Inline rather than a file under modules/services/herdr/, because the
   # flake's module_files globs every *.nix under modules/ recursively into every host's
   # module list - a submodule saved as its own file there would also be imported as a
-  # top-level module and define stray top-level options. Same reason opencode.nix keeps its
+  # top-level module and define stray top-level options. Same reason omp.nix keeps its
   # providerSubmodule inline.
   userSubmodule = {
     options = {
@@ -354,7 +354,7 @@
           description = ''
             Virtual terminal width when no client is attached (server.headless_cols); null
             keeps herdr's default of 120. Worth raising on a headless server the user only
-            reaches over SSH: agents that measure the terminal width (pi, opencode) lay out
+            reaches over SSH: agents that measure the terminal width (pi, omp) lay out
             their output for the headless size while detached, so 120 means reflowed or
             truncated output for a 200-column terminal.
           '';
@@ -771,8 +771,6 @@
   #            `omp skill list`).
   #   pi       agentRoots = [join(agentDir,"skills"), ...] in the 1.5.0
   #            bundle (chunk-44DLKSKE.js); same layout as omp (its fork).
-  #   opencode docs.opencode.ai/docs/skills: global = ~/.config/opencode/skills
-  #            (and ~/.claude/skills, ~/.agents/skills as compat roots).
   #   kilo     PROBED on kilo-cli 7.8.27 with `kilo debug skill`: a copy at
   #            ~/.config/kilo/skills/herdr-probe/SKILL.md was discovered with
   #            that exact location; the OpenCode-fork layout matches.
@@ -798,7 +796,6 @@
   herdrSkillRoots = {
     omp = ".omp/agent/skills";
     pi = ".pi/agent/skills";
-    opencode = ".config/opencode/skills";
     kilo = ".config/kilo/skills";
     codex = ".codex/skills";
     claude = ".claude/skills";
@@ -809,11 +806,9 @@
 
   # Which (account, harness) pairs exist ON THIS HOST, derived from the harness
   # modules' own users lists - that is the "all my configured harnesses" the
-  # option docs promise; nothing here knows a hostname. Two exceptions to the
-  # users-list shape, both by those modules' design: opencode renders a
-  # system-wide config and identifies its consumer through secretOwner, and
-  # hermes is a SERVICE account whose HOME is its stateDir (upstream creates
-  # .hermes inside it).
+  # option docs promise; nothing here knows a hostname. One exception to the
+  # users-list shape by that module's design: hermes is a SERVICE account whose
+  # HOME is its stateDir (upstream creates .hermes inside it).
   skillWanted = let
     # rows: { harness user } - derived pairs plus the declared extras, minus
     # whatever `disable` names.
@@ -831,12 +826,6 @@
               user = u;
             })
             config.MODULES.services.pi.users))
-        ++ (lib.optionals (config.MODULES.services.opencode.enable or false) [
-          {
-            harness = "opencode";
-            user = config.MODULES.services.opencode.secretOwner;
-          }
-        ])
         ++ (lib.optionals (config.MODULES.services.kilo.enable or false)
           (map (u: {
               harness = "kilo";
@@ -1637,8 +1626,11 @@ in {
         # it, mods can too - the file watcher reloads it live), so it gets the
         # fleet's merge doctrine, not L+: the key name "match" is exactly what
         # serde reads (src/programs.rs Entry renames `also` to it on (de)serialize).
-        environment.etc."herdr/programs-managed.json".text = lib.mkIf (cfg.agents != {}) (
-          builtins.toJSON {
+        # ENTRY-level mkIf: a leaf-level `...text = mkIf cond` instantiates the
+        # etc submodule anyway with enable defaulting true, and etc.nix then
+        # forces the undefined source (the akos01/omp trap, 2026-11-27).
+        environment.etc."herdr/programs-managed.json" = lib.mkIf (cfg.agents != {}) {
+          text = builtins.toJSON {
             programs =
               lib.mapAttrs (
                 key: e:
@@ -1651,8 +1643,8 @@ in {
                   // lib.optionalAttrs (e.match != []) {match = e.match;}
               )
               cfg.agents;
-          }
-        );
+          };
+        };
 
         # Merge over every APP user's table (the menu belongs to the GUI; TUI-only
         # users have no programs.json and no menu). Only ~/.config/herdr-app is

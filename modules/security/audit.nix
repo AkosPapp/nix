@@ -215,9 +215,10 @@ in {
       };
     })
 
-    # §3.3 paging rules, provisioned with Grafana (authored once on the hub; like the
-    # dashboards dir and the pressure rules, they exist on every host that runs Grafana with
-    # its local Loki - the spine is per-host by design).
+    # §3.3 paging rules, provisioned with Grafana (authored on the hub - since the
+    # 2026-11-26 observability move akos01 is the only Grafana host, and its local Loki
+    # holds EVERY host's journal: hp pushes its spine via loki.fleetPushTargets +
+    # journalFleetPush, so these rules page for the whole fleet, not just the hub box).
     (mkIf (cfg.enable && config.MODULES.services.grafana.enable && config.MODULES.services.loki.enable) {
       # nixpkgs exposes fixed provision slots (alerting.rules / .contactPoints / ...); the
       # settings attr is freeform YAML handed to Grafana, whose loader tolerates a bad rule

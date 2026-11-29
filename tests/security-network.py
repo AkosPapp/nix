@@ -113,9 +113,12 @@ print(json.dumps(ok))
 
     for port in [22, 443, 11434]:
         check("100.126.232.60", port, True)
-    # 2026-11-14, audit #6: loki-ingest tightened to the declared pushers - akos01
-    # (fleetPushTargets -> hp) stays, a reader-only peer (legion5) is refused :8031.
-    check("100.83.255.5", 8031, True)
+    # 2026-11-14, audit #6: loki-ingest tightened to the declared pushers.
+    # 2026-11-26, hub move: hp gave up the aggregator role - akos01's fleetPushTargets
+    # now point AT akos01 itself (the hub), so hp has NO declared pushers: 8031 is closed
+    # to the whole tailnet, akos01 (a pusher elsewhere, not here) and a reader-only peer
+    # (legion5) alike.
+    check("100.83.255.5", 8031, False)
     check("100.126.232.60", 8031, False)
     for port in [3003, 8132]:
         check("100.126.232.60", port, False)

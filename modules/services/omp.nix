@@ -14,8 +14,8 @@
 #     (unset/empty falls back to the literal string as a token) - so the key
 #     lives in the wrapper's env under the bare name OMPI_<PROVIDER>_API_KEY,
 #     no $ sigil (that's pi's resolver), and never in the store. The OMPI_
-#     prefix keeps the names clear of the generic OMNIROUTE_API_KEY the pi and
-#     opencode wrappers export in the same login session.
+#     prefix keeps the names clear of the generic OMNIROUTE_API_KEY the pi (and the
+#     retired opencode) wrappers export in the same login session.
 #   * Discovery is BUILT IN (`discovery.type: openai-models-list` reads
 #     {baseUrl}/v1/models) - the pi-models-discovery extension is a pi-only
 #     piece and is not configured here.
@@ -49,14 +49,14 @@
 
   catalog = config.MODULES.services.modelCatalog.models;
 
-  # The gateways, shared with modules/services/pi.nix and
-  # modules/services/opencode.nix (same gateways, same sops keys, so every
+  # The gateways, shared with modules/services/pi.nix (same gateways,
+  # same sops keys, so every
   # harness offers the identical set). futurelab is the static Aqueduct
   # endpoint; omniroute is discovery-only (its model ids are a gateway
   # property, restated nowhere here).
   # One catalogue entry as omp's models.yml wants it. omp is a pi fork, so
   # pi's schema constraints apply: cost keys are camelCase (the catalogue's
-  # shared table is opencode-spelled; pi.nix's piCost is the template) and
+  # shared table is spelled in opencode's keys; pi.nix's piCost is the template) and
   # the input enum is text|image - a catalogue "video" would fail validation
   # of the WHOLE file (see pi.nix header).
   ompModelFromCatalog = m: {
@@ -81,8 +81,8 @@
     futurelab = {
       baseUrl = "https://futurelab.robo4you.at/v1";
       # Aqueduct key 2 of 3; the per-harness key split is documented in pi.nix's
-      # defaultProviders comment (kilo 1, omp 2, opencode 3, pi 1; the gateways
-      # carry all three keys and rotate per request).
+      # defaultProviders comment (kilo 1, omp 2, pi 1; key 3, opencode's, retired
+      # 2026-11-27; the gateways carry all three keys and rotate per request).
       apiKeySecret = "futurelab_api_key2";
       api = "openai-completions";
       # One-model endpoint; nothing to discover. Keyed by directName: the
@@ -160,6 +160,49 @@
   # 2026-11-10: pinning defaultModel made smallModel follow by its own
   # default and the overlay shipped only smol - omp then booted on "first
   # model with a valid key", the exact accident the pin exists to prevent).
+  # The settings every managed omp ships so a FRESH ~/.omp never asks a
+  # question (owner ask 2026-11-28: "omp-deploy must fully set up omp").
+  # Verified in the 19.0.0 bundle: the setup wizard gates on the SETTINGS
+  # value `setupVersion` (read from the full config stack, PI_CONFIG_FILES
+  # overlay included) vs CURRENT_SETUP_VERSION=3; all six scenes
+  # (providers, model, glyph-mode minVersion 1; composer-shape 2; theme 1;
+  # auto-update 3) are skipped when setupVersion >= their minVersion.
+  # startup.setupWizard=false is the belt: the scene picker returns [] on it
+  # even after an omp bump raises CURRENT - a managed omp then stays
+  # question-free until this number is bumped alongside the pin (deliberate:
+  # a fully-managed install never meets an interactive prompt; bump both
+  # together when the fleet WANTS the new wizard). dev.autoqaConsent pre-
+  # answers the Auto-QA (qa.omp.sh) consent prompt with the owner's standing
+  # choice. BUMP setupVersion WITH the package pin whenever CURRENT rises.
+  onboardingGate = {
+    setupVersion = 3;
+    startup.setupWizard = false;
+    dev.autoqaConsent = "granted";
+  };
+
+  # The cooldown-wait block, ONE attr: the overlay is a shallow `//` chain, and
+  # dotted keys (`retry.maxDelayMs = ...`) inside it get wholesale replaced by a
+  # later `retry.<x>` attrset (measured 2026-11-29: the render carried only the
+  # fallbackChains). Build the section once, merge it as a single value.
+  #
+  # "All credentials for model X are cooling down" is OmniRoute's 503
+  # (model_cooldown) when every upstream key for the model is rate-limited
+  # (omniroute issue #15634). Owner call 2026-11-29: the harness must WAIT the
+  # cooldown out, never die on it. omp already treats 503 as retryable (cli.js
+  # rDe(): e>=500) and re-sends with exponential backoff, but two shipped
+  # defaults defeat it here: retry.maxDelayMs 300000 FAILS FAST when the
+  # provider's Retry-After exceeds 5 min (option text: "fails fast instead of
+  # sleeping"), and 10 retries total ~8.5 min of backoff - exactly the window
+  # OmniRoute's per-provider cooldown (<=10 min, issue #19566) outlives. Cap
+  # 10 min + 30 attempts = hours of patient polling, each sleep bounded; a
+  # Retry-After up to 10 min is honored verbatim.
+  retrySection =
+    {
+      maxDelayMs = 600000;
+      maxRetries = 30;
+    }
+    // lib.optionalAttrs (cfg.fallbackChains != {}) {fallbackChains = cfg.fallbackChains;};
+
   overlayYaml =
     {
       modelRoles =
@@ -169,6 +212,7 @@
         // lib.optionalAttrs (cfg.smallModel != null) {smol = cfg.smallModel;}
         // lib.optionalAttrs (cfg.webSearchModel != null) {web = cfg.webSearchModel;};
     }
+    // onboardingGate
     // lib.optionalAttrs (cfg.searxngEndpoint != null) {
       searxng.endpoint = cfg.searxngEndpoint;
     }
@@ -177,7 +221,9 @@
       # drops the playwright MCP server at load (browserNative option docs).
       browser.enabled = false;
     }
-    // lib.optionalAttrs (cfg.fallbackChains != {}) {retry.fallbackChains = cfg.fallbackChains;};
+    // {
+      retry = retrySection;
+    };
 
   # --- bootstrap installer (MODULES.services.omp.bootstrap) ---------------------------
   # A curl|bash script the hub serves token-gated at /install/<token>/omp.sh
@@ -293,13 +339,21 @@
           ++ bootstrapPinModels pname;
       }
   );
-  bootstrapConfigYaml = lib.generators.toYAML {} {
-    modelRoles =
-      {
-        default = cfg.bootstrap.defaultModel;
-      }
-      // lib.optionalAttrs (cfg.bootstrap.smallModel != null) {smol = cfg.bootstrap.smallModel;};
-  };
+  bootstrapConfigYaml = lib.generators.toYAML {} (
+    {
+      modelRoles =
+        {
+          default = cfg.bootstrap.defaultModel;
+        }
+        // lib.optionalAttrs (cfg.bootstrap.smallModel != null) {smol = cfg.bootstrap.smallModel;};
+    }
+    // onboardingGate # the installer must produce a fully-set-up ~/.omp too (owner ask 2026-11-28)
+    # The cooldown-wait keys WITHOUT the fallback chains (those name tailnet-only
+    # models; see the deviation list above - same reason web/searxng is not pinned).
+    // {
+      retry = lib.attrsets.getAttrs ["maxDelayMs" "maxRetries"] retrySection;
+    }
+  );
   # The `$<mint proxy tokenVar>` string the installer's OMPI_MINT_TOKEN default
   # expands through at render time (see the bootstrap script's mint step). Built
   # here, not inline in the indented string: the nix lexer's `$` handling inside
@@ -1091,12 +1145,6 @@ in {
             !config.MODULES.services.pi.enable || cfg.secretOwner == config.MODULES.services.pi.secretOwner;
           message = "MODULES.services.omp.secretOwner must equal MODULES.services.pi.secretOwner (both mount the gateway API-key secrets).";
         }
-        {
-          assertion =
-            !config.MODULES.services.opencode.enable
-            || cfg.secretOwner == config.MODULES.services.opencode.secretOwner;
-          message = "MODULES.services.omp.secretOwner must equal MODULES.services.opencode.secretOwner (both mount the gateway API-key secrets).";
-        }
       ];
 
       # The gateways' API keys, mounted by sops-nix (same secrets as the pi and
@@ -1136,12 +1184,18 @@ in {
 
       # mcp.json is user-writable (/mcp add maintains it), so it gets pi.nix's
       # merge doctrine, not L+: deep-merge, user servers survive, declared ones
-      # re-asserted. mkIf'd on the VALUES (a top-level conditional attrset
-      # union would force cfg during the module system's key push-down -
-      # infinite recursion; measured on legion5 2026-11-06).
-      environment.etc."omp/mcp-managed.json".text = lib.mkIf (cfg.mcp.servers != {}) (builtins.toJSON {
-        mcpServers = cfg.mcp.servers;
-      });
+      # re-asserted. mkIf'd on the VALUES at the ENTRY level: a leaf-level
+      # `...text = mkIf cond` still instantiates the etc submodule, and etc.nix
+      # forces the source of every ENABLED entry - on a host with no MCP feed the
+      # valueless entry died with "omp/mcp-managed.json.source has no value
+      # defined" (measured on akos01 2026-11-27). A top-level `//` conditional
+      # union is what recursed on legion5 2026-11-06 (forces cfg during key
+      # push-down); option-level mkIf is lazy and safe.
+      environment.etc."omp/mcp-managed.json" = lib.mkIf (cfg.mcp.servers != {}) {
+        text = builtins.toJSON {
+          mcpServers = cfg.mcp.servers;
+        };
+      };
 
       systemd.services.omp-mcp-merge = lib.mkIf (cfg.mcp.servers != {}) {
         description = "Merge declared omp mcp.json servers (MODULES.services.omp)";
@@ -1234,7 +1288,7 @@ in {
       # endpoint declares them bare too; bare {} merges with the owner/group declaration
       # the (possibly enabled) omp config section makes for the same name. This is why
       # the bootstrap works on a hub that enables neither MODULES.services.omp nor
-      # pi/opencode (hp): the key rides the render path only, root-side, never mounted
+      # pi (and the retired opencode, hp): the key rides the render path only, root-side, never mounted
       # for a login user here. File-sourced vars (apiKeyFiles) skip the declaration -
       # the omniroute seed unit mints them, there is no sops entry to mount.
       sops.secrets =

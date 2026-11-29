@@ -1,6 +1,6 @@
 # Blender MCP ("MCP for Blender", ahujasid/blender-mcp): registers the
 # `mcp-for-blender` stdio server with EVERY coding-agent harness this repo
-# configures (opencode, kilo, pi, omp, claude-code, cline, codex, amp), and keeps the
+# configures (kilo, pi, omp, claude-code, cline, codex, amp), and keeps the
 # matching Blender ADDON installed + enabled in the user's Blender so the
 # server has something to talk to.
 #
@@ -19,7 +19,7 @@
 # module writes the `blender` entry through them instead of learning eight merge
 # units. Entry shapes mirror what each app's own writer produces (each
 # verified 2026-11-06, codex/amp 2026-11-09, against the pinned versions):
-#   opencode/kilo  {type="local"; command=[...]; enabled=true;}  (OpenCode dialect)
+#   kilo           {type="local"; command=[...]; enabled=true;}  (OpenCode-fork dialect)
 #   pi             {command; args;}                               (~/.pi/agent/mcp.json)
 #   omp            {type="stdio"; command; args;}                 (~/.omp/agent/mcp.json)
 #   claude-code    {type="stdio"; command; args; env={};}         (~/.claude.json user scope)
@@ -29,8 +29,11 @@
 #
 # Server/package notes:
 #   * The binary comes from packages/mcp-for-blender.nix (PyPI sdist; not in
-#     nixpkgs), NOT `uvx` - store paths inline so no PATH/network at spawn
-#     time, the playwright-mcp doctrine (modules/services/playwright-mcp.nix).
+#     nixpkgs), NOT `uvx` - no PATH/network at spawn time. The omp feed names
+#     it through the stable /run/current-system/sw/bin profile (installed via
+#     environment.systemPackages below) so the user-writable mcp.json never
+#     bakes a GC-expiring store path (2026-11-28); the other dialects keep the
+#     inline store path, as in the playwright-mcp module.
 #   * PORTS.blenderMcp (modules/networking/ports.nix) is the single source for
 #     the addon's socket port; the addon's own default is the same number and
 #     its sidebar field must match if ever overridden.
@@ -73,7 +76,7 @@
   bundledAddon = "${cfg.package}/${pkgs.python3.sitePackages}/blender_mcp/bundled/addon.py";
 
   # Per-dialect entry mirrors (see header for the verification record).
-  opencodeEntry = {
+  kiloEntry = {
     type = "local";
     command =
       [
@@ -156,7 +159,7 @@ in {
   options.MODULES.services.blenderMcp = {
     enable = mkEnableOption ''
       Blender MCP wiring: the mcp-for-blender stdio server registered with
-      every configured coding-agent harness (opencode, kilo, pi, omp,
+      every configured coding-agent harness (kilo, pi, omp,
       claude-code, cline, codex, amp) plus the matching Blender add-on kept
       installed and enabled in the managed users' Blender prefs. Requires
       Blender installed on the host (users/akos.nix ships it); only hosts where
@@ -227,16 +230,25 @@ in {
       }
     ];
 
-    # Server on PATH for manual `mcp-for-blender` use (harness entries carry
-    # the absolute store path regardless).
+    # Server on PATH for manual `mcp-for-blender` use, and as the STABLE
+    # spawn target the omp feed below names: /run/current-system/sw/bin/<exe>
+    # survives switches and GC, where a store path baked into the user-writable
+    # ~/.omp/agent/mcp.json rots the day its generation is collected (the
+    # 2026-11-28 omp-config de-store-pathing; other harness dialects keep the
+    # inline store path until each is verified to spawn with a full env).
     environment.systemPackages = [cfg.package];
 
-    # The eight harness feeds (each module merges these into the user's own
+    # The seven harness feeds (each module merges these into the user's own
     # file; user-added servers survive, see the mcp.servers options).
-    MODULES.services.opencode.mcp.servers = {blender = opencodeEntry;};
-    MODULES.services.kilo.mcp.servers = {blender = opencodeEntry;};
+    MODULES.services.kilo.mcp.servers = {blender = kiloEntry;};
     MODULES.services.pi.mcp.servers = {blender = piEntry;};
-    MODULES.services.omp.mcp.servers = {blender = stdioEntry;};
+    MODULES.services.omp.mcp.servers = {
+      blender =
+        stdioEntry
+        // {
+          command = "/run/current-system/sw/bin/${lib.baseNameOf (lib.getExe cfg.package)}";
+        };
+    };
     MODULES.services.claudeCode.mcp.servers = {
       blender = stdioEntry // {env = {};};
     };

@@ -1,5 +1,5 @@
 # pi (the terminal coding agent, `pi` on PATH) with a fully declarative config -
-# the pi twin of modules/services/opencode.nix, and the replacement for what
+# the pi twin of the retired modules/services/opencode.nix, and the replacement for what
 # MODULES.services.paseo-machine used to hand-write into the home (legion5 2026-10-29:
 # the cockpit machine was retired; pi/opencode configs come from NixOS now).
 #
@@ -46,8 +46,8 @@
 #
 # nixpkgs has no pi module; this is the fleet's own. The harness facts (window, output,
 # thinking levels, costs) come only from MODULES.services.modelCatalog, and the provider
-# list mirrors MODULES.services.opencode's defaultProviders (same gateways, same sops
-# keys) so pi and opencode always offer the identical set.
+# list mirrors omp.nix's defaultProviders (same gateways, same sops
+# keys) so pi and omp always offer the identical set.
 {
   config,
   lib,
@@ -204,7 +204,7 @@
           Id shape: gateways namespace their own ids, so pi lists e.g.
           "codex/gpt-6-astra [omniroute]" and selections read
           "omniroute/codex/gpt-6-astra". The extension has NO exclude/filter option
-          (verified against 1.7.0), so unlike the opencode twin - which drops OmniRoute's
+          (verified against 1.7.0), so unlike the retired opencode twin - which dropped OmniRoute's
           handful of prefix-less duplicate ids via discoverExcludeIds - pi also shows
           those bare spellings; prefer the provider-qualified ones, as the gateway
           routes bare names to its openai connection.
@@ -236,7 +236,7 @@
   };
 
   # The fleet's gateways in pi dialect - the same endpoints/keys as
-  # MODULES.services.opencode.defaultProviders, spelled from the catalogue. The harness
+  # omp.nix's defaultProviders, spelled from the catalogue. The harness
   # provider for this fleet's LiteLLM gateway was dropped 2026-11-05 (phase 2 of the
   # OmniRoute replacement; litellm.nix itself was deleted in phase 3, 2026-11-09):
   # subscriptions go through omniroute below, Aqueduct goes direct, and a consumer that
@@ -246,9 +246,9 @@
       displayName = "FutureLab (Aqueduct)";
       baseUrl = "https://futurelab.robo4you.at/v1";
       # One of the three Aqueduct virtual keys (futurelab_api_key1/2/3), split per harness
-      # so direct-to-Aqueduct traffic doesn't stack on one quota: kilo 1, omp 2,
-      # opencode 3, pi 1. The gateway carries all three and rotates per request
-      # (omniroute.nix's extraApiKeys).
+      # so direct-to-Aqueduct traffic doesn't stack on one quota: kilo 1, omp 2, pi 1
+      # (key 3, opencode's, left unused when that module was retired 2026-11-27 - the
+      # gateway still rotates it, omniroute.nix's extraApiKeys).
       apiKeySecret = "futurelab_api_key1";
       # One-model endpoint; nothing to discover.
       models = lib.mapAttrs' (
@@ -522,7 +522,7 @@ in {
         pi providers, keyed by the provider id pi uses (also the "<provider>" half of
         defaultModel and of every model's fully-qualified name). Option defaults mean a
         host that wants the standard fleet setup just sets `enable` + `users`; `mkForce`
-        replaces the whole catalogue. Like MODULES.services.opencode's default, enabling
+        replaces the whole catalogue. Like omp.nix's default, enabling
         this pulls the gateways' sops secrets onto the host.
       '';
     };
@@ -545,8 +545,8 @@ in {
       default = "akos";
       example = "root";
       description = ''
-        Owner of the mounted provider API-key secrets - same option (and same default) as
-        MODULES.services.opencode.secretOwner, because both modules mount the same two
+        Owner of the mounted provider API-key secrets - same option as
+        MODULES.services.omp.secretOwner, because both modules mount the same two
         gateway keys; they must agree (asserted). pi runs `!cat <path>` as the user
         running pi, so every cfg.users entry must be able to read the mount - with the
         0400 default that means the owner IS the pi user.
@@ -561,62 +561,47 @@ in {
   };
 
   config = mkIf cfg.enable {
-    assertions =
-      [
-        {
-          assertion = cfg.users != [];
-          message = "MODULES.services.pi.enable needs MODULES.services.pi.users - pi reads only ~/.pi/agent, so at least one home must be named.";
-        }
-        {
-          assertion = builtins.all (u: config.users.users ? ${u}) cfg.users;
-          message = "MODULES.services.pi.users names a user this system does not define.";
-        }
-        {
-          assertion = builtins.elem cfg.secretOwner cfg.users;
-          message = ''
-            MODULES.services.pi.secretOwner "${cfg.secretOwner}" is not in MODULES.services.pi.users:
-            pi resolves its API keys by cat-ing the mounted secret file AS THE PI USER,
-            so a secret owned by someone else is unreadable (0400) at first request.
-          '';
-        }
-        {
-          assertion =
-            defaultModelEntry != null && builtins.length defaultParts >= 2;
-          message = ''
-            MODULES.services.pi: defaultModel "${defaultRef}" must be "provider/id" naming
-            a configured provider and model (the id half may contain slashes).
-          '';
-        }
-        {
-          assertion =
-            builtins.all (
-              m:
-                m.input
-                == null
-                || builtins.all (x: builtins.elem x ["text" "image"]) m.input
-            ) (
-              lib.flatten (map (p: lib.attrValues p.models) (lib.attrValues cfg.providers))
-            );
-          message = ''
-            MODULES.services.pi: pi's models.json schema accepts only "text" and "image"
-            as input modalities - anything else fails the WHOLE file.
-          '';
-        }
-      ]
-      ++ lib.optionals (config.MODULES.services.opencode.enable or false) [
-        {
-          # Both modules default the same sops secrets; sops-nix mounts each name with one
-          # owner, so the two modules may not disagree about who reads them.
-          assertion =
-            cfg.secretOwner == config.MODULES.services.opencode.secretOwner;
-          message = "MODULES.services.pi.secretOwner must equal MODULES.services.opencode.secretOwner (both mount the gateway API-key secrets).";
-        }
-        {
-          assertion =
-            cfg.secretGroup == config.MODULES.services.opencode.secretGroup;
-          message = "MODULES.services.pi.secretGroup must equal MODULES.services.opencode.secretGroup (both mount the gateway API-key secrets).";
-        }
-      ];
+    assertions = [
+      {
+        assertion = cfg.users != [];
+        message = "MODULES.services.pi.enable needs MODULES.services.pi.users - pi reads only ~/.pi/agent, so at least one home must be named.";
+      }
+      {
+        assertion = builtins.all (u: config.users.users ? ${u}) cfg.users;
+        message = "MODULES.services.pi.users names a user this system does not define.";
+      }
+      {
+        assertion = builtins.elem cfg.secretOwner cfg.users;
+        message = ''
+          MODULES.services.pi.secretOwner "${cfg.secretOwner}" is not in MODULES.services.pi.users:
+          pi resolves its API keys by cat-ing the mounted secret file AS THE PI USER,
+          so a secret owned by someone else is unreadable (0400) at first request.
+        '';
+      }
+      {
+        assertion =
+          defaultModelEntry != null && builtins.length defaultParts >= 2;
+        message = ''
+          MODULES.services.pi: defaultModel "${defaultRef}" must be "provider/id" naming
+          a configured provider and model (the id half may contain slashes).
+        '';
+      }
+      {
+        assertion =
+          builtins.all (
+            m:
+              m.input
+              == null
+              || builtins.all (x: builtins.elem x ["text" "image"]) m.input
+          ) (
+            lib.flatten (map (p: lib.attrValues p.models) (lib.attrValues cfg.providers))
+          );
+        message = ''
+          MODULES.services.pi: pi's models.json schema accepts only "text" and "image"
+          as input modalities - anything else fails the WHOLE file.
+        '';
+      }
+    ];
 
     sops.secrets =
       lib.genAttrs (

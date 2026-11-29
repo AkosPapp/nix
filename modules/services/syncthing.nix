@@ -336,6 +336,12 @@ in {
       (mkIf (cfg.group != null) {group = cfg.group;})
     ];
 
+    # Files Syncthing finalizes into the setgid share dirs (e.g. /var/lib/notes on hp, 2026-11-26)
+    # must land 0664 so the sharing group (hermes) can edit them via setgid inheritance without a
+    # recurring root chmod pass; systemd's default UMask=0022 made pulls 0644 instead. syncthing
+    # itself must never join that group - least privilege - so the process umask is the lever.
+    systemd.services.syncthing.serviceConfig.UMask = "0002";
+
     networking.firewall.interfaces.tailscale0.allowedTCPPorts = [config.PORTS.syncthingSync];
     networking.firewall.interfaces.tailscale0.allowedUDPPorts = [config.PORTS.syncthingSync];
 

@@ -24,9 +24,10 @@
 #
 # Why a standalone playwright HTTP unit and not MODULES.services.playwrightMcp
 # (the legion5 stdio feed): that module exists for omp and switches OFF omp's
-# native browser prelude to survive; hp runs no omp at all, and Hermes wants
-# a PERSISTENT headed browser - one Chromium, one profile, surviving every
-# gateway restart and visible in VNC - which is exactly what stdio-per-session
+# native browser prelude to survive; hp's omp (the root coding agent since the
+# 2026-11-27 opencode replacement) is the interactive harness in that story -
+# Hermes wants a PERSISTENT headed browser - one Chromium, one profile, surviving
+# every gateway restart and visible in VNC - which is exactly what stdio-per-session
 # cannot be. Hermes' url-transport mcpServers (verified in the pinned fork:
 # moduleCommon.nix's mcpServerType, used by matrix-reader already) dials it.
 # The two hosts' needs genuinely differ (Rule 2's documented-reason clause).
@@ -99,16 +100,16 @@
   novncLauncher = pkgs.novnc;
 
   # --- the notes vault as Obsidian sees it (hermes-agent's notes.enable) --------------------
-  # The doctrine check (hermes-agent.nix): the share root is 2755 and ONLY
-  # <share>/hermes is 2775 - "outside hermes/ the agent can create or replace
-  # nothing" - and the hermes uid has no write bit on the share root at all.
-  # That is why the share-side .obsidian directory is NOT created by the
-  # oneshot below (which runs as hermes, mkdir would EACCES): a tmpfiles rule
-  # (root, pre-service) creates/re-asserts it at 2775, the one deliberate
-  # widening - .obsidian is Obsidian's per-device state (excluded from sync
-  # via the notes share's ignorePatterns), and 2775 grants exactly what the
-  # app needs from THIS uid, the same scope <share>/hermes already carries
-  # for the agent's own notes. Every other directory in the share stays 2755.
+  # The doctrine check (hermes-agent.nix): since 2026-11-27 the whole share is
+  # 2775 - the agent edits the vault everywhere the owner does - so the
+  # hermes uid could in principle mkdir its own .obsidian. The tmpfiles rule
+  # below still creates/re-asserts it root-side: it must exist and be 2775
+  # BEFORE the first hermes-uid process touches the share (the oneshot races
+  # syncthing's own folder creation), and a root re-assert is the one actor
+  # immune to a stale mode surviving from the old 2755 doctrine.
+  # .obsidian is Obsidian's per-device state; the app churn it writes is
+  # exactly what the desktop's writes into the share always were - visible to
+  # the peers, which is how hp's Obsidian config syncs to the phone too.
   #
   # The path the GUI registers is ${hermes.stateDir}/notes, NOT the raw
   # ${notesCfg.shareDir}: inside the agent units' sandbox the share arrives
@@ -122,7 +123,7 @@
   # obsidian.json below must name or the vault picker would show "does not
   # exist". Writes stay mode-gated exactly like the agent's notes bind: the
   # GUI runs as the hermes uid, so it can write precisely what the agent can
-  # (nothing wider: 2775 inside .obsidian, everything else 2755).
+  # (the whole 2775 share since 2026-11-27; nothing wider).
   notesCfg = config.MODULES.services.hermes-agent.notes;
   notesVaultMount = "${hermes.stateDir}/notes";
   # Same spec hermes-agent.nix composes for the two Hermes units ("-" prefix:
@@ -147,12 +148,11 @@
     CORE=${pkgs.coreutils}/bin
 
     # <share>/.obsidian itself is created/re-asserted by the tmpfiles rules
-    # ABOVE, not here: the doctrine's 2755 share root gives the hermes uid no
-    # create bit ("outside hermes/ the agent can create or replace nothing" -
-    # measured hp 2026-11-26: drwxr-sr-x syncthing:hermes), so a User=hermes
-    # mkdir is EACCES by design. Seed app.json when present; only loudly
-    # complain when the whole dir is missing (fresh host: syncthing hasn't
-    # landed the folder yet - the next switch/sysinit re-run retries).
+    # ABOVE, not here (root-side beats the race with syncthing's folder
+    # landing; see the doctrine comment at the top). Seed app.json when
+    # present; only loudly complain when the whole dir is missing (fresh host:
+    # syncthing hasn't landed the folder yet - the next switch/sysinit re-run
+    # retries).
     if [ -d "$share/.obsidian" ]; then
       if [ ! -e "$share/.obsidian/app.json" ]; then
         printf '{}\n' > "$share/.obsidian/app.json"
@@ -289,22 +289,18 @@ in {
         # Obsidian's per-user registry lives in $HOME/.config/obsidian (HOME IS
         # stateDir on every desktop unit), 0700 like the hermes home around it.
         "d ${hermes.stateDir}/.config/obsidian 0700 ${hermes.user} ${hermes.group} - -"
-        # The vault's per-device .obsidian INSIDE the share. tmpfiles (root) is
-        # the only actor that can create it: the doctrine leaves the share root
-        # 2755 with no hermes write bit (hp 2026-11-26: syncthing:hermes
-        # drwxr-sr-x), so a hermes-uid mkdir - the obvious oneshot move - is
-        # EACCES by design. 2775 = the ONE deliberate widening beyond
-        # <share>/hermes, scoped exactly to Obsidian's own state dir (its churn
-        # is excluded from sync by the share's ignorePatterns, so no other
-        # device ever sees it); every other directory keeps 2755, and the
-        # setgid bit + app.json 0664 let the hermes uid write in place. The `f`
-        # line seeds app.json with {} once and never touches existing content
-        # (tmpfiles writes the argument only at creation).
+        # The vault's per-device .obsidian INSIDE the share, created/re-asserted
+        # root-side so it exists before the first hermes-uid app writes to it
+        # (the doctrine is 2775-everywhere since 2026-11-27, but the race with
+        # syncthing's folder landing remains, and re-asserting a stale mode from
+        # the old 2755 era needs root anyway). The `f` line seeds app.json with
+        # {} once and never touches existing content (tmpfiles writes the
+        # argument only at creation).
         # Same share-root line hermes-agent.nix emits: tmpfiles runs one merged,
         # ordered conf and a plain `d` silently skips when the parent is absent,
         # so re-asserting it HERE (idempotent: same mode/owner as the agent's
         # rule) makes the .obsidian line immune to inter-module ordering.
-        "d ${notesCfg.shareDir} 2755 ${notesCfg.shareOwner} ${hermes.group} - -"
+        "d ${notesCfg.shareDir} 2775 ${notesCfg.shareOwner} ${hermes.group} - -"
         "d ${notesCfg.shareDir}/.obsidian 2775 ${notesCfg.shareOwner} ${hermes.group} - -"
         "f ${notesCfg.shareDir}/.obsidian/app.json 0664 ${notesCfg.shareOwner} ${hermes.group} - {}"
       ];

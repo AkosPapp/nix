@@ -17,7 +17,7 @@
   # laptop's tuvpn-via-hp toggle ssh-starts tuvpn.service here, the tunnel advertises the
   # TU prefixes as tailnet subnet routes and MASQUERADEs the transit; hp's own traffic
   # never enters it (split profile, no default route). No akos uid here, so the secrets
-  # mount root:root (same secretOwner pattern as the opencode module below).
+  # mount root:root (same secretOwner pattern as the omp module below).
   MODULES.networking.tuvpn = {
     server.enable = true;
     secretOwner = "root";
@@ -268,13 +268,12 @@
       # 2755 setgid bit the hermes module's tmpfiles rules already give new files group=hermes
       # through kernel inheritance, which is all the agent's read access needs.
       extra_devices = ["phone"];
-      # git stays on legion5; hp only wants the markdown. Obsidian's .obsidian
-      # is per-device: workspace/UI churn on every keystroke would storm the
-      # graph, and hp's copy is written by the hermes uid while legion5's by
-      # akos (syncthing preserves no uids, so each device's file modes +
-      # content stay its own). Ignore patterns are per-device, so this
-      # doesn't change what legion5 and the phone exchange with each other.
-      ignorePatterns = ["/.git" "/.obsidian"];
+      # git stays on legion5; hp only wants the markdown. (.obsidian used to be
+      # ignored here too, but the doctrine moved the other way: the vault's
+      # Obsidian config SYNCS, which is how hp's hermes-desktop setup reaches
+      # the phone too; per-device UI churn self-resolves as sync-conflict files
+      # and the fleet periodically cleans those.)
+      ignorePatterns = ["/.git"];
     }
   ];
 
@@ -320,7 +319,12 @@
   };
   MODULES.services.homepage.enable = true;
   MODULES.services.firefly-iii.enable = true;
-  MODULES.services.grafana.enable = true;
+  # Grafana RETIRED here 2026-11-26 (owner ask): akos01 is the fleet's observability hub -
+  # the single Grafana, the metrics store (this box remote-writes into it, see
+  # prometheus.remoteWriteTargets below) and the log aggregator (this box pushes journald +
+  # the edge/IDS streams there, see loki.fleetPushTargets). hp keeps its LOCAL Prometheus
+  # (every host-scoped scrape job runs where the services are) and its local Loki spine.
+  MODULES.services.grafana.enable = false;
   MODULES.services.loki.enable = true;
   # hp is the CPU worker as well as the gateway: it serves catalogue names legion5 also serves, so
   # a request still answers - slowly, on four Zen+ cores - while the laptop is shut. OmniRoute
@@ -382,8 +386,10 @@
     config.MODULES.services.omniroute.keys.openWebui.envFilePath;
   # The omp bootstrap installer, served token-gated at /install/<token>/omp.sh by
   # modules/services/bootstrap-installers.nix (the standalone successor of the retired
-  # cockpit's endpoint). hp runs no omp itself - this only ships the fleet's omp config
-  # to off-nix Linux/macOS boxes. No baked provider key at all: the installer mints this
+  # cockpit's endpoint). This ships the fleet's omp config to off-nix Linux/macOS boxes;
+  # hp runs omp itself too (the root block further down, since the 2026-11-27 replacement
+  # of the opencode install), but the installer path stays independent of that.
+  # No baked provider key at all: the installer mints this
   # box's own `omp-<hostname>` gateway credential at the hub's mint endpoint and DIES if
   # the mint fails (owner ruling 2026-11-15 - unreachable mint = unreachable gateway,
   # so a shared fallback key could only ever install a harness that 401s). See
@@ -472,6 +478,27 @@
     '';
   };
   MODULES.services.prometheus.enable = true;
+  # 2026-11-26 (owner ask): akos01 is the fleet's metrics hub. hp keeps scraping ITS OWN
+  # services locally (immich/matrix/firefly/cloudflared/omniroute-side exporters exist only
+  # here - a remote Prometheus could never assemble these jobs), and ships the whole local
+  # TSDB to akos01 via remote_write; the hub's Grafana reads hp's series there, stamped
+  # host="hp" (external_labels in prometheus.nix). The akos01 IP follows the loki
+  # fleetPushTargets precedent two lines below: the push URL is the push DECLARATION - the
+  # hub derives its firewall allow-list and service-graph ingress edge from exactly this
+  # option (audit #6 doctrine), and the matching outbound edge (our tap sees these SYNs)
+  # is derived from the URL, both in prometheus.nix + service-graph.nix.
+  #
+  # The URL below was correct all along - hp has pushed here since; measured 2026-11-29:
+  # every batch died "connection refused" because the HUB never activated its hub role
+  # (its /run/current-system still predates the 11-26 acceptRemoteWrite deploy: receiver
+  # flags + 0.0.0.0 bind + Loki 0.0.0.0 all absent from the live units). If pushes refuse
+  # again, read the hub's ss(8) FIRST, then this URL.
+  MODULES.services.prometheus.remoteWriteTargets = [
+    "http://100.83.255.5:${toString config.PORTS.prometheus}/api/v1/write"
+  ];
+  # Short local TSDB: it is the transport buffer + the box's own /metrics UI now, not the
+  # fleet's store; a week comfortably covers a reboot + reconnect gap, hub retention wins.
+  services.prometheus.retentionTime = "7d";
   # 21 GiB box; eval fails if the LIMITS table's MemoryHigh lines stop fitting (PLAN.md §1.2).
   # 19G since 2026-10-30, the day the paperless row landed and broke the old 18G sum: owner
   # measured the box idle at ~60% RAM with most of that ZFS ARC (reclaimable under pressure),
@@ -486,8 +513,10 @@
   # stack could all throttle at once; that premise (plan for simultaneous high) is what
   # the owner retired.
   MODULES.system.limits.memoryBudget = "23G";
-  # Author the §1.7 PSI-pressure alert rules here; Syncthing ships them to every Prometheus.
-  MODULES.system.limits.managePressureRules = true;
+  # 2026-11-26: the §1.7 PSI-pressure alert rules are authored on akos01 now (the hub);
+  # Syncthing still ships the file into THIS rulesDir, and the hub evaluates them over
+  # the merged fleet data.
+  MODULES.system.limits.managePressureRules = false;
   # PLAN.md §2 Tier A + §3.4: per-service containment specs live in modules/security/jail.nix
   # (fleet table, enable=false default); flipped on here only for units that exist on this
   # host with a resolvable jail user (phpfpm/trilium/omniroute run as root today - they need a
@@ -506,7 +535,8 @@
   MODULES.security.jails.searx.enable = true;
   MODULES.security.jails.prometheus.enable = true;
   MODULES.security.jails.loki.enable = true;
-  MODULES.security.jails.grafana.enable = true;
+  # The grafana jail went with the unit (2026-11-26 hub move); akos01 carries the row.
+  MODULES.security.jails.grafana.enable = false;
   MODULES.security.jails.syncthing.enable = true;
   MODULES.security.jails.firefly.enable = true;
   # PLAN §3: auditd + execve keys for the code-running class (hermes IS the agent uid;
@@ -598,11 +628,22 @@
   # 2026-11-12: hp is the fleet's PUBLIC door (Cloudflare tunnel + funnel), so it also
   # runs the two public-facing observers: the Suricata loopback DPI tap on Traefik's
   # public entry ports (suricata.edge) and Traefik's JSON access log feeding the
-  # edge-analytics Alloy pipeline. acceptFleetPush makes hp's Loki the aggregator every
-  # peer's fleetPushTargets land in (the tailnet firewall rule lives in loki.nix).
+  # edge-analytics Alloy pipeline.
   MODULES.security.serviceGraph.suricata.edge.enable = true;
   MODULES.networking.traefik.accessLogs.enable = true;
-  MODULES.services.loki.acceptFleetPush = true;
+  # 2026-11-26 (owner ask): hp is no longer the log AGGREGATOR - akos01 is (the hub:
+  # Grafana + Prometheus store + Loki store). hp keeps its local Loki (the spine writes
+  # there first) and pushes fleetPushTargets - plus the journald spine itself via
+  # journalFleetPush - to the hub; the akos01 tailnet IP is spelled literally here the way
+  # loki.nix's option example and the fleetPushTargets-declare doctrine work (audit #6:
+  # naming the aggregator here IS the firewall/service-graph declaration). hp's own
+  # acceptFleetPush is off: the old akos01->hp push direction inverts with this change.
+  # (No fleetQueryUrl here: that option only feeds the Grafana "Loki (fleet)" datasource,
+  # and hp has no Grafana any more - the hub's own Grafana queries its loopback default.)
+  MODULES.services.loki = {
+    fleetPushTargets = ["http://100.83.255.5:${toString config.PORTS.loki}/loki/api/v1/push"];
+    journalFleetPush = true;
+  };
 
   MODULES.security.audit.execUsers = [
     "postgres"
@@ -664,18 +705,23 @@
   # gateway. The enable flips are gone; the modules stay for their pass-through parts
   # (see the ports note below) until the runbook/secret cleanup lands.
 
-  # opencode (terminal coding agent) on this host, for root's shell. hp has no akos uid, so the
-  # module cannot be reached via users/akos.nix and is enabled here directly, with the API-key
-  # secret mounted root:root (secretOwner/secretGroup). What root gets is exactly the interactive
-  # setup legion5's akos uses: the module's default provider catalogue and model come from
-  # modules/services/model-catalog.nix, so only the model choice and the root ownership are
-  # host facts here.
-  MODULES.services.opencode = {
+  # omp (the terminal coding agent) on this host, for root's shell - replacing the
+  # opencode install (owner ask 2026-11-27; the laptop user consolidated onto omp alone
+  # 2026-11-19, this is the same cutover for the Hermes environment's host). hp has no
+  # akos uid, so the module is enabled directly with the API-key secrets mounted root:root
+  # (secretOwner/secretGroup). What root gets is exactly what akos has on legion5: the
+  # module's gateway catalogue from modules/services/model-catalog.nix + the
+  # modelRoles overlay pin, keyed by the gateway route spelling ("omniroute/<gateway
+  # id>", see users/akos.nix), smallModel following defaultModel by the module's own
+  # default. Enabling omp also activates the fleet's per-harness feeds on this host
+  # (agent-documents' MCP + skills into ~/.omp/agent, mcp-perplexity's client merge,
+  # herdr's skill sync) - the same layer akos gets on the laptop.
+  MODULES.services.omp = {
     enable = true;
+    users = ["root"];
     secretOwner = "root";
     secretGroup = "root";
-    defaultModel = "futurelab/qwen3.8-flash-next";
-    smallModel = "futurelab/qwen3.8-flash-next";
+    defaultModel = "omniroute/futurelab/qwen3.8-flash-next";
   };
 
   # Personal agent stack - see RUNBOOK-hermes.md next to this file for the manual steps (sops
@@ -743,9 +789,21 @@
   MODULES.services.hermes-agent = {
     enable = true;
     # Bind the Syncthing notes share (the MODULES.services.syncthing.shares entry above) into
-    # the agent's sandbox at <stateDir>/notes, with the tmpfiles modes and the hermes-notes-edit
-    # escalation tool (hermes-agent.nix). hp's syncthing runs as `syncthing` - the default.
-    notes.enable = true;
+    # the agent's sandbox at <stateDir>/notes, with the tmpfiles modes (hermes-agent.nix -
+    # whole-share 2775 since the 2026-11-27 vault restructure, agent edits the vault like the
+    # owner does). hp's syncthing runs as `syncthing` - the default.
+    # hostView: owner ask 2026-11-26 - `ls /var/lib/hermes/notes` from a root shell showed the
+    # empty mountpoint and read as "my files are gone"; the bind makes the vault visible on the
+    # host too (its real home stays the Syncthing share at /var/lib/notes).
+    # editableShares=["attachments"]: notes land in the vault through devices without the
+    # fleet syncthing UMask (the phone/laptop Obsidian apps write their own 0644), so the
+    # one folder whose content is created THERE needs the 2775 re-assert; every folder the
+    # agent or syncthing creates is already group-writable via UMask=0002.
+    notes = {
+      enable = true;
+      hostView = true;
+      editableShares = ["attachments"];
+    };
   };
 
   # The office/document toolkit (modules/services/agent-documents.nix): the pinned
@@ -797,11 +855,14 @@
   # trusted with; see the option's caveat about Joplin plugins before widening the tail).
   # AI chat is not seeded the way Trilium's gateway provider is - if wanted, Options -> AI with
   # http://127.0.0.1:<PORTS.omniroute>/v1 and an inference key minted on the dashboard.
-  # 2026-11-26 (owner ask): the streamed desktop is OFF - the notes job moved to the
-  # Obsidian vault synced by Syncthing (modules/services/syncthing.nix shares). The
-  # sftpgo /joplin WebDAV backend below stays: the laptop/phone joplin-desktop clients
-  # keep their sync target and the existing /var/lib/hermes/joplin data; flip that off
-  # too only once nobody syncs against it.
+  # 2026-11-26 (owner ask): fully retired - the streamed desktop is OFF, the sftpgo /joplin
+  # WebDAV sync target was removed from the daemon's DB (vfolder + the disabled `joplin`
+  # account), and the sync tree /var/lib/hermes/joplin, the container state /var/lib/joplin
+  # and the stray files/joplin-stray-20261029 dir were deleted on the host. The notes job
+  # lives in the Obsidian vault synced by Syncthing (modules/services/syncthing.nix shares);
+  # the migration's final pass ran the same day (its '- ##'/tab fixes verified by the empty
+  # `grep -rlE '^\s*-+ +#{1,6}\s' pages journals` sweep). The module file stays as the
+  # how-it-was-built record, same as trilium/paperless.
   MODULES.services.joplin.enable = false;
 
   # paperless-ngx (https://paperless-ngx.com), the document archive - https://paperless.hp on
@@ -832,38 +893,20 @@
   # Client ID and secret come from sops (idp/client_id, idp/client_secret).
   MODULES.security.idp.enable = true;
 
-  # WebDAV for Joplin's sync target, served by the EXISTING sftpgo users (accounts are managed
-  # in the WebAdmin UI at https://sftpgo.hp, never declaratively - see sftpgo.nix). One-time
-  # step NOW ACTUALLY PRESENT on hp (2026-10-29, later than this block's first wording claimed):
-  # user akos virtual folder joplin, virtual path /joplin, mapped path /var/lib/hermes/joplin.
-  # It was created by a stopped-daemon sqlite insert, not the WebAdmin click, because the click
-  # never happened the first time and devices were silently syncing an empty wrong tree: with
-  # no /joplin virtual folder, the URL resolved INSIDE akos's home and Joplin's first attempt
-  # auto-created /var/lib/sftpgo/files/joplin as a real 12-item sync tree - clients then kept
-  # syncing THAT (216 "successful" requests today while the export sat invisible in the real
-  # tree; Joplin #12810 makes an unreachable/wrong target look like success). Daemon user-cache
-  # ExpirationTime is 0 (infinite), so DB edits require a daemon restart - the insert shape
-  # (folders row with the local filesystem JSON, users_folders_mapping quotas 0/0, "/" perms
-  # covering the vfolder) was replicated from an API-calibrated row on the same sftpgo 2.7.5.
-  # The stray dir is kept renamed as files/joplin-stray-20261029; its 11 device-side items were
-  # copied into the real tree first (ids are add-only) so no client tombstones notes it
-  # believes already synced. A second account `joplin` (home = the real tree, also never
-  # clicked into the UI plan) exists DISABLED in the DB - delete via WebAdmin when convenient;
-  # accounts stay WebAdmin-managed per sftpgo.nix. Clients (phone, legion5
-  # desktop) then sync to https://webdav.hp/joplin with the akos credentials they already use
-  # for Zotero at https://webdav.hp/zotero - same user, same password, different folder. The
-  # streamed desktop on https://joplin.hp KEEPS its "File system" sync (Hermes' file bridge,
-  # joplin.nix): WebDAV "/" + virtual paths resolve inside the akos account, and /joplin maps
-  # to the very same directory the container syncs locally, so every client shares one tree,
-  # last-write-wins. runAsUser = hermes is what makes that safe: the container writes its sync
-  # files 0600 as the hermes uid and /var/lib/hermes is 2770 - measured 2026-10-29 that a
-  # stock sftpgo-uid daemon could neither read them nor traverse the state dir. Zotero's
-  # storage and the sqlite DB are chowned to hermes along with them (idempotent ExecStartPre
-  # in sftpgo.nix) - paths and credentials unchanged, so zotero keeps working.
+  # WebDAV (Zotero's sync target, served by the EXISTING sftpgo users; accounts are managed
+  # in the WebAdmin UI at https://sftpgo.hp, never declaratively - see sftpgo.nix). The /joplin
+  # virtual folder this block used to document (2026-10-29: sqlite-inserted akos->/joplin vfolder
+  # mapped to /var/lib/hermes/joplin, plus the stray files/joplin-stray-20261029 dir and a
+  # disabled `joplin` DB account) was REMOVED with the whole Joplin retirement on 2026-11-26:
+  # vfolder, mapping row and the `joplin` user are gone from the daemon's DB (pre-edit backup
+  # kept on hp at /root/sftpgo.db.bak-20261126), so https://webdav.hp/joplin is dead and the
+  # old sharedPaths = ["/var/lib/hermes/joplin"] entry is gone (option default []).
+  # runAsUser = hermes STAYS: Zotero's storage and sqlite DB
+  # under the hermes-owned state tree depend on the same uid story (idempotent ExecStartPre in
+  # sftpgo.nix), and https://webdav.hp/zotero keeps working unchanged.
   MODULES.services.sftpgo = {
     enable = true;
     runAsUser = "hermes";
-    sharedPaths = ["/var/lib/hermes/joplin"];
   };
   MODULES.services.i2pd.enable = false;
   MODULES.services.immich.machineLearning.enable = true;
@@ -941,14 +984,14 @@
   # so phone/laptop disconnects stop datalab's idle-reaper from killing the agent, while
   # the connection still ends WITH the harness (modules/services/datalab-harness.nix owns
   # the mechanics; tuvpn.boot keeps the tunnel up 24/7 - it is already this box's job).
-  # The pi/opencode PATHs were verified against a plain non-login `ssh datalab`.
+  # The pi PATH was verified against a plain non-login `ssh datalab` (the opencode row
+  # retired with the module 2026-11-27; the cluster keeps whatever the user installed there).
   MODULES.services.datalabHarness = {
     enable = true;
     user = "alexander.lampalzer";
     knownHosts = lib.removeSuffix "\n" (builtins.readFile ../../users/datalab-known-hosts);
     harness = {
       pi = {};
-      opencode = {};
       # cmd "" = no agent, no remote tmux: a plain login shell on datalab, living and
       # dying with its dl-shell core terminal like every harness (reaper-safe).
       shell.cmd = "";

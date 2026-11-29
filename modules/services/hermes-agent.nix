@@ -214,58 +214,15 @@
     ]
     ++ cfg.extraPackages;
 
-  # Per-session escalation for the notes share (notes.enable), run by hand as root - the agent
-  # has no root in its sandbox and must not gain any: broad write access then exists only
-  # between an explicit `grant` and the next `revoke`, and a reboot reasserts the tmpfiles modes
-  # anyway. No rebuild involved, so it works while a chat session is live.
-  notesEdit = pkgs.writeShellScriptBin "hermes-notes-edit" ''
-    set -eu
-
-    share="${cfg.notes.shareDir}"
-
-    if [ "$#" -lt 1 ]; then
-      echo "usage: hermes-notes-edit grant|revoke|status" >&2
-      exit 2
-    fi
-
-    # Everything in the share except syncthing's own state.
-    walk() {
-      find "$share" -not -path '*/.stfolder*' -not -name '.stignore' "$@"
-    }
-
-    case "$1" in
-      grant)
-        # g+w on directories lets the agent replace files; on files, edit them in place.
-        # New folders synced in afterwards need another grant pass (status shows the damage).
-        walk -type d -exec chmod g+w '{}' +
-        walk -type f -exec chmod g+w '{}' +
-        echo "granted: hermes can edit every file in the notes share"
-        ;;
-      revoke)
-        walk -type d -exec chmod 2755 '{}' +
-        walk -type f -exec chmod 644 '{}' +
-        chmod 2775 "$share/hermes"
-        echo "revoked: back to the agent's own hermes/ folder only"
-        ;;
-      status)
-        if walk -mindepth 1 -type d -not -path "$share/hermes*" -perm -g+w | grep -q .; then
-          echo "GRANTED: group-writable beyond hermes/:"
-          walk -mindepth 1 -type d -perm -g+w
-        else
-          echo "locked: agent writes limited to $share/hermes"
-        fi
-        ;;
-      *)
-        echo "usage: hermes-notes-edit grant|revoke|status" >&2
-        exit 2
-        ;;
-    esac
-  '';
-
   # The notes share bind (see the notes options): the agent's sandbox sees hermes.stateDir and
   # nothing else, so the share has to be bind-mounted into it. "-" = keep the units up when the
   # folder is missing (e.g. syncthing hasn't materialised it yet on a fresh host).
   notes-bind = "-${cfg.notes.shareDir}:${hermes.stateDir}/notes";
+
+  # systemd unit name of the hostView bind's .mount (see notes.hostView).
+  notesViewMountUnit =
+    (lib.removePrefix "-" (builtins.replaceStrings ["/"] ["-"] "${hermes.stateDir}/notes"))
+    + ".mount";
 in {
   options.MODULES.services.hermes-agent = {
     enable = mkEnableOption ''
@@ -295,7 +252,7 @@ in {
         provider-models seeding), but the pin stays authoritative here so Hermes
         compresses at the catalogue's number instead of drifting toward whatever a
         wildcard route guesses (1M, which is also Aqueduct's max_model_len); the
-        same entry is what opencode/paseo use, so Hermes stays in step with them.
+        same entry is what omp/paseo use, so Hermes stays in step with them.
         null omits the pin.
       '';
     };
@@ -437,6 +394,20 @@ in {
       '';
     };
 
+    backgroundReview = mkEnableOption ''
+      Hermes' background self-review fork (upstream default: on). After a turn,
+      Hermes spawns a `bg-review` thread that re-reads the whole conversation
+      (~30K-250K tokens) to curate skills/memory. On this fleet every hermes
+      call rides the single 4-slot futurelab gateway semaphore, and measured
+      2026-11-27: the review calls queue behind interactive traffic, time out
+      as 503 SEMAPHORE_TIMEOUTs, and their retries (attempt 1/3, 120s queue
+      budget each) triple the offered load they were supposed to amortize -
+      the thread never completed a review between 03:30 and 12:00 while
+      producing ~115 failed/retry lines. Off fleet-wide (owner ask 2026-11-27:
+      keep the gateway's cap at 4, trim hermes' own load instead); flip true
+      per-host if the curation is ever wanted back.
+    '';
+
     ocrLanguages = mkOption {
       type = types.listOf types.str;
       default = ["eng" "deu"];
@@ -480,11 +451,28 @@ in {
     notes = {
       enable = mkEnableOption ''
         a Syncthing-maintained notes share inside the agent's sandbox: bind-mounted into
-        <stateDir>/notes, writable only through the file modes (the agent's own hermes/ folder,
-        2775; everything else 2755 until `hermes-notes-edit grant` widens the share for one
-        session as root). The share itself is wired up per-host through
+        <stateDir>/notes, writable through the file modes - by default the WHOLE vault
+        (share root and everything under it 2775, files pulled 0664 by syncthing's UMask),
+        because the agent is the owner's co-editor, not a guest with a playpen (owner call
+        2026-11-27, replacing the old 2755-root + agent-only `hermes/` folder + grant/revoke
+        doctrine; the same day the vault was restructured into the Joplin-style tree, so no
+        `hermes/` folder exists to scope to). The share itself is wired up per-host through
         MODULES.services.syncthing.shares
       '';
+
+      editableShares = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["attachments"];
+        description = ''
+          Share-relative directory names that ALSO get the agent-write treatment (create/
+          replace, not just in-place edit): tmpfiles creates them 2775, and new files
+          syncthing lands in them inherit group-write via UMask=0002. Only needed for
+          trees arriving from devices without the fleet umask (e.g. Obsidian's attachment
+          folder written by a phone/laptop whose umask 022 lands 0644); everything created
+          by syncthing or the agent on this host is 0664 anyway.
+        '';
+      };
 
       shareDir = mkOption {
         type = types.str;
@@ -509,6 +497,16 @@ in {
           A host whose syncthing runs as a person (MODULES.services.syncthing.user) names it here.
         '';
       };
+
+      hostView = mkEnableOption ''
+        a host-side bind of the notes share onto <stateDir>/notes, so a plain shell on the host
+        (root ssh, `ls /var/lib/hermes/notes`) sees the vault too. Without it that path is only
+        the empty bind MOUNTPOINT - the merged view exists solely inside the Hermes units' mount
+        namespaces (their BindPaths entry) - and on hp 2026-11-26 the owner read the empty dir
+        as data loss. The bind is the same source the units already stack there, so agent-side
+        nothing changes; the units keep their own namespace copies either way. (The units' own
+        binds need the mountpoint at that path - tmpfiles below creates it.)
+      '';
     };
 
     # Interactive (SSH) terminal access for the agent's OWN service account.
@@ -617,7 +615,7 @@ in {
               # the name (1M, which is also Aqueduct's max_model_len). Pinned to the fleet model
               # catalogue's window for cfg.model (default; see modelContextLength), so Hermes
               # compresses before 262k instead of drifting toward the 1M ceiling - and describes the
-              # model exactly like opencode/paseo do.
+              # model exactly like omp/paseo do.
               models = {
                 ${cfg.model}.context_length = cfg.modelContextLength;
               };
@@ -627,6 +625,12 @@ in {
         # the Google skills work by running commands, and a rootless container
         # runtime would need the setuid helpers and user namespaces the sandbox takes away.
         terminal.backend = "local";
+        # Hermes' review fork reads its switch from auxiliary.background_review.enabled
+        # (fail-OPEN when the key is absent - agent/background_review.py's
+        # task.get("enabled", default=True)), so this must be written explicitly;
+        # deepConfigType merges via plain recursiveUpdate, so a bare false is what
+        # lands in config.yaml. Measured rationale on the option.
+        auxiliary.background_review.enabled = cfg.backgroundReview;
       };
 
       environment =
@@ -706,21 +710,61 @@ in {
       restartUnits = ["hermes-agent.service" "hermes-backend.service"];
     };
 
-    # The agent's tool set is also handy in admin shells, and hermes-notes-edit must be root-
-    # reachable by hand (the units get the tools via their PATH above; systemPackages is not on
-    # their closed PATH).
-    environment.systemPackages = agentTools ++ lib.optionals cfg.notes.enable [notesEdit];
+    # The agent's tool set is also handy in admin shells (the units get the tools via their
+    # PATH above; systemPackages is not on their closed PATH).
+    environment.systemPackages = agentTools;
 
-    systemd.tmpfiles.rules = lib.optionals cfg.notes.enable [
-      # The share itself: setgid so files syncthing lands in it inherit group=hermes, which is
-      # all the agent's read access needs (world-readable carries it inside the agent's user
-      # namespace, where foreign uids show up as nobody).
-      "d ${cfg.notes.shareDir} 2755 ${cfg.notes.shareOwner} ${hermes.group} - -"
-      # The agent's own note folder (inside the share, so its notes sync like any other file).
-      # The 2775 is the whole scope of its write access: every other directory in the share stays
-      # 2755, so outside hermes/ the agent can create or replace nothing.
-      "d ${cfg.notes.shareDir}/hermes 2775 ${cfg.notes.shareOwner} ${hermes.group} - -"
+    systemd.tmpfiles.rules = lib.optionals cfg.notes.enable (
+      [
+        # The share itself: setgid so files syncthing lands in it inherit group=hermes, and
+        # 2775 so the agent can create/replace anywhere in the vault (owner call 2026-11-27;
+        # world-readable still carries reads inside the agent's user namespace, where foreign
+        # uids show up as nobody).
+        "d ${cfg.notes.shareDir} 2775 ${cfg.notes.shareOwner} ${hermes.group} - -"
+      ]
+      ++ map (d: "d ${cfg.notes.shareDir}/${d} 2775 ${cfg.notes.shareOwner} ${hermes.group} - -") cfg.notes.editableShares
+    );
+    # NOTE (hostView): deliberately NO tmpfiles rule for the <stateDir>/notes mountpoint.
+    # systemd creates a .mount unit's mountpoint itself, while tmpfiles `d` would run AFTER
+    # local-fs (so, once the bind is live) and its mode/owner would apply to the MOUNTED
+    # share root - the same inode - re-chmod/chown it out from under syncthing. Evaluated
+    # the same day this shipped: the first draft's `d <stateDir>/notes 0755 hermes hermes`
+    # line would have made 2775 syncthing-owned share read-only for the sync daemon.
+
+    # See notes.hostView: a real bind so the HOST sees the vault at the agent's path, not just
+    # the empty mountpoint. Ordered before the units so their namespace copies mount on the
+    # same source regardless of who gets there first. wantedBy multi-user + After tmpfiles:
+    # the share root (the bind's SOURCE) is created by the tmpfiles rules above, which run in
+    # sysinit - mounting at local-fs time would race them on a fresh host. A declared .mount
+    # unit carries no [Install] section, so a companion oneshot creates its mountpoint: the
+    # tmpfiles `d` alternative was evaluated and dropped - once the bind is live the mountpoint
+    # IS the share root, and tmpfiles would re-chmod/chown the mounted vault out from under
+    # syncthing (the first draft's 0755-hermes line would have done exactly that).
+    systemd.mounts = lib.optionals (cfg.notes.enable && cfg.notes.hostView) [
+      {
+        name = notesViewMountUnit;
+        what = cfg.notes.shareDir;
+        where = "${hermes.stateDir}/notes";
+        type = "none";
+        options = "bind";
+        wantedBy = ["multi-user.target"];
+        after = ["systemd-tmpfiles-setup.service"];
+        before = [
+          "hermes-agent.service"
+          "hermes-backend.service"
+        ];
+      }
     ];
+
+    systemd.services."var-lib-hermes-notes-mountpoint" = lib.mkIf (cfg.notes.enable && cfg.notes.hostView) {
+      description = "Create the mountpoint of ${notesViewMountUnit}";
+      serviceConfig = {
+        type = "oneshot";
+        execStart = "${pkgs.coreutils}/bin/mkdir -p ${hermes.stateDir}/notes";
+      };
+      wantedBy = [notesViewMountUnit];
+      before = [notesViewMountUnit];
+    };
 
     # Lingering (a systemd user manager, for restart-safe cron) is not wanted: cron jobs launched
     # in a user manager would run outside every restriction below; without it cron falls back to
@@ -769,9 +813,11 @@ in {
         sandbox
         // optionalAttrs (cfg.notes.enable || cfg.apiKeyFile != null || cfg.extraSandboxBinds != []) {
           # The two Hermes units get the notes share read-write at the mount, but write access is
-          # carried by the file modes instead: 2755 everywhere except <share>/hermes (2775), so the
-          # kernel denies the agent create/replace/delete anywhere else while `hermes-notes-edit
-          # grant` can still widen it for one session without a restart.
+          # carried by the file modes: the whole share is 2775 (owner call 2026-11-27 - the agent
+          # edits the vault wherever the owner edits it; the old agent-only <share>/hermes folder
+          # and its grant/revoke escalation tool are gone, the vault lives in the Joplin-style
+          # tree now), syncthing keeps pulls at 0664, and the kernel still denies the hermes uid
+          # anything outside the group bits.
           #
           # One agent-side rule this trades away nothing on but cannot be enforced by modes: the
           # units run UMask=0077, so a file the agent writes is 0600 and syncthing, reading as

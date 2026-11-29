@@ -337,9 +337,19 @@
         units = ["omniroute"];
         dockerName = "omniroute";
         tasks = 128;
-        cpu = "400%";
-        memHigh = "1536M";
-        memMax = "2G";
+        cpu = "600%";
+        memHigh = "2560M";
+        memMax = "3G";
+        # 2026-11-29 (owner ask "as fast as the direct futurelab API, no
+        # bottleneck"): 400%/1536M/2G -> 600%/2560M/3G. Measured: [HEALTHZ]
+        # "event loop stalled 60/65/188.6s" (rss pinned ~990M, heapUsed 477M,
+        # inflight=0) while a 340k-token omp session ran through it - the one
+        # Node thread grinding on GC + synchronous SQLite (188M storage.sqlite +
+        # ~800M/day call_logs; upstream issues #16612/#10117) plus kernel
+        # throttle-freezes at the 1536M MemoryHigh, while the same prompt
+        # straight to futurelab answered in 0.25s. The heap rides
+        # OMNIROUTE_MEMORY_MB=2048 in omniroute.nix - keep this row and that
+        # env coherent (wall = heap 2G + ~1G off-heap/GC headroom).
         # 2026-11-25: cpu 200% -> 400%, mem 1G/1536M -> 1536M/2G after a full day of
         # [HEALTHZ] "event loop stalled 109.7s/191.3s/211.7s" and the WebUI's "Server is
         # unreachable" reconnect loop. Honest split of what each raise fixes:
@@ -856,6 +866,9 @@ in {
         };
         script = let
           pressure = short: {
+            # host is part of the identity since the hub merge (both hosts' node_exporters
+            # share instance="127.0.0.1:9100"; the scrapeJobs funnel stamps host= on every
+            # target, and remote_write carries it to the hub's merged TSDB).
             alert = "${short}PressureSustained";
             expr = "rate(node_pressure_${short}_waiting_seconds_total[1m]) > 0.15";
             for = "5m";
@@ -863,7 +876,7 @@ in {
               severity = "warning";
             };
             annotations = {
-              summary = "{{ $labels.instance }}: sustained ${short} PSI pressure";
+              summary = "{{ $labels.host }} ({{ $labels.instance }}): sustained ${short} PSI pressure";
               description = ''
                 The kernel has spent >15% of every second (PSI stall fraction) waiting on
                 ${short} for 5 minutes. The LIMITS cgroup caps put the throttle inside the
@@ -900,13 +913,17 @@ in {
                       # "vector cannot contain metrics with the same labelset" (the
                       # zones are one instance). GoETA union of the explicit names,
                       # `or` chaining first-wins so a host missing a zone just skips it.
-                      expr = "sum by (instance) (rate(node_vmstat_allocstall_normal[1m]) or rate(node_vmstat_allocstall_movable[1m]) or rate(node_vmstat_allocstall_dma[1m]) or rate(node_vmstat_allocstall_dma32[1m]) or rate(node_vmstat_allocstall_device[1m])) > 1";
+                      # `by (host, instance)`, not `by (instance)`: on the hub the series
+                      # of BOTH hosts carry instance="127.0.0.1"-style labels, so grouping
+                      # by instance alone would add hp's stalls to akos01's into one
+                      # phantom series (host= stamped by the scrapeJobs funnel).
+                      expr = "sum by (host, instance) (rate(node_vmstat_allocstall_normal[1m]) or rate(node_vmstat_allocstall_movable[1m]) or rate(node_vmstat_allocstall_dma[1m]) or rate(node_vmstat_allocstall_dma32[1m]) or rate(node_vmstat_allocstall_device[1m])) > 1";
                       for = "10m";
                       labels = {
                         severity = "warning";
                       };
                       annotations = {
-                        summary = "{{ $labels.instance }}: sustained direct-reclaim stalls";
+                        summary = "{{ $labels.host }} ({{ $labels.instance }}): sustained direct-reclaim stalls";
                         description = ''
                           Processes on this host have been stalling in direct reclaim
                           >1x/second for 10 minutes: free memory is dropping faster than
@@ -915,6 +932,32 @@ in {
                           Correlate: node_vmstat_pgscan_direct rate (who scans), ARC size
                           and node_memory_MemFree (zfs-tuning.nix headroom floor), and the
                           LIMITS row whose cgroup sits on its MemoryHigh.
+                        '';
+                      };
+                    }
+                    # The absolute floor under the stall-derived alerts above: MemAvailable
+                    # (what the kernel actually has ready WITHOUT reclaim, unlike MemFree)
+                    # below 10% of RAM for 10m. The PSI alert can stay green while the host
+                    # sits one workload away from thrashing (nobody is WAITING yet), and
+                    # the stall rule needs actual stalls; this is the early, boring
+                    # threshold. 10% because on the zroot boxes ARC is reclaimable
+                    # (zfs-tuning caps its headroom), so what's genuinely low here really
+                    # is low; hp has no swap, so the wall after this is the OOM killer.
+                    {
+                      alert = "LowHostMemory";
+                      expr = "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10";
+                      for = "10m";
+                      labels = {
+                        severity = "warning";
+                      };
+                      annotations = {
+                        summary = "{{ $labels.host }} ({{ $labels.instance }}): less than 10% of RAM available";
+                        description = ''
+                          MemAvailable (free + cheaply reclaimable cache; ZFS ARC counts)
+                          has been under 10% of MemTotal for 10 minutes. Before this
+                          clears, kswapd is losing or about to: check DirectReclaimStalls
+                          and MemoryPressureSustained on the same host, then the LIMITS
+                          row sitting on its MemoryHigh (modules/system/limits.nix).
                         '';
                       };
                     }

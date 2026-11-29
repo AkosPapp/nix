@@ -59,7 +59,7 @@
   cfg = config.MODULES.services.codex;
 
   # omniroute ONLY, not the fleet's usual futurelab+omniroute pair (pi.nix /
-  # omp.nix / opencode.nix carry both; this is a deliberate, measured exception
+  # omp.nix carry both; this is a deliberate, measured exception
   # - AGENTS.md Rule 2 wants an unexplained duplicate flagged, this wants an
   # unexplained ABSENCE flagged): codex 0.167 speaks the Responses API and
   # unconditionally attaches `client_metadata` to every Responses.create (plus
@@ -405,7 +405,7 @@ in {
                 type = types.str;
                 default = name;
                 defaultText = literalExpression "the attribute name";
-                description = "The name the picker shows (fully qualified, so gateways are distinguishable - pi/opencode naming doctrine).";
+                description = "The name the picker shows (fully qualified, so gateways are distinguishable - pi/omp naming doctrine).";
               };
 
               description = mkOption {
@@ -610,11 +610,6 @@ in {
         assertion =
           !config.MODULES.services.omp.enable || cfg.secretOwner == config.MODULES.services.omp.secretOwner;
         message = "MODULES.services.codex.secretOwner must equal MODULES.services.omp.secretOwner (both mount the gateway API-key secrets).";
-      }
-      {
-        assertion =
-          !config.MODULES.services.opencode.enable || cfg.secretOwner == config.MODULES.services.opencode.secretOwner;
-        message = "MODULES.services.codex.secretOwner must equal MODULES.services.opencode.secretOwner (both mount the gateway API-key secrets).";
       }
     ];
 

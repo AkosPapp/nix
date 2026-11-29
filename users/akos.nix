@@ -103,7 +103,8 @@
       security.sops.enable = true;
       # The coding-agent harness set for this user consolidated onto omp ALONE
       # (owner ask 2026-11-19): opencode, pi, kilo, cline, codex, claude-code and
-      # amp are retired here. The modules stay (hp enables opencode for root, and
+      # amp are retired here. The modules stay (hp has run omp for root since the
+      # 2026-11-27 opencode replacement, and
       # blender-mcp feeds every still-enabled harness through the generic
       # mcp.servers options), and herdr gates its per-harness config syncs on each
       # module's `enable`, so the retired ones drop out there automatically. omp
@@ -304,19 +305,10 @@
       # works here - point Element straight at it. Same fix applies to any other Electron app
       # that shows the dialog: override with commandLineArgs "--password-store=gnome-libsecret".
       (element-desktop.override {commandLineArgs = "--password-store=gnome-libsecret";})
-      # The Trilium-vs-Joplin comparison (hosts/hp + modules/services/joplin.nix) from the
-      # desktop side: the native client instead of the streamed web one. Sync target is
-      # WebDAV: Options -> Sync -> WebDAV, URL https://webdav.hp/joplin, user akos (SFTPGo;
-      # the /joplin virtual folder maps to /var/lib/hermes/joplin hp's container and Hermes
-      # share - hosts/hp/default.nix). Batch sync, not live; the phone uses the same URL.
-      # (Supersedes the sshfs-mount + File system target this line used to document: WebDAV
-      # needs no manual mount and reaches the phone too.)
-      # pkgs-unstable is load-bearing, not hygiene: the 26.05 input's 3.5.13 REFUSES to sync
-      # against a target any 3.7-era client touched ("please upgrade your application to
-      # version 3.7.0+" - legion5, 2026-10-29), and pinned unstable carries 3.7.21 - exactly
-      # hp's container image version (joplin.nix's pin), so client and server share one sync
-      # format. `joplin` is NOT it - that is the CLI client.
-      pkgs-unstable.joplin-desktop
+      # Joplin retired fleet-wide 2026-11-26 (owner ask): the hp server, its WebDAV /joplin
+      # sync target and this desktop client are all gone; the notes job lives in the Obsidian
+      # vault synced by Syncthing. History (Trilium-vs-Joplin comparison, the WebDAV target
+      # story and the pkgs-unstable pin reason) is in git and in hosts/hp/default.nix.
       logseq
       obsidian
       onlyoffice-desktopeditors

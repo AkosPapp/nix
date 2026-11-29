@@ -2,11 +2,87 @@
   config,
   lib,
   pkgs,
+  nixosConfigurations ? {},
+  configName ? "",
   ...
 }: let
   inherit (lib) mkIf mkOption types;
 
   cfg = config.MODULES.services.prometheus;
+
+  # Every scrape job the fleet defines lands in MODULES.services.prometheus.scrapeJobs
+  # (this module's jobs and other contributors' - loki.nix's alloy job, paseo.nix) and
+  # reaches services.prometheus.scrapeConfigs ONLY through `stampHost` below.
+  # Why since the 2026-11-26 hub consolidation: both hosts scrape their own exporters at
+  # the SAME instance="127.0.0.1:9100", so on the hub (own scrapes + peers' remote_write
+  # copies) a bare node_* selector silently mixes two machines. globalConfig.external_labels
+  # cannot fix this for LOCAL series (it only rides outbound remote_write), so the `host`
+  # label is baked into the scrape targets themselves - every series in the fleet then
+  # carries host=<machine>, pushed or scraped.
+  stampHost = jobs:
+    map (job:
+      job
+      // {
+        static_configs = map (sc:
+          sc
+          // {
+            labels = (sc.labels or {}) // {host = config.networking.hostName;};
+          })
+        (job.static_configs or []);
+      })
+    jobs;
+
+  # ---- hub push/receive topology (2026-11-26, observability hub on akos01) -------------
+  # Mirror of the Loki fleet-push doctrine (modules/services/loki.nix, audit #6): the
+  # Prometheus on a host keeps scraping its OWN services locally (every per-service scrape
+  # block below keys off this host's config, and that is exactly right - only hp knows it
+  # runs synapse), but the SERIES ride remote_write to the hub, where one Grafana reads
+  # the whole fleet. auth is as open as Loki's (no TLS, no credentials on the wire), so
+  # the hub's port opens ONLY to the declared pushers - hosts whose own remoteWriteTargets
+  # name this host, derived from the flake's nixosConfigurations (the cross-host-facts
+  # doctrine). remoteWriteFrom overrides the derivation for pushers the flake cannot see
+  # (a microVM guest sees nixosConfigurations = {}).
+  myHostIP = config.MODULES.networking.tailscale.hostIP or null;
+  myAddrs = lib.filter (a: a != null && a != "") [myHostIP config.networking.hostName];
+  pointsHere = url: lib.any (a: lib.hasInfix "://${a}:" url || lib.hasInfix "://${a}/" url) myAddrs;
+
+  derivedRemoteWriteSources = lib.unique (
+    lib.filter (ip: ip != null && ip != "") (
+      lib.flatten (
+        lib.mapAttrsToList (
+          h: hc:
+            lib.optionals
+            (h != configName && lib.any pointsHere (hc.config.MODULES.services.prometheus.remoteWriteTargets or []))
+            [hc.config.MODULES.networking.tailscale.hostIP or null]
+        )
+        nixosConfigurations
+      )
+    )
+  );
+
+  isV4 = s: builtins.match "[0-9]+(\\.[0-9]+){3}" s != null;
+  # iptables/ip6tables -s accepts only addresses/CIDRs; catch typos at eval time, not at
+  # the next switch (loki.nix carries the identical twin of this guard for the push port).
+  isAddrOrCidr = s: builtins.match "([0-9]+(\\.[0-9]+){3}(/[0-9]{1,2})?|[0-9a-fA-F:]*:[0-9a-fA-F:]*(/[0-9]{1,3})?)" s != null;
+
+  # The hub IPv4 literals THIS host dials for remote write, from its own target URLs
+  # (loopback excluded). The service-graph `prometheus-remote-write-push` outbound edge
+  # reads this: the pusher's own tap sees its SYNs to the hub, and undeclared egress is
+  # SG-DRIFT just as much as ingress (loki's fleetAggregators precedent). URL-derived, so
+  # a guest naming a hub literally is covered without seeing the flake.
+  remoteWritePeers = lib.unique (
+    builtins.filter (s: isV4 s && s != "127.0.0.1") (
+      map (
+        url: let
+          m = builtins.match "https?://([^/:]+).*" url;
+        in
+          if m == null
+          then ""
+          else builtins.head m
+      )
+      cfg.remoteWriteTargets
+    )
+  );
 in {
   options.MODULES.services.prometheus = {
     enable = mkOption {
@@ -30,16 +106,113 @@ in {
         here propagates everywhere; Prometheus reloads automatically when the directory changes.
       '';
     };
+
+    scrapeJobs = mkOption {
+      type = types.listOf types.attrs;
+      default = [];
+      apply = stampHost;
+      description = ''
+        Scrape jobs for THIS host's Prometheus. Contributors (this module's per-service
+        blocks, loki.nix's alloy job, paseo.nix) append here rather than touching
+        services.prometheus.scrapeConfigs directly: the option's `apply` stamps every
+        target with a host="<this host>" label, the key that keeps two hosts' identical
+        instance labels apart once the hub merges local scrapes with pushed series (the
+        stampHost comment above). The module funnels the merged list, host-stamped, into
+        services.prometheus.scrapeConfigs.
+      '';
+    };
+
+    remoteWriteTargets = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      example = ["http://100.83.255.5:8009/api/v1/write"];
+      description = ''
+        Prometheus remote-write URLs this host's own series are shipped to, over the tailnet
+        (the hub's /api/v1/write, which needs MODULES.services.prometheus.acceptRemoteWrite
+        there). Empty means "this host is the hub": nothing is pushed, the local TSDB is the
+        store every Grafana reads. 2026-11-14, audit #6 doctrine: naming a hub HERE is also
+        the push declaration - the hub derives its firewall/service-graph allow-list from
+        exactly this option, so a host that points its remoteWriteTargets at it is
+        automatically an admitted pusher. Series arrive at the hub with a `host` external
+        label (this host's name) so pushed and locally-scraped data never collide.
+      '';
+    };
+
+    acceptRemoteWrite = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Accept remote-write pushes from tailnet peers: binds Prometheus' HTTP listener to
+        all interfaces and starts it with --web.enable-remote-write-receiver, but the
+        firewall opens the port ONLY to the declared pushers (remoteWriteSources - derived
+        from the fleet's remoteWriteTargets, cf. Loki's acceptFleetPush/audit #6) and keeps
+        loopback working for the local Grafana. Without this flag Prometheus binds loopback
+        and no peer can push or scrape it.
+      '';
+    };
+
+    remoteWriteFrom = mkOption {
+      type = types.nullOr (types.listOf types.str);
+      default = null;
+      example = ["100.99.0.11"];
+      description = ''
+        Explicit source allow-list for the remote-write port, REPLACING the
+        remoteWriteTargets-derived list entirely (audit #6) - set it only when the
+        derivation cannot see a pusher (a microVM guest sees nixosConfigurations = {}), and
+        restate the derived members alongside the new ones. IPv4/IPv6 addresses or CIDRs
+        only. The empty list means "no peer may push" (fail closed).
+      '';
+    };
+
+    remoteWriteSources = mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      default =
+        if cfg.remoteWriteFrom != null
+        then cfg.remoteWriteFrom
+        else derivedRemoteWriteSources;
+      description = ''
+        The EFFECTIVE pusher source list for this hub's write endpoint: remoteWriteFrom when
+        set, else every flake host (and only hosts) whose own remoteWriteTargets name this
+        host. Read by the firewall rule and the service-graph `prometheus-remote-write` edge
+        so the two can never disagree (loki fleetPushSources precedent).
+      '';
+    };
+
+    remoteWritePeers = mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      default = remoteWritePeers;
+      description = ''
+        The hub IPv4 literals THIS host dials for remote write, extracted from its own
+        remoteWriteTargets (loopback excluded). The service-graph uses this for the
+        `prometheus-remote-write-push` outbound observation; derived from URLs, so guests
+        are covered on the client side too.
+      '';
+    };
   };
 
   config = lib.mkMerge [
     (mkIf cfg.enable {
       services.prometheus = {
         enable = true;
-        listenAddress = "127.0.0.1";
+        # The hub binds openly so peers can remote-write into it (acceptRemoteWrite
+        # below); every other host stays loopback-only. The tailnet firewall and the
+        # service-graph still gate what actually arrives.
+        listenAddress =
+          if cfg.acceptRemoteWrite
+          then "0.0.0.0"
+          else "127.0.0.1";
         port = config.PORTS.prometheus;
 
         globalConfig.scrape_interval = "5s";
+
+        # The series identity the hub needs to keep pushers apart: hp's node_exporter
+        # and akos01's own carry the SAME instance label (127.0.0.1:9100), so without a
+        # per-host label the hub's merged TSDB would collide two hosts' streams into one.
+        # external_labels ride OUT on remote_write (they never annotate local scrapes),
+        # so every series this host ships arrives stamped host="<name>".
+        globalConfig.external_labels.host = config.networking.hostName;
 
         extraFlags = [
           "--web.external-url=${config.MODULES.networking.traefik.urlOf "prometheus"}"
@@ -77,18 +250,28 @@ in {
             ];
           };
         };
-
-        scrapeConfigs = [
-          {
-            job_name = "node";
-            static_configs = [
-              {
-                targets = ["127.0.0.1:${toString config.services.prometheus.exporters.node.port}"];
-              }
-            ];
-          }
-        ];
       };
+    })
+
+    # The node job rides the scrapeJobs funnel like every other job (host-stamped).
+    (mkIf cfg.enable {
+      MODULES.services.prometheus.scrapeJobs = [
+        {
+          job_name = "node";
+          static_configs = [
+            {
+              targets = ["127.0.0.1:${toString config.services.prometheus.exporters.node.port}"];
+            }
+          ];
+        }
+      ];
+    })
+
+    # The single funnel: every contributor's scrapeJobs, host-stamped by the option's
+    # apply, land in the generated prometheus.yml here. Nothing else may assign
+    # services.prometheus.scrapeConfigs (the single-writer doctrine, cf. sshClient.blocks).
+    (mkIf cfg.enable {
+      services.prometheus.scrapeConfigs = cfg.scrapeJobs;
     })
 
     (mkIf cfg.enable {
@@ -120,6 +303,47 @@ in {
       MODULES.services.syncthing.shares = [cfg.rulesDir];
     })
 
+    # ---- hub push/receive (remote_write) ------------------------------------------------
+    # A pusher ships its ENTIRE local TSDB (scrapes and OTLP pushes alike) to the hub;
+    # the hub opens /api/v1/write to the declared pushers only. Both sides' service-graph
+    # edges read MODULES.services.prometheus.remoteWriteSources / remoteWritePeers, the
+    # exact lists the firewall uses below (audit #6 doctrine, loki.nix precedent).
+    (mkIf (cfg.enable && cfg.remoteWriteTargets != []) {
+      services.prometheus.remoteWrite = map (url: {inherit url;}) cfg.remoteWriteTargets;
+    })
+
+    (mkIf (cfg.enable && cfg.acceptRemoteWrite) {
+      services.prometheus.extraFlags = ["--web.enable-remote-write-receiver"];
+
+      # Same shape as loki.nix's acceptFleetPush: per-source iptables accepts on
+      # tailscale0, flushed-and-idempotent via the nixos-fw chain, loopback unaffected
+      # (nixos-fw accepts `lo` earlier in the script); an unlisted source hits the
+      # default deny. v6 sources only render on IPv6 hosts (enableIPv6=false hosts never
+      # create the ip6tables nixos-fw chains - a bare ip6tables -A would abort the whole
+      # firewall script; the jail.nix family-gating precedent).
+      networking.firewall.extraCommands = lib.concatStringsSep "\n" (map (src: ''
+          ${
+            if lib.hasInfix ":" src
+            then "ip6tables"
+            else "iptables"
+          } -w -A nixos-fw -i tailscale0 -s ${src} -p tcp --dport ${toString config.PORTS.prometheus} -j nixos-fw-accept
+        '')
+        (lib.filter (src: !lib.hasInfix ":" src || config.networking.enableIPv6)
+          cfg.remoteWriteSources));
+
+      assertions = [
+        {
+          assertion = lib.all isAddrOrCidr cfg.remoteWriteSources;
+          message = ''
+            MODULES.services.prometheus.remoteWriteSources must be plain IPv4/IPv6 addresses
+            or CIDRs (got: ${toString cfg.remoteWriteSources}). The list is derived from other
+            hosts' remoteWriteTargets + tailscale.hostIP, or set explicitly via
+            remoteWriteFrom; host names are not usable by iptables -s.
+          '';
+        }
+      ];
+    })
+
     (mkIf (cfg.enable && config.MODULES.networking.traefik.enable) {
       MODULES.networking.traefik.services.prometheus = "127.0.0.1:${toString config.PORTS.prometheus}";
 
@@ -129,7 +353,7 @@ in {
         addServicesLabels = true;
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "traefik";
           static_configs = [
@@ -144,7 +368,7 @@ in {
     (mkIf (cfg.enable && config.services.syncthing.enable) {
       # Syncthing exposes its own Prometheus metrics natively at /metrics on the GUI/API port -
       # no separate exporter binary needed, same as the traefik job above.
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "syncthing";
           static_configs = [
@@ -172,7 +396,7 @@ in {
         scrapeUri = "http://127.0.0.1:${toString config.PORTS.nginxStatus}/nginx_status";
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "nginx";
           static_configs = [
@@ -192,7 +416,7 @@ in {
         runAsLocalSuperUser = true;
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "postgres";
           static_configs = [
@@ -218,7 +442,7 @@ in {
         tokenFile = config.sops.secrets."nextcloud/exporter-token".path;
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "nextcloud";
           static_configs = [
@@ -254,7 +478,7 @@ in {
         serviceConfig.RestartSec = 5;
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "tailscale";
           static_configs = [
@@ -276,7 +500,7 @@ in {
       # (Zone-analytics style metrics would need prometheus-community's cloudflare-exporter,
       # which this nixpkgs does not carry; the tunnel's own numbers are the ones that matter
       # for uptime anyway.)
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "cloudflared";
           static_configs = [
@@ -293,7 +517,7 @@ in {
     # was true until the fleet dashboards wanted agent-side eBPF counters next to
     # node_exporter's). Local scrape only; no service-graph edge needed for loopback.
     (mkIf (cfg.enable && (config.MODULES.services.coroot.enable || config.MODULES.services.coroot.agentEnable)) {
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "coroot-node-agent";
           static_configs = [
@@ -314,7 +538,7 @@ in {
         IMMICH_MICROSERVICES_METRICS_PORT = toString config.PORTS.prometheusImmichMicroservicesExporter;
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "immich-api";
           static_configs = [
@@ -358,7 +582,7 @@ in {
         SupplementaryGroups = [config.services.firefly-iii.group];
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "php-fpm";
           static_configs = [
@@ -424,7 +648,7 @@ in {
       # exporter binary - same shape as the traefik/syncthing/immich jobs above. The mautrix
       # bridges have no metrics endpoint since their bridgev2 rewrite; they show up through the
       # node exporter's systemd collector (unit state) and in Loki via the journal.
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "synapse";
           metrics_path = "/_synapse/metrics";
@@ -440,7 +664,7 @@ in {
     (mkIf (cfg.enable && config.MODULES.services.mdbook.enable && config.MODULES.security.idp.enabled) {
       # The IdP gate in front of /mdbook (mdbook.nix) serves its own metrics on a separate
       # loopback address (metrics-address there) - request counts and auth outcomes.
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "oauth2-proxy";
           static_configs = [
@@ -460,7 +684,7 @@ in {
         pools = config.boot.zfs.extraPools;
       };
 
-      services.prometheus.scrapeConfigs = [
+      MODULES.services.prometheus.scrapeJobs = [
         {
           job_name = "zfs";
           static_configs = [

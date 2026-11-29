@@ -67,7 +67,7 @@
 #                    matter the POST body - the unit always re-PATCHes after create,
 #                    because an inactive connection's models are undiscoverable.
 #   * harness key  - the credential the OFF-host harnesses authenticate with -
-#                    opencode/pi/omp/codex/kilo/cline/claude-code/amp on legion5 (and
+#                    pi/omp/codex/kilo/cline/claude-code/amp on legion5 (and
 #                    any laptop) mount sops `omniroute_api_key` under that name, because
 #                    a machine off the gateway host can only get the value through sops
 #                    (the minted per-service key files live on the GATEWAY's disk,
@@ -131,7 +131,7 @@
 # every route with its connection segment - codex/<model>, github/<model>, cline/<model>,
 # the auto/ combos, and short aliases (gh/, cl/, kc/) for some connections - so harnesses
 # display "omniroute/<connection>/<model>" without any rewriting (e.g.
-# opencode.nix's excludeBy only drops the 6 prefix-less duplicate ids, which would
+# the retired opencode.nix's excludeBy only dropped the 6 prefix-less duplicate ids, which would
 # misroute). The 2026-11-05 inventory contained codex, github, cline, kilocode, grok-cli,
 # antigravity, aihorde and combo routes only - the ollama and openai connections above were
 # NOT seeded yet (dashboard clicks, then a catalog refresh in the harness); futurelab is now
@@ -273,7 +273,7 @@
           output, modalities and vision - plus a reasoning_efforts capability override
           (/api/model-capability-overrides) from thinkingLevels, which is what makes
           /v1/models advertise capabilities.effort_tiers for omp's thinking ladder and
-          opencode's variants. Custom endpoints report no limits of their own, so this is
+          kilo's variants. Custom endpoints report no limits of their own, so this is
           how their models get a fully described /v1/models row; null = the built-in list.
           Set [] to stop seeding a row the dashboard gained by hand (the unit never
           deletes).
@@ -647,7 +647,7 @@ in {
       OmniRoute, an OpenAI-compatible AI gateway with a dashboard: providers, combos (fallback
       chains across them), API keys and usage tracking. The fleet's UI-managed gateway and the
       replacement for LiteLLM (litellm.nix, deleted at phase 3 2026-11-09 - see this file's header
-      for the phase plan and the dashboard seed list). Harnesses (opencode.nix, pi.nix) mount it
+      for the phase plan and the dashboard seed list). Harnesses (pi.nix, omp.nix) mount it
       directly as their `omniroute` provider
     '';
 
@@ -912,6 +912,18 @@ in {
         DATA_DIR = "/app/data";
         NEXT_PUBLIC_BASE_URL = config.MODULES.networking.traefik.urlOf "omniroute";
         NEXT_TELEMETRY_DISABLED = "1";
+        # The image bakes OMNIROUTE_MEMORY_MB=1024 and dev/run-standalone.mjs
+        # derives `--max-old-space-size` from it - a V8 heap ceiling of 1 GiB no
+        # matter what the cgroup allows. LIMITS.omniroute raised the container
+        # wall to 2G on 2026-11-25, a raise V8 never saw. Measured 2026-11-29:
+        # heapUsed 477 MB against the 1072 MB cap, rss pinned ~990 MB, and
+        # [HEALTHZ] "event loop stalled 60/65/188s" during a 340k-token omp
+        # session - every request through the gateway froze behind the GC grind
+        # (direct-futurelab answered the same prompt in 0.25s). Owner call
+        # 2026-11-29: the gateway must not be the slow path. The heap rides under
+        # the LIMITS row's memMax (3G) with ~1G slack for off-heap; keep the two
+        # numbers coherent (limits.nix is the sizing owner - read the row here).
+        OMNIROUTE_MEMORY_MB = "2048";
       };
 
       environmentFiles = [secretsFile];

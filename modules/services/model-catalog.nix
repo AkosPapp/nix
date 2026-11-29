@@ -1,5 +1,5 @@
 # PLAN §1.5 / the agent spine: ONE entry per fleet agent model, consumed by every module that
-# has to describe that model to a harness - opencode.nix (its provider catalogue), paseo.nix
+# has to describe that model to a harness - omp.nix (its provider catalogue), paseo.nix
 # (the installer scripts), paseo-machine.nix (declared harness machines), pi.nix (its
 # models.json catalogue) and hermes-agent.nix (Hermes' own LiteLLM provider block). Before
 # this lived here the qwen3.8-flash-next numbers
@@ -7,7 +7,7 @@
 # and drift between them means one harness compacts early or one gateway rejects a request.
 #
 # Entries carry the FACTS (window sizes, thinking levels, modalities, price); the dialect each
-# consumer renders them in (opencode's variants, pi's thinkingLevelMap, Hermes'
+# consumer renders them in (kilo's variants, pi's thinkingLevelMap, Hermes'
 # context_length) stays in the consumer module - it's the numbers that must not duplicate.
 #
 # Keyed by the model's gateway name (the fleet-canonical spelling; it was LiteLLM's
@@ -94,9 +94,10 @@
           cache_write = 0.0;
         };
         description = ''
-          USD per million tokens (opencode's keys: input, output, cache_read, cache_write).
-          Internal/zero-billed gateways state 0 explicitly - null makes opencode fall back to
-          a models.dev price for an id it does not know, which is usually wrong.
+          USD per million tokens (the catalogue's shared keys: input, output, cache_read,
+          cache_write).
+          Internal/zero-billed gateways state 0 explicitly - null makes harnesses fall back to
+          a models.dev price for an id they do not know, which is usually wrong.
         '';
       };
     };
@@ -132,7 +133,7 @@ in {
       };
       description = ''
         The fleet's agent-model fact table, keyed by each model's gateway name. Consumers
-        (opencode.nix's default catalogue, paseo.nix, paseo-machine.nix, hermes-agent.nix)
+        (omp.nix's default catalogue, paseo.nix, paseo-machine.nix, hermes-agent.nix)
         default their own model parameters from here; they only ever restate them for a model
         this table does not list.
       '';

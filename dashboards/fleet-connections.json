@@ -12,6 +12,7 @@
       }
     ]
   },
+  "description": "Provisioned by modules/services/coroot.nix. Per-container eBPF TCP counters from the coroot-node-agent, scraped by each host's own Prometheus; since the 2026-11-26 hub move the series ALSO ride remote_write into the hub store, so the $host variable is what keeps the two hosts apart.",
   "editable": true,
   "refresh": "30s",
   "schemaVersion": 39,
@@ -21,12 +22,32 @@
   "uid": "fleet-connections",
   "templating": {
     "list": [
+    {
+      "name": "host",
+      "label": "host",
+      "type": "query",
+      "datasource": {
+        "type": "prometheus"
+      },
+      "query": "label_values(container_net_tcp_active_connections, host)",
+      "refresh": 2,
+      "includeAll": true,
+      "multi": true,
+      "current": {
+        "text": [
+          "All"
+        ],
+        "value": [
+          "$__all"
+        ]
+      }
+    },
       {
         "name": "container",
         "label": "container",
         "type": "query",
         "datasource": { "type": "prometheus" },
-        "query": "label_values(container_net_tcp_active_connections, container_id)",
+        "query": "label_values(container_net_tcp_active_connections{host=~\"$host\"}, container_id)",
         "refresh": 2,
         "includeAll": true,
         "multi": true,
@@ -37,7 +58,7 @@
         "label": "peer",
         "type": "query",
         "datasource": { "type": "prometheus" },
-        "query": "label_values(container_net_tcp_active_connections, destination)",
+        "query": "label_values(container_net_tcp_active_connections{host=~\"$host\"}, destination)",
         "refresh": 2,
         "includeAll": true,
         "multi": true,
@@ -58,7 +79,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "sum(container_net_tcp_active_connections{container_id=~\"$container\"})",
+          "expr": "sum(container_net_tcp_active_connections{host=~\"$host\",container_id=~\"$container\"})",
           "instant": true
         }
       ]
@@ -76,7 +97,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "count(count by (destination) (container_net_tcp_active_connections{container_id=~\"$container\", destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}))",
+          "expr": "count(count by (destination) (container_net_tcp_active_connections{host=~\"$host\",container_id=~\"$container\", destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}))",
           "instant": true
         }
       ]
@@ -94,7 +115,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "sum(increase(container_net_tcp_bytes_sent_total{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range])) + sum(increase(container_net_tcp_bytes_received_total{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range]))"
+          "expr": "sum(increase(container_net_tcp_bytes_sent_total{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range])) + sum(increase(container_net_tcp_bytes_received_total{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range]))"
         }
       ]
     },
@@ -110,7 +131,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "sum(increase(container_net_tcp_successful_connects_total{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range]))"
+          "expr": "sum(increase(container_net_tcp_successful_connects_total{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range]))"
         }
       ]
     },
@@ -127,7 +148,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "sum by (container_id) (container_net_tcp_active_connections{container_id=~\"$container\"})",
+          "expr": "sum by (container_id) (container_net_tcp_active_connections{host=~\"$host\",container_id=~\"$container\"})",
           "legendFormat": "{{container_id}}"
         }
       ]
@@ -145,7 +166,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "sum by (destination) (container_net_tcp_active_connections{container_id=~\"$container\", destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"})",
+          "expr": "sum by (destination) (container_net_tcp_active_connections{host=~\"$host\",container_id=~\"$container\", destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"})",
           "legendFormat": "{{destination}}"
         }
       ]
@@ -162,13 +183,13 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "sum by (destination) (rate(container_net_tcp_bytes_sent_total{destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
+          "expr": "sum by (destination) (rate(container_net_tcp_bytes_sent_total{host=~\"$host\",destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
           "legendFormat": "tx {{destination}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus" },
-          "expr": "sum by (destination) (rate(container_net_tcp_bytes_received_total{destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
+          "expr": "sum by (destination) (rate(container_net_tcp_bytes_received_total{host=~\"$host\",destination=~\"$destination\", destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
           "legendFormat": "rx {{destination}}"
         }
       ]
@@ -186,13 +207,13 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus" },
-          "expr": "sum by (destination) (rate(container_net_tcp_successful_connects_total{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
+          "expr": "sum by (destination) (rate(container_net_tcp_successful_connects_total{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
           "legendFormat": "ok {{destination}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus" },
-          "expr": "sum by (destination) (rate(container_net_tcp_failed_connects_total{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
+          "expr": "sum by (destination) (rate(container_net_tcp_failed_connects_total{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__auto]))",
           "legendFormat": "fail {{destination}}"
         }
       ]
@@ -217,14 +238,14 @@
           "datasource": { "type": "prometheus" },
           "format": "table",
           "instant": true,
-          "expr": "sum by (destination) (container_net_tcp_active_connections{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"})"
+          "expr": "sum by (destination) (container_net_tcp_active_connections{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"})"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus" },
           "format": "table",
           "instant": true,
-          "expr": "sum by (destination) (increase(container_net_tcp_bytes_sent_total{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range])) + sum by (destination) (increase(container_net_tcp_bytes_received_total{destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range]))"
+          "expr": "sum by (destination) (increase(container_net_tcp_bytes_sent_total{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range])) + sum by (destination) (increase(container_net_tcp_bytes_received_total{host=~\"$host\",destination!~\"(127\\\\.|10\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.|192\\\\.168\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.).*\"}[$__range]))"
         }
       ],
       "transformations": [

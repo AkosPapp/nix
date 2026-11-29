@@ -2037,7 +2037,9 @@ in {
     };
 
     # --- Monitoring / homepage -------------------------------------------------------------------
-    services.prometheus.scrapeConfigs = mkIf cfg.metrics [
+    # Rides the MODULES.services.prometheus.scrapeJobs funnel (host-stamped on every
+    # target, the hub-merge requirement; the single-writer doctrine lives there).
+    MODULES.services.prometheus.scrapeJobs = mkIf cfg.metrics [
       {
         job_name = "paseo-relay";
         static_configs = [
