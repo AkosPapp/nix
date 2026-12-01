@@ -162,8 +162,15 @@ in {
       };
     };
 
-    # world-readable so the grafana user can read files regardless of which uid Syncthing writes as
-    systemd.tmpfiles.rules = ["d ${cfg.dashboardsDir} 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"];
+    # world-readable so the grafana user can read files regardless of which uid Syncthing writes as.
+    # The .stfolder marker rides along (same fix + reason as prometheus.nix's rulesDir): Syncthing
+    # only creates the marker in dirs it creates itself, so a tmpfiles-pre-created share on a NEW
+    # grafana host would sit "folder marker missing" forever (measured on legion5's rulesDir
+    # 2026-11-30).
+    systemd.tmpfiles.rules = [
+      "d ${cfg.dashboardsDir} 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"
+      "d ${cfg.dashboardsDir}/.stfolder 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"
+    ];
 
     # Git-tracked boards land in /etc for the "fleet" provider above. The entry must be
     # an attrset ({source = ...}): assigning a bare PATH to an environment.etc submodule

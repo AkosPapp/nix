@@ -348,22 +348,24 @@
       # (extraApiKeySecrets above) instead of pinning all traffic to a single quota.
       extraApiKeySecrets = ["futurelab_api_key2" "futurelab_api_key3"];
       seedModels = ["futurelab/qwen3.8-flash-next"];
-      # Owner ask 2026-11-13: never more than FOUR outbound requests to futurelab at
-      # once, fleet-wide through this gateway.
-      # Owner call 2026-11-29 (REVERSES the 4): "the gateway must not be a bottleneck,
-      # as fast as the direct futurelab API." Measured with the 4-slot cap live: every
-      # omp session streams a 100k+ token context for 45-112s (genuine futurelab
-      # decode time), so the cap keeps all four slots busy continuously, every new
-      # request waits behind them ([RATE-LIMIT] remainingForQueue=115s+ on EVERY
-      # chat call in the gateway log) and anything queued past the 120s budget dies
-      # 503 "queue budget exceeded" - while direct-to-futurelab the same sessions ran
-      # side by side at 0.25s first-byte. 16 slots: real headroom over the fleet's
-      # concurrent harnesses (omp x N + hermes + paseo), while the per-key 429
-      # cooldown path in the rotator still guards the actual upstream limits.
-      maxConcurrent = 16;
+      # Owner ask 2026-11-13, RE-AFFIRMED 2026-11-30 after a brief raise to 16:
+      # never more than FOUR outbound requests to futurelab at once - the upstream
+      # admin's hard allowance ("im not allowed to use more"), not a tuning knob.
+      # The fleet-side cost of the cap is queueing, and it is real: omp sessions
+      # stream 100k+ token contexts for 45-112s (genuine futurelab decode time),
+      # so a fifth concurrent request waits (up to the 120s budget below) and can
+      # die 503 "queue budget exceeded". That waiting is now absorbed by the
+      # harness, not the gateway: the omp retry overlay (retry.maxRetries=30 +
+      # maxDelayMs=600000 in omp.nix) patiently rides out both these 503s and the
+      # upstream key cooldowns instead of failing the session. Do NOT raise this
+      # number - if the queue pain grows, buy quota with the admin or split
+      # traffic, in agreement with them.
+      maxConcurrent = 4;
       # Waits the longest the management API allows (the zod schema rejects >120000
-      # outright, measured 2026-11-13). The /v1/batches API dispatches back through
-      # loopback /v1/chat/completions, so batched traffic rides the SAME limiter.
+      # outright, measured 2026-11-13), so queued traffic survives a busy slot
+      # rather than seeing an immediate 429/503. The /v1/batches API dispatches
+      # back through loopback /v1/chat/completions, so batched traffic rides the
+      # SAME limiter.
       queueMaxWaitMs = 120000;
     };
   };
@@ -926,9 +928,16 @@ in {
         # session - every request through the gateway froze behind the GC grind
         # (direct-futurelab answered the same prompt in 0.25s). Owner call
         # 2026-11-29: the gateway must not be the slow path. The heap rides under
-        # the LIMITS row's memMax (3G) with ~1G slack for off-heap; keep the two
+        # the LIMITS row's memMax with ~1G slack for off-heap; keep the two
         # numbers coherent (limits.nix is the sizing owner - read the row here).
-        OMNIROUTE_MEMORY_MB = "2048";
+        # 2026-11-30, owner "make omniroute as fast as possible": 2048 -> 3072.
+        # The 2G raise did NOT stop the wedges - but the heap trace says why:
+        # under a session burst heapUsed climbs 283 -> 988 MB inside the SAME
+        # minutes that [HEALTHZ] stalls fire (inflight=0, i.e. nothing to do but
+        # GC), against the 2048 cap. The majors ARE the stall; V8's majors get
+        # rarer and shorter the bigger the nursery budget, so headroom is the
+        # lever. The cgroup wall moves with it (LIMITS.omniroute 4G).
+        OMNIROUTE_MEMORY_MB = "3072";
         # The heap raise did NOT end the [HEALTHZ] "event loop stalled 18-190s"
         # events: a CDP stack sample of the frozen loop caught `processTimers ->
         # getUsage -> transform` - the background-services wheel (quota
@@ -942,6 +951,11 @@ in {
         # into call_logs/) went off the same day - DB keys
         # detailedLogsEnabled/callLogPipelineEnabled=false, set through the app's
         # own sqlite, which is why they are a comment here and not an env.
+        # CORRECTION 2026-11-30 21:35: those two keys stop the request_detail_logs
+        # TABLE, not the per-call JSON dump - call_logs/ still grew 147-187 MB/day
+        # with both keys off (measured dir sizes 11-28..11-30; the newest file lags
+        # "now" by ~h, so these are flush-on-complete session dumps, not a live
+        # firehose). A weekly prune timer (see omniroute-calllog-prune) bounds it.
         # The startup env validator is a zod enum: "1" fails the boot outright
         # ("expected one of \"true\"|\"false\"", measured on the first hp
         # activation 2026-11-30 00:51 - the container died twice and deploy-rs
@@ -972,6 +986,110 @@ in {
     systemd.services.omniroute.serviceConfig = {
       Restart = lib.mkForce "always";
       RestartSec = "10s";
+    };
+
+    # Liveness watchdog for the wedge-without-exit failure mode: the event loop can
+    # freeze (sync SQLite + GC + the background-services wheel - "[HEALTHZ] event
+    # loop stalled 159.6s (inflight=0)" again on 2026-11-30 even after the 11-29
+    # heap raise and OMNIROUTE_DISABLE_BACKGROUND_SERVICES=true, which the running
+    # v16.4.2 child did pick up), and `Restart=always` is blind to a process that is
+    # pegged but alive. /healthz is served by that same loop, so a stalled gateway
+    # cannot answer it: probe on a timer, restart after three consecutive misses
+    # (~2 min of wedged, never a false positive on one slow scrape). The counter
+    # lives in a state file; a successful probe resets it. Restart is the known-good
+    # recovery the owner already performs by hand.
+    systemd.services.omniroute-watchdog = {
+      description = "Restart OmniRoute when its event loop stops answering /healthz";
+      serviceConfig = {
+        Type = "oneshot";
+        StateDirectory = "omniroute-watchdog";
+        ExecStart = pkgs.writeShellScript "omniroute-watchdog" ''
+          set -u
+          STATE=/var/lib/omniroute-watchdog/fails
+          fails=$(cat "$STATE" 2>/dev/null || echo 0)
+          if ${pkgs.curl}/bin/curl -fsS -m 15 "http://127.0.0.1:${toString config.PORTS.omniroute}/healthz" -o /dev/null; then
+            echo 0 > "$STATE"
+            exit 0
+          fi
+          fails=$((fails + 1))
+          echo $fails > "$STATE"
+          if [ "$fails" -ge 3 ]; then
+            echo "omniroute-watchdog: /healthz missed $fails probes in a row - restarting omniroute"
+            echo 0 > "$STATE"
+            ${pkgs.docker}/bin/docker restart omniroute || true
+          else
+            echo "omniroute-watchdog: /healthz miss $fails/3"
+          fi
+        '';
+      };
+      wantedBy = ["timers.target"];
+    };
+
+    systemd.timers.omniroute-watchdog = {
+      description = "30s liveness probe of the OmniRoute gateway";
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "2m";
+        OnUnitActiveSec = "30s";
+      };
+    };
+
+    # Weekly history prune (owner ask 2026-11-30 "make omniroute as fast as
+    # possible"). The manual pass that day: storage.sqlite 209->129 MB (151k rows
+    # of job_runs/quota_snapshots/xp_audit_log/conversation_turn_nodes older than
+    # 14-30d, then VACUUM). The DB sits ON the gateway's single event-loop thread
+    # (sync better-sqlite3 - the #16612 stall family), so its size is not a disk
+    # question but a latency question. Deletes mirror the app's OWN retention knobs
+    # (rawDataRetentionDays=7, callLogs=90 in key_value) but reach the tables the
+    # app itself never trims. Runs against the live DB between requests: better-
+    # sqlite3 is synchronous, each DELETE is one more short block on the loop, so
+    # this rides in the small-hours window the timer picks, not on demand.
+    systemd.services.omniroute-calllog-prune = {
+      description = "Prune OmniRoute history tables + call_logs/ past retention";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = pkgs.writeShellScript "omniroute-calllog-prune" ''
+          set -u
+          ${pkgs.docker}/bin/docker exec omniroute node -e '
+            const db = new (require("better-sqlite3"))("/app/data/storage.sqlite");
+            const now = (days) => new Date(Date.now() - days * 864e5).toISOString();
+            const d14 = now(14), d30 = now(30);
+            const plan = [
+              ["job_runs", "created_at", d14],
+              ["quota_snapshots", "created_at", d14],
+              ["xp_audit_log", "created_at", d14],
+              ["call_logs", "timestamp", d14],
+              ["proxy_logs", "timestamp", d14],
+              ["usage_history", "timestamp", d30],
+              ["conversation_turn_nodes", "first_seen_at", d30],
+            ];
+            for (const [t, c, cut] of plan) {
+              if (!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?").get(t, c)) { console.log("skip", t); continue; }
+              // ISO rows first; the space-separated rows (job_runs style) sort
+              // above an ISO cut, so they get the same predicate in their format.
+              const r1 = db.prepare("DELETE FROM " + t + " WHERE " + c + " < ?").run(cut);
+              const r2 = db.prepare("DELETE FROM " + t + " WHERE " + c + " < ?").run(cut.replace("T", " ").slice(0, 19));
+              console.log(t, r1.changes + r2.changes, "deleted");
+            }
+            db.exec("VACUUM");
+            db.exec("PRAGMA optimize");
+            console.log("pages", db.prepare("PRAGMA page_count").get().page_count);
+          ' || true
+          # The JSON dumps on disk (147-187 MB/day measured; see the env comment
+          # above - the app's log flags never governed this directory).
+          find ${dataDir}/call_logs -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+        '';
+      };
+    };
+
+    systemd.timers.omniroute-calllog-prune = {
+      description = "Weekly OmniRoute history prune (04:17, off-peak)";
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnCalendar = "Sun *-*-* 04:17";
+        Persistent = true;
+        RandomizedDelaySec = "30m";
+      };
     };
 
     MODULES.networking.traefik.enable = true;

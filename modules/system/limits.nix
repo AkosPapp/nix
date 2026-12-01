@@ -338,8 +338,16 @@
         dockerName = "omniroute";
         tasks = 128;
         cpu = "600%";
-        memHigh = "2560M";
-        memMax = "3G";
+        memHigh = "3584M";
+        memMax = "4G";
+        # 2026-11-30 (owner "make omniroute as fast as possible", second pass):
+        # 2560M/3G -> 3584M/4G with OMNIROUTE_MEMORY_MB 2048 -> 3072. Heap trace
+        # from the day's wedge cycle: heapUsed 283 -> 988 MB climbing inside the
+        # same minutes the [HEALTHZ] event-loop stalls fire (inflight=0), so the
+        # V8 majors against the old 2G ceiling ARE the stall; bigger heap =
+        # rarer majors. Wall stays = heap + ~1G off-heap (rss peak measured
+        # 1.4G under 2G heap; 6.4G free on hp). Keep this row and that env
+        # coherent - omniroute.nix's comment carries the paired history.
         # 2026-11-29 (owner ask "as fast as the direct futurelab API, no
         # bottleneck"): 400%/1536M/2G -> 600%/2560M/3G. Measured: [HEALTHZ]
         # "event loop stalled 60/65/188.6s" (rss pinned ~990M, heapUsed 477M,

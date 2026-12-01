@@ -207,10 +207,12 @@
   # document skills of its own), Hermes keeps its mature bundled pdf /
   # microsoft-office skills and gets only the fleet additions - the tool map
   # (`documents`) and its own workstation manual (`desktop`, fed by
-  # hermes-desktop.nix when that is on).
+  # hermes-desktop.nix when that is on). `md2pdf` rides with omp only: it
+  # documents the MODULES.dev.md2pdf figure fences, and Hermes has no md2pdf
+  # on its PATH (it would send the agent to a tool its units cannot run).
   ompSkills = pkgs.runCommand "omp-document-skills" {} ''
     mkdir -p $out
-    for s in documents pdf docx xlsx; do
+    for s in documents pdf docx xlsx md2pdf; do
       cp -r ${./agent-documents-skills}/$s $out/$s
     done
     chmod -R a+rX $out
@@ -245,6 +247,7 @@
     "pdf"
     "docx"
     "xlsx"
+    "md2pdf"
   ];
 in {
   options.MODULES.services.agentDocuments = {

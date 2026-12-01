@@ -336,13 +336,13 @@
   # is sized to the configured context, which is what makes 8192 tokens affordable beside Immich
   # ML, Prometheus, Loki, Grafana and Traefik on this 21 GiB machine. One model resident at a time
   # (maxLoadedModels default), two parallel slots each.
-  MODULES.services.ollama.enable = true;
-  MODULES.services.ollama.models = {
-    small-text = {
-      source = "qwen3:4b-instruct-2507-q4_K_M";
-      contextLength = 16384;
-    };
-  };
+  # Ollama retired on hp (owner ask 2026-12-01, with the open-webui shutdown): hp's
+  # whole role shifted to gateway+observability and the model's own 2.5 GB GGUF +
+  # q8 cache was competing with the omniroute wedge fixes for the same 21 GiB. The
+  # GGUF files and /var/lib/ollama stay on disk (owner's data, not mine to delete);
+  # the dashboard's local Ollama connection to 127.0.0.1:11434 is dead weight now -
+  # remove it in the UI when convenient. legion5 keeps its own ollama.
+  MODULES.services.ollama.enable = false;
 
   # hp is the always-on node, so the gateway lives here rather than on the laptop, and it is
   # https://omniroute.hp that goes in a client config. Providers, combos and API keys are
@@ -376,14 +376,15 @@
   MODULES.services.omniroute.keys = {
     hermes = {}; # OMNIROUTE_API_KEY default fits the fork's .env line
     homepage.envVar = "HOMEPAGE_VAR_OMNIROUTE_API_KEY"; # homepage substitutes its unit env
-    openWebui.envVar = "OPENAI_API_KEY"; # open-webui's EnvironmentFile variable
   };
   MODULES.services.hermes-agent.apiKeyFile =
     config.MODULES.services.omniroute.keys.hermes.envFilePath;
   MODULES.services.homepage.omnirouteKeyFile =
     config.MODULES.services.omniroute.keys.homepage.envFilePath;
-  MODULES.services.open-webui.apiKeyFile =
-    config.MODULES.services.omniroute.keys.openWebui.envFilePath;
+  # Open WebUI retired on hp (owner ask 2026-12-01): its key entry and apiKeyFile went
+  # with it; the module default follows omniroute.enable, so the explicit false is what
+  # cuts it. The open-webui-* containers/volumes on disk belong to the owner now.
+  MODULES.services.open-webui.enable = false;
   # The omp bootstrap installer, served token-gated at /install/<token>/omp.sh by
   # modules/services/bootstrap-installers.nix (the standalone successor of the retired
   # cockpit's endpoint). This ships the fleet's omp config to off-nix Linux/macOS boxes;
@@ -695,6 +696,15 @@
   # If the gateway is ever replaced by something that isn't a queue-heavy LLM proxy,
   # delete this line and its app falls back to the notifying "application" category.
   MODULES.services.corootAlerts.quietCategories.llm-gateway = "_/*omniroute*";
+  # Owner ask 2026-12-01: the @hermes "summarize + diagnose" follow-ups are annoying -
+  # the omniroute wedge bursts fire the llm-latency ping-pong the line above already
+  # mutes, and whatever still reaches the room gets an agent turn on top of the alert
+  # message itself. Empty diagnoseOn = the receiver announces every firing alert
+  # exactly as before, but NEVER wakes Hermes (the mention is what trips
+  # MATRIX_REQUIRE_MENTION, so no mention, no agent turn, no summary). The prompt,
+  # the MCP egress hole and the viewer key stay wired; flip the severities back to
+  # ["WARNING" "CRITICAL"] to re-enable.
+  MODULES.services.corootAlerts.diagnoseOn = [];
 
   # n8n, the n8n-sandbox runner and LibreChat were removed from the fleet on 2026-10-24
   # (PLAN.md §1.5) - the chat UIs that remain are Open WebUI and Omniroute's own.
@@ -909,7 +919,15 @@
     runAsUser = "hermes";
   };
   MODULES.services.i2pd.enable = false;
-  MODULES.services.immich.machineLearning.enable = true;
+  # ML worker retired on hp (owner ask 2026-12-01, "turn off the immich processing"):
+  # it ran CPU-only (no GPU here) and only ever mattered as the failover for when
+  # legion5 is offline - akos01's immich server dials the flake-derived worker chain
+  # and legion5 carries priority=10, so with the laptop up NOTHING ever reached hp's
+  # worker anyway. Photos keep importing fine; their CLIP/smart-search/metadata jobs
+  # queue on the server and drain when legion5 comes online. The service-graph edges
+  # and the tailnet forward to hp:3003 retire automatically (both derive from this
+  # flag in immich.nix/service-graph.nix). Flip back to true to rejoin the chain.
+  MODULES.services.immich.machineLearning.enable = false;
   # The immich SERVER moved to akos01, but the pre-migration immich database stayed
   # on this box's shared postgres, and the L3 dumpall (MODULES.system.znapzend's
   # pgDumpDir) reads every database on this cluster. That DB carries a REGISTERED

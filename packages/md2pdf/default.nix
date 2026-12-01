@@ -5,6 +5,8 @@
   pandoc,
   chromium,
   mermaid-cli,
+  texlive,
+  nodejs-slim,
   gnused,
   gnugrep,
   coreutils,
@@ -12,14 +14,24 @@
   python3Packages,
 }:
 # md2pdf: Markdown -> PDF with real LaTeX rendering, via
-#   [mermaid pre-pass: ```mermaid fences -> mmdc SVGs as <img>] ->
+#   [mermaid pre-pass: ```mermaid fences -> mmdc SVGs as <img>]
+#   [figure pre-pass: ```tikz -> pdflatex+dvisvgm SVG, ```schematex ->
+#    schematex engine SVG, both as <img>] ->
 #   pandoc (md -> standalone HTML + MathJax) -> headless Chromium
 #   (print-to-pdf) -> pypdf post-passes (trailing-blank trim, outline titles).
 #
 # A `---` thematic break is a PAGE separator in this pipeline (md2pdf.css:
 # break-after: page; owner ask 2026-11-21), and ```mermaid blocks render
 # through mermaid-cli as vector SVGs (md2pdf_mermaid.py pre-pass -
-# why pre-pass, not inline SVG/filter, is documented in that file). A
+# why pre-pass, not inline SVG/filter, is documented in that file).
+# ```tikz fences compile through a pinned texlive (tikz + tikz-cd +
+# circuitikz + amssymb: geometry/vector maths, commutative diagrams and
+# circuit schematics - the drawings MathJax cannot do) via
+# pdflatex -> dvisvgm --pdf -> SVG, and ```schematex fences through the
+# schematex npm engine (IEEE/IEC logic gates, SPICE-style circuits,
+# ladder/SLD/P&ID, UML/BPMN/Petri/fault-tree: 50+ standards families,
+# pure string->string, no browser) - both by md2pdf_diagrams.py, same
+# <img>-embedding pattern. A
 # document ending on a separator leaves one blank final page from Chromium;
 # md2pdf_trim.py deletes trailing text-free AND drawing-free pages
 # (a diagram-only page carries drawing operators and always survives).
@@ -72,6 +84,53 @@ let
     args = ["--no-sandbox" "--disable-gpu"];
   });
 
+  # The TikZ/Schematex figure pre-pass (see md2pdf_diagrams.py for why it
+  # is a pre-pass and how each fence renders). The toolchain parts:
+  #  - tikzLive: scheme-small + the figure extras (tikz itself and amssymb
+  #    ship in scheme-small's pgf/ams collections - the withPackages list
+  #    carries only what is missing). Verified on legion5
+  #    2026-12-01: standalone + tikz + tikz-cd + circuitikz compile and
+  #    crop tight; circuitikz/tikz-cd resolve through withPackages.
+  #  - dvisvgm: NOT in the combined env's bins for scheme-small (the
+  #    texlive bin set carries it separately as texlive.bin.dvisvgm -
+  #    attribute-checked + render-verified on this lock 2026-12-01).
+  #    Its --pdf mode reads pdflatex output directly (mutool is baked
+  #    into the derivation's postPatch), so no DVI/PS detour and no
+  #    dvips .pro files (scheme-small ships none - the plain DVI path
+  #    fails with "special.pro not found", measured the same day).
+  #  - schematex: zero-dependency npm tarball; only dist/ + package.json
+  #    are needed (require()'d as CJS by md2pdf_schematex.js), so the
+  #    unpack is trimmed to those. Bump by re-hashing
+  #    https://registry.npmjs.com/schematex/-/schematex-<v>.tgz.
+  #  - nodejs-slim runs it; the SAME major mermaid-cli's puppeteer node
+  #    uses (drv dep nodejs-24.22.3 on this lock, checked 2026-12-01), so
+  #    md2pdf's node side stays one closure generation.
+  # luatex85: the pre-pass retries a pdflatex failure with lualatex (for
+  # input the pdf engine cannot digest), and standalone's lualatex branch
+  # requires it (measured 2026-12-01: "File `luatex85.sty' not found"
+  # before it was added).
+  tikzLive = texlive.combined.scheme-small.withPackages (ps: [
+    ps.standalone
+    ps.tikz-cd
+    ps.circuitikz
+    ps.luatex85
+  ]);
+  dvisvgmPkg = texlive.bin.dvisvgm;
+
+  schematexVersion = "1.1.9";
+  schematexSrc = fetchurl {
+    url = "https://registry.npmjs.com/schematex/-/schematex-${schematexVersion}.tgz";
+    hash = "sha256-y0zcC3m1U2+Pw9142miRuk6pL9qVK2h5FK2tfYiqX64=";
+  };
+  schematex = runCommand "schematex-${schematexVersion}" {src = schematexSrc;} ''
+    mkdir -p $out
+    tar xzf $src -C $out --strip-components=1 package/dist package/package.json
+    chmod -R a+rX $out
+  '';
+
+  figurePrepass = builtins.toFile "md2pdf_diagrams.py" (builtins.readFile ./md2pdf_diagrams.py);
+  schematexRender = builtins.toFile "md2pdf_schematex.js" (builtins.readFile ./md2pdf_schematex.js);
+
   # `---` is a page break now (see md2pdf.css), so a document can end on one
   # and Chromium prints a final EMPTY page; this post-pass trims trailing
   # blanks (text-free AND drawing-free pages only) before the outline pass.
@@ -98,14 +157,20 @@ in
           MMDC="${mermaid-cli}/bin/mmdc"
           MMDC_PPTR="${mermaidPptr}"
           TRIM_BLANK="${trimBlank}"
+          FIGURE_PREPASS="${figurePrepass}"
+          TIKZ_BIN="${tikzLive}/bin"
+          DVISVGM="${dvisvgmPkg}/bin/dvisvgm"
+          NODE="${nodejs-slim}/bin/node"
+          STX_JS="${schematexRender}"
+          STX_PKG="${schematex}"
 
           usage() {
-            echo "usage: md2pdf [-o out.pdf] [-t title] [-c extra.css]... [--no-probe] [--no-outline] [--no-mermaid] [--strict] input.md [out.pdf]" >&2
+            echo "usage: md2pdf [-o out.pdf] [-t title] [-c extra.css]... [--no-probe] [--no-outline] [--no-mermaid] [--no-diagrams] [--strict] input.md [out.pdf]" >&2
           }
 
           src="" title="" out=""
           css_extra=()
-          probe=1 strict=0 outline=1 mermaid=1
+          probe=1 strict=0 outline=1 mermaid=1 diagrams=1
           while [ "$#" -gt 0 ]; do
             case "$1" in
               -o) out="''${2?''$0: -o needs an argument}"; shift 2 ;;
@@ -114,6 +179,7 @@ in
               --no-probe) probe=0; shift ;;
               --no-outline) outline=0; shift ;;
               --no-mermaid) mermaid=0; shift ;;
+              --no-diagrams) diagrams=0; shift ;;
               --strict) strict=1; shift ;;
               -h) usage; exit 0 ;;
               -*) echo "md2pdf: unknown option $1" >&2; usage; exit 2 ;;
@@ -155,6 +221,18 @@ in
           if [ "$mermaid" = 1 ]; then
             "$PYTHON" "$MERMAID_PREPASS" "$src" "$tmp/input.md" "$tmp/mermaid" "$MMDC" "$MMDC_PPTR" "$strict" || exit $?
             pandoc_src="$tmp/input.md"
+          fi
+
+          # Figure pre-pass (see md2pdf_diagrams.py): ```tikz fences ->
+          # pdflatex (embedded TikZ preamble: tikz + tikz-cd + circuitikz
+          # + amssymb) -> dvisvgm --pdf -> SVG, and ```schematex fences ->
+          # the schematex engine (logic gates, circuit netlists, ladder,
+          # UML, ... pure node, no browser), both as <img> tags. Same
+          # degrade-to-source / --strict contract as the mermaid pass.
+          if [ "$diagrams" = 1 ]; then
+            "$PYTHON" "$FIGURE_PREPASS" "$pandoc_src" "$tmp/figures.md" "$tmp/figures" \
+              "$TIKZ_BIN" "$DVISVGM" "$NODE" "$STX_JS" "$STX_PKG" "$strict" || exit $?
+            pandoc_src="$tmp/figures.md"
           fi
 
           # Absolute paths baked in at build time (nix-time ''${mathjax}); the fontURL

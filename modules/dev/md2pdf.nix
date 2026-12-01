@@ -10,9 +10,14 @@ in {
     enable = lib.mkEnableOption ''
       md2pdf, a Markdown -> PDF converter that renders LaTeX math for real
       (pandoc -> HTML with bundled MathJax -> headless Chromium print-to-pdf;
-      emoji and CJK included), renders mermaid diagrams through mermaid-cli
-      as vector SVGs, and treats a '---' line as a PAGE break. Installs the
-      `md2pdf` binary into environment.systemPackages.
+      emoji and CJK included), renders ```mermaid fences through mermaid-cli
+      and ```tikz / ```schematex fences as vector SVGs (tikz via a pinned
+      texlive with tikz-cd + circuitikz - commutative diagrams and circuit
+      schematics; schematex for IEEE/IEC logic gates, netlists, ladder
+      logic, UML, fault trees and ~50 more standards families), and treats
+      a '---' line as a PAGE break. Installs the `md2pdf` binary into
+      environment.systemPackages. The agent-facing fence docs live in the
+      `md2pdf` skill of MODULES.services.agentDocuments.
     '';
 
     package = lib.mkOption {

@@ -302,7 +302,17 @@ in {
         ruleFiles = ["${cfg.rulesDir}/*.yml" "${cfg.rulesDir}/*.yaml"];
       };
 
-      systemd.tmpfiles.rules = ["d ${cfg.rulesDir} 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"];
+      # The .stfolder MARKER is created alongside the share dir because Syncthing
+      # only lays one down in a directory IT creates - a tmpfiles-pre-created share
+      # (this rule, first activation of a new sharing host) leaves it missing
+      # forever, and the folder then refuses to sync: "folder marker missing (this
+      # indicates potential data loss)" - hit on legion5 2026-11-30, the day it
+      # joined fleet monitoring (grafana.nix's dashboardsDir rule carries the same
+      # fix; hp/akos01 escaped only because their dirs predate this tmpfiles line).
+      systemd.tmpfiles.rules = [
+        "d ${cfg.rulesDir} 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"
+        "d ${cfg.rulesDir}/.stfolder 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"
+      ];
 
       # Reload Prometheus whenever Syncthing adds/updates/removes a rule file
       systemd.paths.prometheus-rules-reload = {

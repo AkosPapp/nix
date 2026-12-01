@@ -15,7 +15,7 @@ CLIs' flags cannot express the job.
 | --- | --- |
 | read any doc (pdf/docx/xlsx/pptx/html) as markdown | `doc2md [--tables] file` |
 | write a report/letter as PDF | author `report.md`, then `md2office report.md pdf` |
-| PDF with LaTeX math, mermaid diagrams, or `---` page breaks | `md2pdf report.md` (on fleet boxes where `MODULES.dev.md2pdf` is on; `command -v md2pdf` first, else use the line above) |
+| PDF with LaTeX math, drawings (`mermaid`/`tikz`/`schematex` fences) or `---` page breaks | `md2pdf report.md` (on fleet boxes where `MODULES.dev.md2pdf` is on; `command -v md2pdf` first, else use the line above; fence syntax in the `md2pdf` skill) |
 | write/edit Word | `docx --out new.docx --json ops.json` (see docx skill) |
 | write/edit Excel | `xlsx --out wb.xlsx --json ops.json` (see xlsx skill) |
 | merge/split/rotate/watermark/OCR-prep PDFs | `pdfdo` (see pdf skill) |

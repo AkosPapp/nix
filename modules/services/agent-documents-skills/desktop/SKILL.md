@@ -6,9 +6,20 @@ description: "Your own Linux desktop: virtual display :99, headed browser via th
 # Your desktop (DISPLAY=:99)
 
 You own a virtual X desktop on this machine. It is YOUR environment: files
-under your home are the shared workspace, the display persists across
-sessions, and the owner can watch (and share) it live from
-https://hermes-desktop.hp (VNC password they hold).
+under your home are the shared workspace, and the owner can watch (and share)
+it live from https://hermes-desktop.hp (VNC password they hold).
+
+**The desktop is OFF until you wake it.** Before ANY X or browser work:
+
+```
+python -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/hermes-desktop/wake")'
+sleep 5   # the wake queues the start and returns; chromium/WM need a few seconds
+```
+
+Then VERIFY it is up (`DISPLAY=:99 xdotool getdisplaygeometry` or a
+playwright screenshot). If the playwright MCP tools were missing or errored
+before the wake, they reconnect automatically on first use once the desktop
+is running. The stack stays up after you are done; there is no turn-off tool.
 
 - `DISPLAY=:99` is exported in your environment; every X client works:
   `soffice` (LibreOffice GUI/headless), `xterm`, `mousepad`, `pcmanfm`.

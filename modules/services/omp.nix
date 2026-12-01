@@ -369,12 +369,16 @@
     # script on every activation, so whatever it serves carries the CURRENT nix pin.
     # A re-run replaces the binary iff its version differs from the pin (a
     # self-updated or older omp snaps back to the fleet version) and rewrites EVERY
-    # config file from the nix render (models.yml, env, managed-config.yml, mcp.json);
-    # user data (sessions, history) is never touched.
+    # config file from the nix render (models.yml, env, managed-config.yml,
+    # config.yml, mcp.json); user data (sessions, history) is never touched.
+    # config.yml (omp's native user config, owner ask 2026-12-01) is fleet-OWNED
+    # here: same bytes as the overlay, written unconditionally, so the fleet
+    # policy applies even to spawns that never see PI_CONFIG_FILES (daemons,
+    # non-interactive ssh); hand edits to it are expected to be lost.
     # Installs the fleet-pinned omp CLI and writes the same config MODULES.services.omp
     # renders on NixOS hosts: ~/.omp/agent/models.yml (provider catalogue, keys inlined,
     # 0600) + ~/.omp/agent/managed-config.yml (the modelRoles pin, exported as
-    # PI_CONFIG_FILES so the user's own config.yml keeps outranking nothing it should).
+    # PI_CONFIG_FILES so the overlay outranks the user's global config.yml).
     # Deviations from the nix config, and why: see the module comment - in short: keys
     # inlined (no sops off-nix), the gateway's PUBLIC funnel URL (no Tailscale needed),
     # gateway-only providers, no fallbackChains, no web-search model pin (searx.hp is
@@ -668,6 +672,24 @@
     OMPI_CONFIG_EOF
     # models.yml carries the provider key(s); env repeats them for env-style callers.
     chmod 600 "$HOME/.omp/agent/models.yml" "$HOME/.omp/agent/env" "$HOME/.omp/agent/managed-config.yml"
+    # The managed overlay is only READ when PI_CONFIG_FILES is exported - the rc
+    # lines below cover login shells, but a daemon (herdr/paseo/systemd) or a
+    # session that predates the install spawns omp without it, and the bundle
+    # default then rules: retry.maxRetries=10 (cli.js schema, measured
+    # 19.2.1 - "Retry failed after 10 attempts: ECONNRESET" on an omp-deploy
+    # box, 2026-12-01: during a gateway restart-storm every live connection
+    # resets, 10 fast backoff attempts ride ~2 min of it and give up while the
+    # wedge still holds). So ALSO write omp's NATIVE user config - read
+    # unconditionally, no env needed - and (owner ask 2026-12-01, "omp deploy
+    # should ALWAYS override the config.yml") do it UNCONDITIONALLY: the
+    # installer owns this file, a re-run overwrites it wholesale exactly like
+    # models.yml/mcp.json/managed-config.yml already do, and hand edits there
+    # are expected to be lost (personal tweaks belong in a file the fleet
+    # does not own - or on a NixOS box, in the module). Fleet retry policy
+    # (30 x up to 10 min = hours of patience) then survives every spawn path.
+    cp "$HOME/.omp/agent/managed-config.yml" "$HOME/.omp/agent/config.yml"
+    log "~/.omp/agent/config.yml overwritten from the fleet render (retry policy loads without PI_CONFIG_FILES)"
+    chmod 600 "$HOME/.omp/agent/config.yml"
 
     # --- 3. PATH + the overlay pin ------------------------------------------------------
     # PI_CONFIG_FILES points omp at the managed overlay (docs/config-usage.md layering:
@@ -822,6 +844,63 @@ in {
                 pkgs-unstable.zstd
                 pkgs-unstable.oniguruma
               ];
+            # The mid-stream-error retry patches (owner asks 2026-11-30: "make sure
+            # omp keeps retrying when it gets an error like this", twice - two
+            # different transient failures the shipped classifier files as fatal).
+            #
+            # (1) OmniRoute's stream-readiness detector answers a stalled/aborted
+            # futurelab stream with "Stream ended before producing a non-ping SSE
+            # event" - delivered as an SSE error AFTER the keepalive frame already
+            # committed HTTP 200, so omp records the turn with NO status. omp's
+            # classifier derives UNKNOWN from such a message, and the retry loop
+            # only retries Retry-After/Transient/UsageLimit -> the turn DIED on a
+            # fully transient failure (session 01a22c28, 2026-11-30 12:15:58,
+            # while the gateway's own log shows the upstream completing a retry
+            # seconds later). Fix: add OmniRoute's phrasing to the bundle's own
+            # transient-stream-drop list lKi (used by BOTH the message classifier
+            # and the transport drop checks).
+            #
+            # (2) "499 Client Closed Request" (owner report 2026-11-30 23:5x): a
+            # proxy between omp and the gateway (nginx/CF edge/traefik, whose 499
+            # reason phrase this is) dropping the connection mid-request. omp's
+            # status classifier qKi() buckets ALL 400-499 as invalid_request_error
+            # and the retry gate rDe() (>=500||408||429) returns it un-retried -
+            # banner up, turn dead, although the very same bundle synthesizes
+            # 499/request_aborted for ITS OWN client-closes, i.e. upstream knows
+            # 499 means "a connection ended", not "the request is bad". Fix: rDe()
+            # gains ||e===499. Abort-safe, verified in 19.0.0's loop: a genuine
+            # user-Esc takes the same synthetic 499 path, but the loop's next act
+            # is the backoff sleep K2i(y,signal), which throws "Request was
+            # aborted" the instant the (already-aborted) user signal is checked -
+            # so a cancel still dies at once, while a proxy-side 499 on a live
+            # signal rides out the backoff like any 503.
+            #
+            # Both anchors are unique in 19.0.0 and the build FAILS if upstream
+            # drifts either - no silent un-patch. Revert when upstream ships a
+            # configurable retry-status/pattern list.
+            postInstall =
+              (prev.postInstall or "")
+              + ''
+                cli="$out/lib/omp/packages/coding-agent/dist/cli.js"
+                [ "$(grep -cF 'socket disconnected before secure tls connection/i' "$cli")" = 1 ] \
+                  || { echo "omp retry patch: lKi anchor not unique - bundle drifted upstream" >&2; exit 1; }
+                sed -i 's#socket disconnected before secure tls connection/i#socket disconnected before secure tls connection|stream ended before producing a non-ping sse event/i#' "$cli"
+                grep -qF 'tls connection|stream ended before producing a non-ping sse event/i' "$cli" \
+                  || { echo "omp retry patch: injection failed" >&2; exit 1; }
+                # Literal-body anchor: `e>=500||e===408||e===429` (the minified
+                # gate) occurs EXACTLY ONCE in the 19.0.0 bundle (measured) - the
+                # source has it once (packages/utils/src/fetch-retry.ts, `status>=500||
+                # status===408||status===429` at :529 in 19.2.1) and the bundle
+                # inlines it once. A rename by the next bundle's minifier FAILS
+                # THIS CHECK LOUDLY (that is the drift contract, not an accident);
+                # do NOT "fix" it with a backreference regex - GNU sed blows its
+                # backtracking budget over the 20 MB file (measured 2026-11-30).
+                [ "$(grep -cF 'e>=500||e===408||e===429' "$cli")" = 1 ] \
+                  || { echo "omp retry patch: retry-status gate anchor not unique - bundle drifted upstream" >&2; exit 1; }
+                sed -i 's#e>=500||e===408||e===429#e>=500||e===408||e===429||e===499#' "$cli"
+                grep -qF 'e>=500||e===408||e===429||e===499' "$cli" \
+                  || { echo "omp retry patch: retry-status gate injection failed" >&2; exit 1; }
+              '';
           }
         );
       defaultText = literalExpression ''

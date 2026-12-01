@@ -92,13 +92,17 @@ hr {
 }
 
 /* ---------- Mermaid diagrams (pre-passed to <img><svg>, see md2pdf.nix) ---------- */
-.md2pdf-mermaid {
+.md2pdf-mermaid,
+.md2pdf-tikz,
+.md2pdf-schematex {
   text-align: center;
   break-inside: avoid;
   margin: 1em 0;
 }
 
-.md2pdf-mermaid img {
+.md2pdf-mermaid img,
+.md2pdf-tikz img,
+.md2pdf-schematex img {
   max-width: 100%;
   /* the <img> carries explicit width/height attrs (no intrinsic-size collapse
      in Chromium for SVGs); height:auto keeps the aspect ratio inside the

@@ -1,7 +1,10 @@
 # Hermes' virtual desktop + browser workstation on hp (owner ask 2026-11-20:
 # "a simple desktop environment, full access to its own environment, remotely
 # viewable in my browser, so Hermes competes with ChatGPT-desktop computer
-# use"): Xvfb :99 -> openbox -> x11vnc (loopback RFB, password from sops) ->
+# use"). ON-DEMAND since 2026-12-01: nothing boots at start of day; one
+# socket connect from the agent (or `systemctl start hermes-desktop-wake`)
+# brings the whole stack up: Xvfb :99 -> openbox -> x11vnc (loopback RFB,
+# password from sops) ->
 # websockify/noVNC -> Traefik as https://hermes-desktop.hp, so the human
 # WATCHES the agent work live from any browser. On the same display a
 # Playwright-MCP server runs as an HTTP service and Hermes attaches to it as
@@ -125,6 +128,19 @@
   # GUI runs as the hermes uid, so it can write precisely what the agent can
   # (the whole 2775 share since 2026-11-27; nothing wider).
   notesCfg = config.MODULES.services.hermes-agent.notes;
+  # The display/browser stack the wake unit starts (kept as ONE list so the
+  # reset-failed and start lines can never drift apart).
+  desktopStackUnits = builtins.concatStringsSep " " (
+    [
+      "hermes-xvfb.service"
+      "hermes-openbox.service"
+      "hermes-desktop-term.service"
+      "hermes-x11vnc.service"
+      "hermes-novnc.service"
+      "hermes-playwright.service"
+    ]
+    ++ lib.optionals notesCfg.enable ["hermes-notes-vault.service"]
+  );
   notesVaultMount = "${hermes.stateDir}/notes";
   # Same spec hermes-agent.nix composes for the two Hermes units ("-" prefix:
   # the folder may not exist yet on a fresh host; keep the unit up).
@@ -305,12 +321,83 @@ in {
         "f ${notesCfg.shareDir}/.obsidian/app.json 0664 ${notesCfg.shareOwner} ${hermes.group} - {}"
       ];
 
+    # ON-DEMAND since 2026-12-01 (owner ask "only start hermes' desktop gui if it
+    # actually needs it"): NONE of the six display/browser units ride
+    # multi-user.target any more. They come up through the wake socket below -
+    # a 0666 AF_UNIX listener in /run/hermes-desktop (bind-mounted into both
+    # Hermes units' sandboxes already, see extraSandboxBinds) whose connect
+    # starts the whole stack as root. The agent wakes it with
+    # `python -c 'import socket; socket.socket(socket.AF_UNIX).connect("/run/hermes-desktop/wake")'`
+    # (NoNewPrivileges makes sudo/setuid impossible in the sandbox; a socket
+    # connect is the one unprivileged primitive that crosses the boundary, and
+    # it is how the fleet crosses every other agent->root boundary). Hermes'
+    # pinned fork reconnects a failed MCP server on first tool use
+    # (tools/mcp_tool_* `_signal_reconnect_and_wait`, 15 s readiness poll), so
+    # the boot-time playwright connect failing is recovered transparently when
+    # the desktop comes up. Cost of the design: cold start is a few seconds,
+    # and https://hermes-desktop.hp answers only after a wake - the desktop is
+    # a tool, not a service, now.
+    systemd.services.hermes-desktop-wake = {
+      description = "Start the Hermes desktop stack (Xvfb+WM+VNC+noVNC+terminal+playwright)";
+      # No wantedBy: the socket below is the only trigger. NO RemainAfterExit
+      # on purpose (measured 2026-12-01): with it the unit parks at
+      # "active (exited)" and every later `systemctl start` - the socket's
+      # whole job - becomes a no-op, so a stack stopped/failed later could
+      # never be re-woken. As a plain oneshot it reads "inactive" when idle
+      # and re-runs (re-starting whatever is down, systemctl start is itself
+      # idempotent per unit) on every connect.
+      # curl/connect-and-close hits the socket several times a second; the
+      # plain-oneshot re-runs per connection and the DEFAULT start-limit
+      # (5/10s) then parked the unit at failed/start-limit-hit (measured
+      # 2026-12-01, which also marks the socket failed via TriggeredBy).
+      # Repeated ExecStart is harmless - systemctl start is idempotent per
+      # unit - so the limiter buys nothing here ([Unit] option, not serviceConfig).
+      startLimitIntervalSec = 0;
+      serviceConfig = {
+        Type = "oneshot";
+        # --no-block (measured 2026-12-01): the blocking `systemctl start`
+        # made the wake job WAIT on its transaction - and any queued
+        # transaction (a stop cycle, the switcher's restarts, another unit
+        # merged into the job) parked the wake at activating indefinitely,
+        # with the socket one failed-activation away from trigger-limit-hit.
+        # A wake trigger's contract is "queue the start", not "supervise it":
+        # the stack comes up a few seconds later on its own, exactly what the
+        # skill's `sleep 5` already accounts for.
+        TimeoutStartSec = "30s";
+        # reset-failed FIRST (measured 2026-12-01): units that churned - a
+        # crash loop, or an operator stop/start cycle - carry their default
+        # 5-per-10s start limits; a wake then dies at "start request repeated
+        # too quickly" and the whole Requires= chain (xvfb -> vnc -> novnc ->
+        # playwright) fails behind it. Waking is explicitly "bring the desktop
+        # UP", so clearing accumulated failure state is the semantic, and
+        # idempotent starts make a second wake cheap.
+        # "-" prefix: reset-failed EXITS 1 for units never loaded this boot
+        # (all of them, on a fresh host - they are static units with no
+        # [Install]; measured 2026-12-01: the wake died at its own
+        # "reset failed state ... not loaded" and the socket followed into
+        # trigger-limit-hit). The start line is the real work.
+        ExecStartPre = ''-${pkgs.systemd}/bin/systemctl reset-failed ${desktopStackUnits}'';
+        ExecStart = ''${pkgs.systemd}/bin/systemctl start --no-block ${desktopStackUnits}'';
+      };
+    };
+
+    systemd.sockets.hermes-desktop-wake = {
+      description = "Agent-facing wake for the Hermes desktop stack";
+      wantedBy = ["sockets.target"];
+      listenStreams = ["/run/hermes-desktop/wake"];
+      # 0666 on PURPOSE: the hermes uid inside its sandbox must be able to
+      # connect(). Nothing is readable/writable through the socket - it accepts
+      # a connection and immediately closes it; starting root-defined units is
+      # the entire capability surface.
+      socketConfig.SocketMode = "0666";
+    };
+
     # --- the display ------------------------------------------------------------------
     # Xvfb runs WITHOUT PrivateTmp: its /tmp/.X11-unix/X99 socket IS the
     # rendezvous every other unit bind-mounts, so it lives on the host /tmp.
     systemd.services.hermes-xvfb = {
       description = "Hermes virtual X server (:${toString cfg.display})";
-      wantedBy = ["multi-user.target"];
+      # wanted by NOTHING at boot - started by hermes-desktop-wake (see above).
       serviceConfig = {
         User = hermes.user;
         Group = hermes.group;
@@ -346,7 +433,6 @@ in {
 
     systemd.services.hermes-openbox = {
       description = "Hermes desktop window manager";
-      wantedBy = ["multi-user.target"];
       after = ["hermes-xvfb.service"];
       requires = ["hermes-xvfb.service"];
       environment = {
@@ -406,7 +492,6 @@ in {
     # wedges every window. Its child processes inherit the X socket bind.
     systemd.services.hermes-desktop-term = {
       description = "Hermes desktop terminal (xterm on :${toString cfg.display})";
-      wantedBy = ["multi-user.target"];
       after = ["hermes-openbox.service"];
       path = cfg.apps;
       environment = {
@@ -463,12 +548,16 @@ in {
     # to precede a human/agent actually opening the app.
     systemd.services.hermes-notes-vault = mkIf notesCfg.enable {
       description = "Seed the Obsidian vault state in the notes share and register it for ${hermes.user}";
-      # multi-user = boot (sysinit-reactivation.target is only RESTARTED by
-      # the switcher, never pulled in at boot - the datalab-harness.nix pair
-      # this copies); sysinit-reactivation = every switch.
-      wantedBy = ["multi-user.target" "sysinit-reactivation.target"];
-      after = ["systemd-tmpfiles-setup.service" "hermes-openbox.service"];
-      wants = ["hermes-openbox.service"];
+      # On-demand 2026-12-01: no wantedBy at all - the wake unit starts it
+      # alongside the display stack (Obsidian reads obsidian.json at LAUNCH,
+      # so registering it when the desktop comes up is exactly on time).
+      # No wants= on hermes-openbox any more either (deadlock measured the
+      # same day): a wake while the stack was already up queued notes-vault's
+      # wants=openbox->requires=xvfb as a NEW transaction into the wake's own
+      # `systemctl start <all six>` - circular wait, wake stuck at activating
+      # forever. The unit is pure file writes; the ordering it ever needed,
+      # the wake transaction already provides.
+      after = ["systemd-tmpfiles-setup.service"];
       serviceConfig = {
         Type = "oneshot";
         User = hermes.user;
@@ -502,7 +591,6 @@ in {
     # --- the human's window in (RFB -> WebSocket -> Traefik) ------------------------------
     systemd.services.hermes-x11vnc = {
       description = "Hermes desktop VNC server (127.0.0.1:${toString config.PORTS.hermesVnc})";
-      wantedBy = ["multi-user.target"];
       after = ["hermes-xvfb.service"];
       requires = ["hermes-xvfb.service"];
       serviceConfig = {
@@ -539,7 +627,6 @@ in {
     # noVNC static files from the store and nothing else).
     systemd.services.hermes-novnc = {
       description = "Hermes desktop noVNC (web + websockify on 127.0.0.1:${toString config.PORTS.hermesNovnc})";
-      wantedBy = ["multi-user.target"];
       after = ["hermes-x11vnc.service"];
       requires = ["hermes-x11vnc.service"];
       # The package's launcher health-checks its websockify child with
@@ -610,7 +697,6 @@ in {
     # page-saves. Store paths inline (playwright-mcp.nix doctrine).
     systemd.services.hermes-playwright = {
       description = "Hermes Playwright MCP server (127.0.0.1:${toString config.PORTS.hermesPlaywright}, display :${toString cfg.display})";
-      wantedBy = ["multi-user.target"];
       after = ["hermes-xvfb.service" "hermes-openbox.service"];
       requires = ["hermes-xvfb.service"];
       path = cfg.apps;
@@ -703,12 +789,13 @@ in {
 
     # Attach order mirrors matrix-reader (wants/after, not requires: the
     # gateway must boot even if a desktop unit is wedged).
+    # (was wants=+after=: wants pulled the whole stack at EVERY agent start -
+    # on-demand 2026-12-01 means the wake socket is the only trigger; after=
+    # keeps the ordering honest whenever the stack does come up.)
     systemd.services.hermes-agent = {
-      wants = ["hermes-xvfb.service" "hermes-playwright.service"];
       after = ["hermes-xvfb.service" "hermes-playwright.service"];
     };
     systemd.services.hermes-backend = {
-      wants = ["hermes-xvfb.service" "hermes-playwright.service"];
       after = ["hermes-xvfb.service" "hermes-playwright.service"];
     };
 

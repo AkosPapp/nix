@@ -721,6 +721,16 @@ in {
         # world-readable still carries reads inside the agent's user namespace, where foreign
         # uids show up as nobody).
         "d ${cfg.notes.shareDir} 2775 ${cfg.notes.shareOwner} ${hermes.group} - -"
+        # ...and a recursive OWNERSHIP fix (modes untouched): the `d` rules only cover
+        # the root + named shares, but folders the AGENT creates land in the vault are
+        # hermes:hermes - and syncthing (deliberately NOT in the hermes group, least
+        # privilege, see syncthing.nix's UMask comment) then can't write its
+        # .syncthing.<name>.tmp into them: "opening temp file: permission denied"
+        # (hp Miscellaneous/ 2026-11-30, vault drift since the 11-27 restructure).
+        # Z re-asserts shareOwner over the whole tree on every boot/switch; no ACLs
+        # here - hp's zroot is acltype=off and setfacl EOPNOTSUPP'd. Between an agent
+        # mkdir and the next activation the drift can bite again; the fix recurs.
+        "Z ${cfg.notes.shareDir} - ${cfg.notes.shareOwner} ${hermes.group} - -"
       ]
       ++ map (d: "d ${cfg.notes.shareDir}/${d} 2775 ${cfg.notes.shareOwner} ${hermes.group} - -") cfg.notes.editableShares
     );
