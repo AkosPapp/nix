@@ -994,10 +994,23 @@ in {
     # heap raise and OMNIROUTE_DISABLE_BACKGROUND_SERVICES=true, which the running
     # v16.4.2 child did pick up), and `Restart=always` is blind to a process that is
     # pegged but alive. /healthz is served by that same loop, so a stalled gateway
-    # cannot answer it: probe on a timer, restart after three consecutive misses
-    # (~2 min of wedged, never a false positive on one slow scrape). The counter
-    # lives in a state file; a successful probe resets it. Restart is the known-good
-    # recovery the owner already performs by hand.
+    # cannot answer it: probe on a timer, restart after N consecutive misses. The
+    # counter lives in a state file; a successful probe resets it. Restart is the
+    # known-good recovery the owner already performs by hand.
+    #
+    # N=6, NOT the original 3, measured 2026-12-02 (owner: "it restarts all the
+    # time"): a cold boot is itself 60-100s of event-loop stall (STARTUP hydration
+    # + the sync-[COMPLIANCE]/[Aggregation] pass over storage.sqlite - 143MB now -
+    # all on the loop with inflight=0; measured this cycle: "stalled 7s" then
+    # "stalled 26s" 35s apart, then decaying). Three 30s-probe misses ≈ 90-120s
+    # lands INSIDE that boot window, so after one wedge the watchdog chased its
+    # own restarts: kill -> boot-stall -> 3 misses -> kill, 63 times on Dec 02,
+    # every ~120s, mint requests ConnectionReset mid-restart (the r4uai00 install
+    # death at 17:14:52 was one of those kills). Six misses ≈ 3-4 min of
+    # continuous stall: the boot window drains long before it (the box served a
+    # mint 100s into its cycle), a genuinely wedged loop still dies - the 11-30
+    # family stalls >150s. A weekly storage prune (omniroute-calllog-prune) is the
+    # durable fix for the growing boot stall; this is the storm-killer.
     systemd.services.omniroute-watchdog = {
       description = "Restart OmniRoute when its event loop stops answering /healthz";
       serviceConfig = {
@@ -1013,12 +1026,12 @@ in {
           fi
           fails=$((fails + 1))
           echo $fails > "$STATE"
-          if [ "$fails" -ge 3 ]; then
+          if [ "$fails" -ge 6 ]; then
             echo "omniroute-watchdog: /healthz missed $fails probes in a row - restarting omniroute"
             echo 0 > "$STATE"
             ${pkgs.docker}/bin/docker restart omniroute || true
           else
-            echo "omniroute-watchdog: /healthz miss $fails/3"
+            echo "omniroute-watchdog: /healthz miss $fails/6"
           fi
         '';
       };
