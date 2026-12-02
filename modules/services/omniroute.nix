@@ -994,23 +994,26 @@ in {
     # heap raise and OMNIROUTE_DISABLE_BACKGROUND_SERVICES=true, which the running
     # v16.4.2 child did pick up), and `Restart=always` is blind to a process that is
     # pegged but alive. /healthz is served by that same loop, so a stalled gateway
-    # cannot answer it: probe on a timer, restart after N consecutive misses. The
-    # counter lives in a state file; a successful probe resets it. Restart is the
-    # known-good recovery the owner already performs by hand.
+    # cannot answer it: probe on a timer and restart on sustained misses.
     #
-    # N=6, NOT the original 3, measured 2026-12-02 (owner: "it restarts all the
-    # time"): a cold boot is itself 60-100s of event-loop stall (STARTUP hydration
-    # + the sync-[COMPLIANCE]/[Aggregation] pass over storage.sqlite - 143MB now -
-    # all on the loop with inflight=0; measured this cycle: "stalled 7s" then
-    # "stalled 26s" 35s apart, then decaying). Three 30s-probe misses ≈ 90-120s
-    # lands INSIDE that boot window, so after one wedge the watchdog chased its
-    # own restarts: kill -> boot-stall -> 3 misses -> kill, 63 times on Dec 02,
-    # every ~120s, mint requests ConnectionReset mid-restart (the r4uai00 install
-    # death at 17:14:52 was one of those kills). Six misses ≈ 3-4 min of
-    # continuous stall: the boot window drains long before it (the box served a
-    # mint 100s into its cycle), a genuinely wedged loop still dies - the 11-30
-    # family stalls >150s. A weekly storage prune (omniroute-calllog-prune) is the
-    # durable fix for the growing boot stall; this is the storm-killer.
+    # The miss counter is gated by a BOOT-GRACE window: while the container's
+    # .State.StartedAt is younger than 30 min AND /healthz has never answered
+    # since that start, misses are logged but not counted. Measured 2026-12-02
+    # (owner: "make it not restart all the time"): a cold boot is itself
+    # minutes of /healthz-stalling (STARTUP hydration + the sync
+    # [Aggregation] usage_history scan + [COMPLIANCE] cleanup over a 143MB
+    # storage.sqlite, all on the loop with inflight=0; "stalled 7s" then
+    # "stalled 26s" in the first minute, and a 17:3x boot was still unanswered
+    # when the old 6-miss watchdog killed it at ~4 min). Any window that fits
+    # inside the boot phase lets the watchdog chase its own restarts - that is
+    # exactly how 15:11's single wedge became 63 kills in 2 hours on a ~120s
+    # rhythm (mint requests ConnectionReset mid-kill; the r4uai00 install died
+    # at 17:14:52 on one). A docker restart cannot fix a slow boot, it re-runs
+    # it from zero. First probe success after a start writes a marker keyed on
+    # StartedAt; a boot that DID serve and then stalls 6 probes (~3-4 min -
+    # the 11-30 wedge family stalls >150s) still gets the owner's known-good
+    # recovery at ANY age, and an unparseable start timestamp falls back to
+    # counting (grace must never disable the restart path by failing open).
     systemd.services.omniroute-watchdog = {
       description = "Restart OmniRoute when its event loop stops answering /healthz";
       serviceConfig = {
@@ -1019,15 +1022,31 @@ in {
         ExecStart = pkgs.writeShellScript "omniroute-watchdog" ''
           set -u
           STATE=/var/lib/omniroute-watchdog/fails
-          fails=$(cat "$STATE" 2>/dev/null || echo 0)
+          SERVED=/var/lib/omniroute-watchdog/served
+          ${pkgs.docker}/bin/docker inspect --format '{{.State.StartedAt}}' omniroute 2>/dev/null > "$STATE.start" || exit 0
+          start=$(cat "$STATE.start")
           if ${pkgs.curl}/bin/curl -fsS -m 15 "http://127.0.0.1:${toString config.PORTS.omniroute}/healthz" -o /dev/null; then
+            echo "$start" > "$SERVED"
             echo 0 > "$STATE"
             exit 0
           fi
+          # Grace window for a boot that has not answered /healthz yet: 30 min,
+          # far above the worst observed boot stall (Dec 02: a boot was still
+          # stalling at ~4 min when the old watchdog killed it; healthy boots
+          # answered in 12s-100s). Age unparseable -> NO grace (old semantics):
+          # a broken date parse must never silently disable the restart path.
+          GRACE=$((30 * 60))
+          now=$(date +%s)
+          start_epoch=$(date -d "$start" +%s 2>/dev/null || echo "")
+          if [ -n "$start_epoch" ] && [ $((now - start_epoch)) -lt "$GRACE" ] && [ "$(cat "$SERVED" 2>/dev/null)" != "$start" ]; then
+            echo "omniroute-watchdog: /healthz not answering yet, boot $start is $((now - start_epoch))s old (<''${GRACE}s) - boot grace, no count"
+            exit 0
+          fi
+          fails=$(cat "$STATE" 2>/dev/null || echo 0)
           fails=$((fails + 1))
           echo $fails > "$STATE"
           if [ "$fails" -ge 6 ]; then
-            echo "omniroute-watchdog: /healthz missed $fails probes in a row - restarting omniroute"
+            echo "omniroute-watchdog: /healthz missed $fails probes in a row (served-marker=$(cat "$SERVED" 2>/dev/null || echo none), boot=$start) - restarting omniroute"
             echo 0 > "$STATE"
             ${pkgs.docker}/bin/docker restart omniroute || true
           else
