@@ -189,17 +189,29 @@
   # (model_cooldown) when every upstream key for the model is rate-limited
   # (omniroute issue #15634). Owner call 2026-11-29: the harness must WAIT the
   # cooldown out, never die on it. omp already treats 503 as retryable (cli.js
-  # rDe(): e>=500) and re-sends with exponential backoff, but two shipped
-  # defaults defeat it here: retry.maxDelayMs 300000 FAILS FAST when the
-  # provider's Retry-After exceeds 5 min (option text: "fails fast instead of
-  # sleeping"), and 10 retries total ~8.5 min of backoff - exactly the window
-  # OmniRoute's per-provider cooldown (<=10 min, issue #19566) outlives. Cap
-  # 10 min + 30 attempts = hours of patient polling, each sleep bounded; a
-  # Retry-After up to 10 min is honored verbatim.
+  # rDe(): e>=500) and re-sends with exponential backoff, but retry.maxDelayMs
+  # 300000 FAILS FAST when the provider's Retry-After exceeds 5 min (turn-
+  # recovery.ts: a server-hint/usage wait over maxDelayMs is a dead end unless
+  # retry.waitForUsageReset) - raise it to 10 min so OmniRoute's per-provider
+  # cooldown (<=10 min, issue #19566) is honored verbatim.
+  #
+  # maxRetries is then the patience knob, and far more attempts than the first
+  # sizing assumed: the saga's ORDINARY backoff sleep is capped by a hardcoded
+  # bundle constant (RETRY_BACKOFF_MAX_DELAY_MS = 8000,
+  # session/retry-fallback-chains.ts), maxDelayMs does NOT widen it (verified
+  # in the 19.2.1 sources - the old "~8.5 min of backoff for 10 retries" math
+  # was wrong; it is ~1 min). Measured r4uai00 2026-12-02: with the fleet 30
+  # the box died on "Retry failed after 30 attempts: ECONNRESET" during a
+  # gateway restart-storm - 30 x <=8s sleeps rides only ~4 min, less than an
+  # hp deploy. 1000 attempts = hours of polling at <=8s intervals, each
+  # attempt one cheap HTTP call. An Esc still dies instantly (abortInProgress
+  # short-circuits the saga before the counter is consulted), so an unbounded
+  # count cannot trap a session. Owner ask 2026-12-02: "it should just retry
+  # for a really long time and continue working".
   retrySection =
     {
       maxDelayMs = 600000;
-      maxRetries = 30;
+      maxRetries = 1000;
     }
     // lib.optionalAttrs (cfg.fallbackChains != {}) {fallbackChains = cfg.fallbackChains;};
 
@@ -686,7 +698,7 @@
     # models.yml/mcp.json/managed-config.yml already do, and hand edits there
     # are expected to be lost (personal tweaks belong in a file the fleet
     # does not own - or on a NixOS box, in the module). Fleet retry policy
-    # (30 x up to 10 min = hours of patience) then survives every spawn path.
+    # (retry.maxRetries 1000, see retrySection) then survives every spawn path.
     cp "$HOME/.omp/agent/managed-config.yml" "$HOME/.omp/agent/config.yml"
     log "~/.omp/agent/config.yml overwritten from the fleet render (retry policy loads without PI_CONFIG_FILES)"
     chmod 600 "$HOME/.omp/agent/config.yml"
