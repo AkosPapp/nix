@@ -988,69 +988,54 @@ in {
       RestartSec = "10s";
     };
 
-    # Liveness watchdog for the wedge-without-exit failure mode: the event loop can
-    # freeze (sync SQLite + GC + the background-services wheel - "[HEALTHZ] event
-    # loop stalled 159.6s (inflight=0)" again on 2026-11-30 even after the 11-29
-    # heap raise and OMNIROUTE_DISABLE_BACKGROUND_SERVICES=true, which the running
-    # v16.4.2 child did pick up), and `Restart=always` is blind to a process that is
-    # pegged but alive. /healthz is served by that same loop, so a stalled gateway
-    # cannot answer it: probe on a timer and restart on sustained misses.
-    #
-    # The miss counter is gated by a BOOT-GRACE window: while the container's
-    # .State.StartedAt is younger than 30 min AND /healthz has never answered
-    # since that start, misses are logged but not counted. Measured 2026-12-02
-    # (owner: "make it not restart all the time"): a cold boot is itself
-    # minutes of /healthz-stalling (STARTUP hydration + the sync
-    # [Aggregation] usage_history scan + [COMPLIANCE] cleanup over a 143MB
-    # storage.sqlite, all on the loop with inflight=0; "stalled 7s" then
-    # "stalled 26s" in the first minute, and a 17:3x boot was still unanswered
-    # when the old 6-miss watchdog killed it at ~4 min). Any window that fits
-    # inside the boot phase lets the watchdog chase its own restarts - that is
-    # exactly how 15:11's single wedge became 63 kills in 2 hours on a ~120s
-    # rhythm (mint requests ConnectionReset mid-kill; the r4uai00 install died
-    # at 17:14:52 on one). A docker restart cannot fix a slow boot, it re-runs
-    # it from zero. First probe success after a start writes a marker keyed on
-    # StartedAt; a boot that DID serve and then stalls 6 probes (~3-4 min -
-    # the 11-30 wedge family stalls >150s) still gets the owner's known-good
-    # recovery at ANY age, and an unparseable start timestamp falls back to
-    # counting (grace must never disable the restart path by failing open).
+    # Liveness WATCHDOG - OBSERVER ONLY since 2026-12-02 (owner: "make it not
+    # restart all the time and just continue working"). It still probes /healthz
+    # on a 30s timer and counts/log-misses into /var/lib/omniroute-watchdog
+    # ( journald -> Loki: grep "omniroute-watchdog"), but it NO LONGER restarts,
+    # because 2026-12-02 measured both that the kills never fixed anything AND
+    # that the probe they killed on is a false signal in the failure we have:
+    #   * The storm: one wedge at 15:11 -> kill -> the fresh boot re-wedges the
+    #     same way (event-loop stalls, inflight=0, heap climbing) within 1-4 min
+    #     -> 63 kills in 2h on the 3x30s rule, then the raised 6-miss and the
+    #     boot-grace variants (same day, 303065f/e1e3312) still caught real
+    #     kills, because the boot itself never answers /healthz inside any fixed
+    #     window. A docker restart re-runs that boot - pure harm, zero progress.
+    #   * The false signal: the boot 16:39-16:56 UTC starved /healthz for
+    #     80+ consecutive 15s probes while the SAME process streamed live
+    #     inference (operator session POSTs completed throughout, docker logs
+    #     show them). "Cannot answer /healthz" != "cannot serve". Any /healthz
+    #     kill rule therefore kills a WORKING gateway - and did: the r4uai00
+    #     install death (mint ConnectionReset 17:14:52) was a mid-request kill.
+    # Crash recovery is untouched: the docker unit keeps Restart=always for real
+    # exits. The durable fix is upstream (diegosouzapw/omniroute v3.8.54's
+    # inflight=0 event-loop starvation - sync [Aggregation]/[COMPLIANCE] SQLite
+    # paths over a ~130MB storage.sqlite + V8 majors; omniroute-calllog-prune
+    # keeps the DB small but usage_history is all recent rows). Re-arm a kill
+    # ONLY when the image ships a liveness signal that survives slow mode (e.g.
+    # /healthz off a worker thread) - until then a wedge that truly never
+    # recovers is alerting's job (journal misses every 10 -> page), not a
+    # restart loop's.
     systemd.services.omniroute-watchdog = {
-      description = "Restart OmniRoute when its event loop stops answering /healthz";
+      description = "Probe OmniRoute /healthz and log sustained misses (observer only, no restarts)";
       serviceConfig = {
         Type = "oneshot";
         StateDirectory = "omniroute-watchdog";
         ExecStart = pkgs.writeShellScript "omniroute-watchdog" ''
           set -u
           STATE=/var/lib/omniroute-watchdog/fails
-          SERVED=/var/lib/omniroute-watchdog/served
-          ${pkgs.docker}/bin/docker inspect --format '{{.State.StartedAt}}' omniroute 2>/dev/null > "$STATE.start" || exit 0
-          start=$(cat "$STATE.start")
           if ${pkgs.curl}/bin/curl -fsS -m 15 "http://127.0.0.1:${toString config.PORTS.omniroute}/healthz" -o /dev/null; then
-            echo "$start" > "$SERVED"
+            fails=$(cat "$STATE" 2>/dev/null || echo 0)
+            if [ "$fails" -ge 3 ]; then
+              echo "omniroute-watchdog: /healthz answering again after $fails misses (no action - observer)"
+            fi
             echo 0 > "$STATE"
-            exit 0
-          fi
-          # Grace window for a boot that has not answered /healthz yet: 30 min,
-          # far above the worst observed boot stall (Dec 02: a boot was still
-          # stalling at ~4 min when the old watchdog killed it; healthy boots
-          # answered in 12s-100s). Age unparseable -> NO grace (old semantics):
-          # a broken date parse must never silently disable the restart path.
-          GRACE=$((30 * 60))
-          now=$(date +%s)
-          start_epoch=$(date -d "$start" +%s 2>/dev/null || echo "")
-          if [ -n "$start_epoch" ] && [ $((now - start_epoch)) -lt "$GRACE" ] && [ "$(cat "$SERVED" 2>/dev/null)" != "$start" ]; then
-            echo "omniroute-watchdog: /healthz not answering yet, boot $start is $((now - start_epoch))s old (<''${GRACE}s) - boot grace, no count"
             exit 0
           fi
           fails=$(cat "$STATE" 2>/dev/null || echo 0)
           fails=$((fails + 1))
           echo $fails > "$STATE"
-          if [ "$fails" -ge 6 ]; then
-            echo "omniroute-watchdog: /healthz missed $fails probes in a row (served-marker=$(cat "$SERVED" 2>/dev/null || echo none), boot=$start) - restarting omniroute"
-            echo 0 > "$STATE"
-            ${pkgs.docker}/bin/docker restart omniroute || true
-          else
-            echo "omniroute-watchdog: /healthz miss $fails/6"
+          if [ $((fails % 10)) -eq 0 ]; then
+            echo "omniroute-watchdog: ALERT /healthz has missed $fails probes in a row (~$((fails / 2)) min unanswered) - loop starved; NOT restarting (observer since 2026-12-02, see module comment). Check: docker logs --tail omniroute | grep HEALTHZ; inference may still flow."
           fi
         '';
       };
