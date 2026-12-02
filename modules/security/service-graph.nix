@@ -751,6 +751,78 @@ in {
             ${nft} delete table inet fleet_service_graph 2>/dev/null || true
           ''
           + legacyCleanup;
+
+        # Fleet Prometheus alert rules, shipped via /etc and copied into the
+        # Syncthing-synced rulesDir by the tmpfiles C below (the dir itself is
+        # runtime state; its CONTENTS start from git). prometheus-rules-reload.path
+        # fires on the copy and reloads prometheus. Dotted (not
+        # `environment.etc = optionalAttrs ...`): the set form would collide with
+        # the dotted suricata etc entries elsewhere in this module.
+        #
+        # THE ENTRY LIVES IN THE cfg.enable BLOCK, NOT THE SURICATA ONE, AND ALWAYS
+        # EXISTS (empty bytes where the tap/metrics are off) - measured legion5
+        # 2026-12-02: tmpfiles C copies the /etc entry as a SYMLINK to
+        # /etc/static/prometheus-rules/service-graph.yml, Syncthing propagates the
+        # link fleet-wide, and while the entry was gated on suricata.enable the
+        # target simply did not exist on the laptop - so every peer's rulesDir held
+        # a dangling symlink whose glob lstat kills prometheus AT START with exit 2
+        # (an error, not a crash, on live reload - it rotted unnoticed since the
+        # Dec 1 12:35 copy and detonated on the Dec 2 10:20 boot). The crash landed
+        # on the next activation's health check: deploy-rs failed legion5, rolled
+        # it back, and REVOKED the healthy hp/akos01 confirms in the same breath.
+        # C never heals a "present" dangling link. An empty YAML rule file loads as
+        # zero groups, so shipping it everywhere makes the symlink resolve on every
+        # host by construction.
+        environment.etc."prometheus-rules/service-graph.yml".text =
+          lib.optionalString
+          (config.MODULES.services.prometheus.enable && cfg.suricata.enable && cfg.suricata.metrics)
+          ''
+            groups:
+              - name: service-graph
+                rules:
+                  # The Alloy-minted suricata_* series expire (max_idle 5m) when an
+                  # engine stops writing EVE stats: host down, unit down, or tap gone.
+                  # 10m, not 5m, so the expiry grace can't flap the page.
+                  # 2026-11-26 hub merge: bare absent() could never fire for a quiet
+                  # PEER (it only tests the hub's own store, and a dead peer's last
+                  # pushed samples sit there for the retention period). Per-host form:
+                  # each host the alloy job scrapes locally (up{job="alloy"},
+                  # host-stamped by the scrapeJobs funnel; up=0 counts - Alloy being
+                  # down IS the thing to alert on) must carry suricata stats; the
+                  # unless-pairing is 1:1 on the stamped host label. Scope caveat,
+                  # honest by design: the scrape is local, so the rule watches THIS
+                  # host's tap - akos01 (the hub, where the rules evaluate) covers
+                  # akos01; hp still evaluates the same file on its own Prometheus,
+                  # where it covers hp. The hub cannot see a peer's tap liveness (the
+                  # remote_write staleness problem), and Grafana-alerting over Loki
+                  # stats lines is the upgrade when cross-host tap-down is ever worth
+                  # the move. The degenerate case the absent() covered (host runs Alloy
+                  # but has zero suricata series at all) is implicit in this form.
+                  # (`or` stays out: it has lower precedence than `unless`, and its
+                  # bare result would drop the host label.)
+                  - alert: SuricataTapDown
+                    expr: 'count by (host) (up{job="alloy"}) unless count by (host) (suricata_uptime_seconds)'
+                    for: 10m
+                    labels: { severity: warning }
+                    annotations:
+                      summary: "No suricata stats on {{ $labels.host }} - tap engine down or host silent"
+                      description: "suricata_uptime_seconds absent > 10m on a host whose Alloy is scraped. Check systemctl status suricata suricata-edge and journalctl -u suricata; alert history lives in Loki {job=~\"suricata.*\"}."
+                  - alert: SuricataCaptureDrops
+                    expr: increase(suricata_capture_kernel_drops_total[15m]) > 100
+                    for: 15m
+                    labels: { severity: warning }
+                    annotations:
+                      summary: "Suricata tap {{ $labels.host }}/{{ $labels.tap }} is dropping packets"
+                      description: "The capture ring is overflowing: the IDS (and SG-DRIFT) is going blind under load. Raise af-packet ring sizes or reduce the tap scope."
+          '';
+        systemd.tmpfiles.rules = lib.mkIf config.MODULES.services.prometheus.enable [
+          # C, NOT F+: on the tap hosts the destination is a SYMLINK into
+          # /etc/static (the generation's etc), so a force-copy would follow it and
+          # let root truncate content-addressed store bytes. C seeds what is missing
+          # and heals nothing - it does not have to: the link already tracks the
+          # current generation, so git rule edits ride activation without a copy.
+          "C ${config.MODULES.services.prometheus.rulesDir}/service-graph.yml - - - - /etc/prometheus-rules/service-graph.yml"
+        ];
       })
 
       (
@@ -777,57 +849,12 @@ in {
             "fleet-ids.json" = ../../dashboards/fleet-ids.json;
           };
 
-          # Fleet Prometheus alert rules, shipped via /etc and copied into the
-          # Syncthing-synced rulesDir by the tmpfiles C+ below (the dir itself is
-          # runtime state; its CONTENTS start from git). prometheus-rules-reload.path
-          # fires on the copy and reloads prometheus. Dotted + mkIf (not
-          # `environment.etc = optionalAttrs ...`): the set form would collide with
-          # the dotted suricata etc entries in this same attr set.
-          environment.etc."prometheus-rules/service-graph.yml".text =
-            lib.mkIf
-            (config.MODULES.services.prometheus.enable && cfg.suricata.metrics)
-            ''
-              groups:
-                - name: service-graph
-                  rules:
-                    # The Alloy-minted suricata_* series expire (max_idle 5m) when an
-                    # engine stops writing EVE stats: host down, unit down, or tap gone.
-                    # 10m, not 5m, so the expiry grace can't flap the page.
-                    # 2026-11-26 hub merge: bare absent() could never fire for a quiet
-                    # PEER (it only tests the hub's own store, and a dead peer's last
-                    # pushed samples sit there for the retention period). Per-host form:
-                    # each host the alloy job scrapes locally (up{job="alloy"},
-                    # host-stamped by the scrapeJobs funnel; up=0 counts - Alloy being
-                    # down IS the thing to alert on) must carry suricata stats; the
-                    # unless-pairing is 1:1 on the stamped host label. Scope caveat,
-                    # honest by design: the scrape is local, so the rule watches THIS
-                    # host's tap - akos01 (the hub, where the rules evaluate) covers
-                    # akos01; hp still evaluates the same file on its own Prometheus,
-                    # where it covers hp. The hub cannot see a peer's tap liveness (the
-                    # remote_write staleness problem), and Grafana-alerting over Loki
-                    # stats lines is the upgrade when cross-host tap-down is ever worth
-                    # the move. The degenerate case the absent() covered (host runs Alloy
-                    # but has zero suricata series at all) is implicit in this form.
-                    # (`or` stays out: it has lower precedence than `unless`, and its
-                    # bare result would drop the host label.)
-                    - alert: SuricataTapDown
-                      expr: 'count by (host) (up{job="alloy"}) unless count by (host) (suricata_uptime_seconds)'
-                      for: 10m
-                      labels: { severity: warning }
-                      annotations:
-                        summary: "No suricata stats on {{ $labels.host }} - tap engine down or host silent"
-                        description: "suricata_uptime_seconds absent > 10m on a host whose Alloy is scraped. Check systemctl status suricata suricata-edge and journalctl -u suricata; alert history lives in Loki {job=~\"suricata.*\"}."
-                    - alert: SuricataCaptureDrops
-                      expr: increase(suricata_capture_kernel_drops_total[15m]) > 100
-                      for: 15m
-                      labels: { severity: warning }
-                      annotations:
-                        summary: "Suricata tap {{ $labels.host }}/{{ $labels.tap }} is dropping packets"
-                        description: "The capture ring is overflowing: the IDS (and SG-DRIFT) is going blind under load. Raise af-packet ring sizes or reduce the tap scope."
-            '';
-          systemd.tmpfiles.rules = lib.mkIf config.MODULES.services.prometheus.enable [
-            "C ${config.MODULES.services.prometheus.rulesDir}/service-graph.yml - - - - /etc/prometheus-rules/service-graph.yml"
-          ];
+          # Fleet Prometheus alert rules: the /etc entry + tmpfiles copy live in
+          # the cfg.enable block above (they must exist on every serviceGraph
+          # host, tap or not - see the dangling-symlink note there). The rules
+          # CONTENT is still tap-only: the optionalString gate keeps non-tap
+          # hosts shipping empty bytes. prometheus-rules-reload.path fires on the
+          # copy and reloads prometheus.
 
           # Pass-list mirrors the nft/iptables edges (v4 rules only - suricata CIDRs for the
           # ULA range would need HOME_NET v6 support; the tap is tailscale0, v4-dominated).
