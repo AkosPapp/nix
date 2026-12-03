@@ -94,10 +94,18 @@
     # (coroot.<this host's domain>); the local eBPF agent pushes to it over loopback.
     # The multi-server mode itself remains supported (see modules/services/coroot.nix).
     MODULES.services.coroot.enable = true;
-    # 2026-11-14 (owner ask): EE binary + sops license (coroot/license_key) + Coroot Cloud
-    # org key (coroot/cloud_api_key) - enables AI RCA and the enterprise features; the
-    # community agent package stays version-paired on the same minor (see the module).
-    MODULES.services.coroot.enterprise = true;
+    # 2026-12-03 (owner ask "make it just not use coroot enterprise"): back to
+    # the community server from pkgs-unstable. The EE subscription lapsed -
+    # coroot-ee logged "invalid license: subscription inactive" on repeat and
+    # the UI bannered the whole dashboard ("Coroot Enterprise cannot run
+    # without a valid license"). community 1.29.x == the enterpriseVersion pin
+    # (flag-compatible, append-only migrations), so only ExecStart swaps; the
+    # sops license/cloud keys + corootCloud/ai config fragment render nothing
+    # anymore (module gates them on enterprise). Lost: AI incident RCA. The
+    # EE machinery stays in the module for a future license.
+    # (history: 2026-11-14 owner ask enabled EE + license + cloud key for AI
+    # RCA - the community agent package stayed version-paired on the same
+    # minor, see the module.)
     # Coroot RCA -> Postgres metrics for this box's cluster (immich's DB; the agent here
     # collects it). Role/extensions provisioned by postgresql.nix - note the unit is NOT
     # jailed, it talks to the jailed server through the shared /run/postgresql socket.
