@@ -80,6 +80,16 @@
   keyDir = "/etc/ssh/datalab";
   keyPath = "${keyDir}/id_ed25519";
 
+  # hp's OWN outbound-git identity for the cluster side (owner ask 2026-12-06): panes
+  # spawned by the herdr core/systemd carry NO SSH_AUTH_SOCK (only a direct interactive
+  # ssh from the laptop relays one), so `git fetch` inside such a pane died with
+  # "Permission denied (publickey)". A standing ssh-agent (datalab-git-agent.service)
+  # holds hp's deploy key, and the pane launches route through `datalab-ssh`, which
+  # falls back to that agent's socket only when the caller brought no agent with
+  # identities of its own - the operator's laptop agent always wins when present.
+  gitKeyPath = "${keyDir}/git_id_ed25519";
+  gitAgentSocket = "/run/datalab-git-agent/agent";
+
   # The ssh client config -F reads. ServerAlive: a silently dead tun0 (VPN drop without
   # TCP FIN) must kill the window within ~3min so tmux reflects reality and the remote
   # side can reap, instead of a zombie connection that "keeps the slot" forever.
@@ -113,10 +123,39 @@
       # use the forwarded keys (classic -A risk, owner's call). It does NOT
       # weaken audit #8's agentAuth=false - that option is about AUTHENTICATING
       # INTO hp with an agent; nothing here changes hp's sshd or PAM.
+      #
+      # The no-agent half got its own identity 2026-12-06 (owner ask: git fetch in
+      # a herdr-spawned datalab pane died "Permission denied (publickey)" because
+      # ForwardAgent had nothing to relay): the datalab-git-agent service holds
+      # hp's deploy key and datalab-ssh points SSH_AUTH_SOCK at it ONLY when the
+      # caller's own agent has no identities - the laptop's agent always wins.
       ForwardAgent yes
     ''}
     Host *
       AddressFamily inet
+  '';
+
+  # The ssh invoker every INTERACTIVE hop to the cluster goes through. Problem
+  # (owner report 2026-12-06): `git fetch` inside a herdr-spawned datalab pane died
+  # "Permission denied (publickey)" - the pane comes from the herdr SERVER (a systemd
+  # unit, no SSH_AUTH_SOCK in its env), so the ForwardAgent above had nothing to
+  # relay, while a direct `ssh datalab.hp` from the laptop worked (its agent rides
+  # ssh -A). Fix: if the caller has no agent with identities (ssh-add -l fails - no
+  # env socket and no default socket), point SSH_AUTH_SOCK at the standing
+  # datalab-git-agent (hp's own deploy key, users/datalab-git.hp.pub enrolled on
+  # git.robo4you.at) before dialling; ForwardAgent then relays THAT into the pane,
+  # so cluster-side git authenticates as hp. Precedence is deliberate: any real
+  # agent with identities (the laptop's) always wins; the empty-agent case still
+  # falls back. No private key leaves hp - the cluster only ever sees the agent.
+  # Guard on -S so a host where the agent unit never came up behaves like before.
+  fallbackSsh = pkgs.writeShellScriptBin "datalab-ssh" ''
+    if ! ${pkgs.openssh}/bin/ssh-add -l >/dev/null 2>&1; then
+      if [ -S ${gitAgentSocket} ]; then
+        SSH_AUTH_SOCK=${gitAgentSocket}
+        export SSH_AUTH_SOCK
+      fi
+    fi
+    exec ${pkgs.openssh}/bin/ssh "$@"
   '';
 
   # name -> the REMOTE command string the pinned ssh runs (its own nested quote for the
@@ -182,7 +221,7 @@
       # builtin - so export first, then exec.)
       TERM=xterm-256color
       export TERM
-      exec ${pkgs.openssh}/bin/ssh -F ${sshConfig} -t datalab-harness
+      exec ${fallbackSsh}/bin/datalab-ssh -F ${sshConfig} -t datalab-harness
     fi
     exec ${pkgs.bash}/bin/bash "$@"
   '';
@@ -225,7 +264,7 @@
       if [ "$#" -gt 0 ]; then
         echo "datalab-${name}: opens the attached cluster session (${hc.cmd}); arguments ignored" >&2
       fi
-      exec ${pkgs.openssh}/bin/ssh -F ${sshConfig} -t datalab-harness ${
+      exec ${fallbackSsh}/bin/datalab-ssh -F ${sshConfig} -t datalab-harness ${
         lib.escapeShellArg (remoteCmdFor name (harnessCmd hc))
       }
     '';
@@ -249,6 +288,9 @@
     set -eu
     JQ="${pkgs.jq}/bin/jq"
     SSH="${pkgs.openssh}/bin/ssh"
+    # The interactive panes dial through the agent-fallback wrapper (rsh/web-tunnels
+    # below are BatchMode machine traffic and keep the raw ssh - no agent needed).
+    PANE="${fallbackSsh}/bin/datalab-ssh"
     # hc comes from MODULES.services.herdr (pkgs-unstable.herdr-core); resolved at
     # runtime, not baked, so a host whose pin lacks herdr-core gets the assertion's
     # advice on switch AND a live PATH here can never point at a stale store path.
@@ -315,10 +357,14 @@
           # old tmux-window wrapper never hit this because tmux sets TERM=screen-*.
           # Overriding at the ssh process fixes pty-req for BOTH branches (agent and
           # bare shell), so vim/less on datalab also resolve.
+          # $PANE (not $SSH): the hc-spawned terminal runs in the CORE's env (a systemd
+          # unit - no SSH_AUTH_SOCK), so it needs the git-agent fallback the same way
+          # the paneShell does; a live laptop agent (interactive `datalab-harness` run)
+          # still wins - see fallbackSsh.
           if [ -n "$CMD" ]; then
-            $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color $SSH -F ${sshConfig} -t datalab-harness "$CMD" >/dev/null
+            $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color $PANE -F ${sshConfig} -t datalab-harness "$CMD" >/dev/null
           else
-            $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color $SSH -F ${sshConfig} -t datalab-harness >/dev/null
+            $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color $PANE -F ${sshConfig} -t datalab-harness >/dev/null
           fi
         fi
         # Attach only from a real terminal, and never DIE on attach: headless callers
@@ -352,6 +398,18 @@ in {
       type = types.str;
       default = "harness/datalab_ssh_key_b64";
       description = "sops key holding the base64 of the dedicated harness private key (public half: users/datalab-hp.pub).";
+    };
+
+    gitKeySecret = mkOption {
+      type = types.str;
+      default = "harness/datalab_git_key_b64";
+      description = ''
+        sops key holding the base64 of hp's OWN outbound-git deploy key (public half:
+        users/datalab-git.hp.pub, enrolled on git.robo4you.at). The standing
+        datalab-git-agent ssh-agent loads it so agent-less cluster panes (herdr-spawned,
+        no SSH_AUTH_SOCK in the unit's env) still have an identity to relay via
+        ForwardAgent - see fallbackSsh.
+      '';
     };
 
     forwardAgent = mkOption {
@@ -507,11 +565,15 @@ in {
         owner = "root";
         mode = "0400";
       };
+      sops.secrets.${cfg.gitKeySecret} = {
+        owner = "root";
+        mode = "0400";
+      };
 
       # b64 secret -> real keyfile, znapzend's decode doctrine (sops lands the mount first;
       # this unit is the only writer, 0700 dir keeps the key out of every group listing).
       systemd.services.datalab-harness-key = {
-        description = "Decode the datalab harness ssh key into ${keyDir}";
+        description = "Decode the datalab harness + git ssh keys into ${keyDir}";
         after = ["sops-install-secrets.service"];
         # sysinit-reactivation.target, not just multi-user: the 26.05 switcher's own
         # "start new units" pass silently skips fresh oneshots after a deploy (measured
@@ -527,6 +589,7 @@ in {
             umask 077
             mkdir -p ${keyDir}
             base64 -d ${config.sops.secrets.${cfg.keySecret}.path} > ${keyPath}
+            base64 -d ${config.sops.secrets.${cfg.gitKeySecret}.path} > ${gitKeyPath}
             ${
               if cfg.terminalAccess.enable
               then ''
@@ -536,17 +599,63 @@ in {
                 # group-readable key offered cleanly, no "UNPROTECTED"; group write WOULD
                 # trip it), and only the single-member service group gains access. The
                 # directory follows 0750 (listing needs no rights: the config names both
-                # paths absolutely).
-                chmod 0440 ${keyPath}
-                chgrp ${cfg.terminalAccess.user} ${keyPath} ${keyDir}
+                # paths absolutely). The git deploy key follows the same shape: the
+                # datalab-git-agent unit runs as <user> and must read it.
+                chmod 0440 ${keyPath} ${gitKeyPath}
+                chgrp ${cfg.terminalAccess.user} ${keyPath} ${gitKeyPath} ${keyDir}
                 chmod 0750 ${keyDir}
               ''
               else ''
-                chmod 0400 ${keyPath}
+                chmod 0400 ${keyPath} ${gitKeyPath}
               ''
             }
           '';
         };
+      };
+
+      # hp's standing ssh-agent carrying ONLY the git deploy key (see fallbackSsh:
+      # the reason - OpenSSH cannot forward an agent built from IdentityFile alone,
+      # it relays SSH_AUTH_SOCK or nothing; measured with -F configs on 2026-12-06).
+      # Runs as the terminal account (the uid that actually dials the cluster: its
+      # herdr server spawns the panes and the paneShell); root dials too (one-off
+      # `datalab-harness shell`) and reaches the socket anyway. RuntimeDirectory
+      # gives the socket a stable, non-/tmp home; the dir + socket end up
+      # user-owned, which is exactly the access set. IdentitiesOnly in sshConfig
+      # keeps this identity from being offered TO datalab (it is only ever
+      # relayed THROUGH to git.robo4you.at).
+      systemd.services.datalab-git-agent = {
+        description = "Standing ssh-agent holding hp's datalab git deploy key";
+        wantedBy = ["multi-user.target"];
+        after = ["datalab-harness-key.service"];
+        wants = ["datalab-harness-key.service"];
+        serviceConfig =
+          {
+            Type = "simple";
+            RuntimeDirectory = "datalab-git-agent";
+            # A reboot-before-the-key-decode (the oneshot ordering above normally
+            # prevents it) must not leave a key-less agent squatting the socket.
+            ExecStartPre = "${pkgs.coreutils}/bin/test -r ${gitKeyPath}";
+            # ssh-agent -D stays foreground (the unit's main process); -a pins the
+            # socket path. ssh-add then loads the deploy key over that socket; any
+            # failure exits non-zero so Restart re-does the whole dance.
+            ExecStart = pkgs.writeShellScript "datalab-git-agent" ''
+              set -eu
+              ${pkgs.openssh}/bin/ssh-agent -D -a ${gitAgentSocket} &
+              APID=$!
+              for _ in $(seq 100); do
+                [ -S ${gitAgentSocket} ] && break
+                sleep 0.05
+              done
+              [ -S ${gitAgentSocket} ] || { echo "ssh-agent socket never appeared" >&2; exit 1; }
+              SSH_AUTH_SOCK=${gitAgentSocket} ${pkgs.openssh}/bin/ssh-add ${gitKeyPath}
+              wait "$APID"
+            '';
+            Restart = "always";
+            RestartSec = "5s";
+          }
+          // lib.optionalAttrs cfg.terminalAccess.enable {
+            User = cfg.terminalAccess.user;
+          };
       };
 
       # The terminal account itself - hp's third herdr identity after root and hermes
@@ -560,7 +669,15 @@ in {
         group = "${cfg.terminalAccess.user}";
         home = "/var/lib/${cfg.terminalAccess.user}";
         createHome = true;
-        shell = "${paneShell}/bin/datalab-terminal-shell";
+        # Stable per-activation path (systemPackages below), NOT the store path:
+        # herdr's transient app-cores bake $SHELL into their env at bootstrap and
+        # spawn every pane from it, so an absolute store path goes stale the
+        # moment the paneShell changes - measured 2026-12-06: a core bootstrapped
+        # Nov 26 kept exec'ing the pre-datlab-ssh shell (old -F config, no
+        # git-agent fallback) through TWO deploys. /run/current-system/sw/bin is
+        # the same doctrine as the account's PATH shims: always the live
+        # generation, no core restart needed.
+        shell = "/run/current-system/sw/bin/datalab-terminal-shell";
         openssh.authorizedKeys.keys = cfg.terminalAccess.authorizedKeys;
         # The app-menu shims live ONLY in this account's per-user profile -
         # /etc/profiles/per-user/<user>/bin, which leads the PATH of both the herdr
@@ -572,11 +689,15 @@ in {
       };
       users.groups.${cfg.terminalAccess.user} = lib.mkIf cfg.terminalAccess.enable {};
 
-      # The pane shell is a store path baked into /etc/passwd AND into the running herdr
-      # server's $SHELL env: a changed sshConfig/paneShell needs `systemctl restart
-      # herdr-server-${cfg.terminalAccess.user}` to take effect (the unit's own
-      # restartTriggers only watch the herdr package and its config.toml - same known
-      # staleness class as hermes' unit PATH, documented 2026-11-11).
+      # The pane shell used to be baked into /etc/passwd as an absolute store path -
+      # and herdr's transient app-cores snapshot $SHELL into their env at bootstrap
+      # and exec every pane from it, so a paneShell change was invisible to every
+      # core older than the deploy (measured 2026-12-06: a Nov-26 core ran the
+      # pre-datlab-ssh shell through two later deploys; only a direct ssh - which
+      # re-reads /etc/passwd - got the fix). The stable /run/current-system/sw/bin
+      # path above makes every exec resolve the LIVE generation: cores need no
+      # restart anymore for shell changes (the unit's restartTriggers still only
+      # watch the herdr package + config.toml, unchanged).
 
       # The pin file sshConfig's UserKnownHostsFile reads. Public material (hostKeys
       # doctrine), world-readable; the PRIVATE key lives only in the 0700 ${keyDir}.
@@ -585,7 +706,7 @@ in {
         mode = "0444";
       };
 
-      environment.systemPackages = [wrapper] ++ builtins.attrValues agentLaunchers;
+      environment.systemPackages = [wrapper paneShell] ++ builtins.attrValues agentLaunchers;
     }
 
     # ---------------------------------------------------------------- web harnesses -------

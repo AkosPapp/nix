@@ -76,6 +76,11 @@ follow, not to re-litigate):
   datalab closes the window AND the connection, while a phone/laptop disconnect never
   does. Dedicated sops identity (`harness/datalab_ssh_key_b64`, public
   `users/datalab-hp.pub`); hosts supply user/knownHosts/harness values only.
+  Herdr-spawned panes carry no SSH_AUTH_SOCK, so a standing `datalab-git-agent`
+  ssh-agent unit (sops `harness/datalab_git_key_b64`, public
+  `users/datalab-git.hp.pub`, enrolled on git.robo4you.at) plus a `datalab-ssh`
+  fallback wrapper gives them hp's own git identity through ForwardAgent - a
+  live operator agent always wins over the fallback.
 - `modules/services/bootstrap-installers.nix` - the token-gated public installer
   endpoint (`/install/<token>/<name>.sh` on the Funnel), the standalone successor of
   the retired Paseo cockpit's identically-shaped one: consumers register a script +
