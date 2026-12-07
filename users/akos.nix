@@ -179,6 +179,13 @@
       # helpful tools
       starship
       ripgrep
+      # noctalia v5 bar plugins shell out to these and run with a minimal
+      # PATH (only ~/.local/bin + system sw); measured 2026-12-07: the
+      # tailscale plugin's status widget failed on missing jq, the zed
+      # provider needs sqlite3 (Zed's project db). The ad-hoc ~/.local/bin
+      # symlinks point at GC-able store paths - packages are the fix.
+      jq
+      sqlite
       # omp is installed and configured by MODULES.services.omp (the one
       # interactive harness for this user since 2026-11-19); the retired
       # harnesses' packages left the profile with their enable blocks.

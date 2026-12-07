@@ -37,7 +37,9 @@
       hyprlock
       imagemagick
       noctalia # 26.11: `noctalia-shell` removed (unmaintained name) - upstream renamed to `noctalia` v5
-      mako
+      # mako removed 2026-12-07: its linked user unit + fr.emersion.mako.service
+      # D-Bus activation (org.freedesktop.Notifications) raced noctalia's built-in
+      # notification daemon for the bus name. Live state also masked (systemctl --user).
       pkgs-unstable.wl-mirror
       slurp
       tesseract
