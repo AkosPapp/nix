@@ -18,7 +18,9 @@
     services.pipewire = {
       enable = true;
       pulse.enable = true; # For PulseAudio app support
-      jack.enable = true; # For JACK app support
+      # `jack.enable` dropped at the 26.11 bump: deprecated (it injected the JACK
+      # libs globally via LD_LIBRARY_PATH). Same support now rides the opt-in
+      # `pw-jack` wrapper below - apps that want JACK launch through it.
       alsa.enable = true; # For ALSA app support
       alsa.support32Bit = true; # For 32-bit app support
       wireplumber.enable = true;
@@ -41,6 +43,7 @@
     };
 
     environment.systemPackages = with pkgs; [
+      pipewire.jack # pw-jack: the per-app JACK shim replacing the global jack.enable
       wireplumber
       pavucontrol
       pulsemixer

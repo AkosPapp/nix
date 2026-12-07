@@ -466,9 +466,23 @@
         dockerName = "paperless-broker";
         # valkey, persistence off: holds undelivered celery tasks and nothing else.
         tasks = 64;
-        cpu = "50%";
-        memHigh = "64M";
+        cpu = "100%";
+        memHigh = "96M";
         memMax = "128M";
+      };
+      agentGhidra = {
+        when = c: (c.MODULES.services.agentSandbox.enable or false) && (c.MODULES.services.agentSandbox.ghidraEnable or false);
+        units = ["agent-ghidra"];
+        # The GhidraMCP headless JVM (modules/dev/agent-sandbox.nix): the unit
+        # launches java -Xmx4g, so the throttle sits just above the heap and
+        # the wall gives the JVM's off-heap arenas headroom. Analysis is
+        # bursty CPU; nothing latency-critical rides it. 2026-12-04 sizing,
+        # hp's 23G budget with the sandbox daemon walled separately in its
+        # user slice.
+        tasks = 512;
+        cpu = "400%";
+        memHigh = "4G";
+        memMax = "6G";
       };
       slurmctld = {
         when = c: (c.MODULES.services.slurm.enable or false);

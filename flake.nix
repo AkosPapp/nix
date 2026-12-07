@@ -10,13 +10,20 @@
     my-nixvim.url = "github:PPAPSONKA/nixvim";
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
     nixpkgs-unstable.url = "nixpkgs/nixos-unstable";
-    nixpkgs.url = "nixpkgs/nixos-26.05";
+    nixpkgs.url = "nixpkgs/nixos-26.11";
     sops-nix = {
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # 26.11 bump (2026-12-07): niri-flake@main is broken against current nixpkgs - its
+    # package build hard-references `libdisplay-info_0_2`, which nixpkgs removed 2026-08-04
+    # (the day of main's last commit; upstream has been silent since). Pin the open PR
+    # #1853 head, which selects the libdisplay-info matching each niri source's Cargo.lock
+    # (rebuilding 0.2 from freedesktop gitlab when required, using 0_3 otherwise).
+    # Re-point at `github:sodiboo/niri-flake/main` once (if) sodiboo merges - upstream
+    # issue #1851 tracks it.
     niri = {
-      url = "github:sodiboo/niri-flake/main";
+      url = "github:bugeats/niri-flake/7e196a5ce0bf209d3aca844bb31edce5284d6484";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix_autobuild = {

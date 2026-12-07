@@ -9,8 +9,9 @@
 # All three come from nixpkgs (pkgs/by-name/he/herdr*), so there is nothing to maintain here:
 # versions move when the nixpkgs-unstable pin moves. Pin state measured 2026-11-08: this
 # flake's nixpkgs-unstable rev 1c89083e451e has only the TUI (0.9.5); herdr-core 0.1.15 and
-# herdr-desktop 0.1.10 exist on the branch tip but not at our rev, and none of the three are
-# in nixos-26.05, which is what the hosts otherwise run. One 'nix flake update
+# herdr-desktop 0.1.10 exist on the branch tip but not at our rev. (2026-12-07 re-check at the
+# 26.11 bump: all three are now in stable nixos-26.11 too - the unstable pin still leads on
+# versions.) One 'nix flake update
 # nixpkgs-unstable' brings all three in - see the assertions for what a switch says when the
 # pin has not moved yet.
 #

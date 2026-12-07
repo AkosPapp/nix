@@ -208,10 +208,23 @@
   # short-circuits the saga before the counter is consulted), so an unbounded
   # count cannot trap a session. Owner ask 2026-12-02: "it should just retry
   # for a really long time and continue working".
+  #
+  # waitForUsageReset (owner ask 2026-12-06): the omniroute codex-pool quota 429
+  # ("All codex accounts reached configured quota threshold", reset in hours -
+  # measured retry-after-ms=14153000) still died at the maxDelayMs gate: the
+  # wait-vs-cap predicate (cli.js U()) only rides past the cap when this flag is
+  # true AND the provider reported a reset time; both hold here (the client
+  # parses the reset out of the error's retry-after-ms, pool usage info present
+  # for oauth credentials). The "after 1 attempts" in the old abort is the
+  # counter reset between turns: attempt 1 marks the pool blocked, attempt 2 has
+  # the usage info - which is where the wait now takes over. Held waits stay
+  # abortable (Esc short-circuits the saga), so even a 4h sleep cannot trap a
+  # session.
   retrySection =
     {
       maxDelayMs = 600000;
       maxRetries = 1000;
+      waitForUsageReset = true;
     }
     // lib.optionalAttrs (cfg.fallbackChains != {}) {fallbackChains = cfg.fallbackChains;};
 
@@ -363,7 +376,7 @@
     # The cooldown-wait keys WITHOUT the fallback chains (those name tailnet-only
     # models; see the deviation list above - same reason web/searxng is not pinned).
     // {
-      retry = lib.attrsets.getAttrs ["maxDelayMs" "maxRetries"] retrySection;
+      retry = lib.attrsets.getAttrs ["maxDelayMs" "maxRetries" "waitForUsageReset"] retrySection;
     }
   );
   # The `$<mint proxy tokenVar>` string the installer's OMPI_MINT_TOKEN default
@@ -382,7 +395,9 @@
     # A re-run replaces the binary iff its version differs from the pin (a
     # self-updated or older omp snaps back to the fleet version) and rewrites EVERY
     # config file from the nix render (models.yml, env, managed-config.yml,
-    # config.yml, mcp.json); user data (sessions, history) is never touched.
+    # config.yml) - EXCEPT mcp.json, which is MERGED (owner ask 2026-12-04): only
+    # the fleet's own `perplexity` key is re-asserted, hand-added /mcp-add servers
+    # survive; user data (sessions, history) is never touched.
     # config.yml (omp's native user config, owner ask 2026-12-01) is fleet-OWNED
     # here: same bytes as the overlay, written unconditionally, so the fleet
     # policy applies even to spawns that never see PI_CONFIG_FILES (daemons,
@@ -664,21 +679,90 @@
         # mcp-perplexity daemon documents; the token is envsubst'd in at render (it is
         # in the endpoint's allowlist via the server module's apiKeys entry). omp sends
         # mcp.json header values VERBATIM (no dollar-brace expansion, measured
-        # 2026-11-15), so
-        # the token is written literally into this box's 0600 mcp.json. The @@MCP_TOKEN@@
-        # sigil (no $) survives envsubst + the quoted heredoc; only the sed fills it, so
-        # the token never rides the script's argv/log and gateway tokens' charset is
-        # sed-safe ([A-Za-z0-9._-]). A re-run overwrites mcp.json wholesale - the
-        # installer owns this file's perplexity entry on installed boxes.
+        # 2026-11-15), so the token is written literally into this box's 0600 mcp.json.
+        # The @@MCP_TOKEN@@ sigil (no $) survives envsubst + the quoted heredoc; only
+        # the sed fills it, so the token never rides the script's argv/log and gateway
+        # tokens' charset is sed-safe ([A-Za-z0-9._-]). MERGE semantics (owner ask
+        # 2026-12-04: hand-added MCP servers must survive re-deploys): the installer
+        # re-asserts ONLY its own `perplexity` key into the existing mcp.json (same
+        # doctrine as the nix side's omp-mcp-merge unit, which deep-merges declared
+        # servers over the user file); every other key the user (or /mcp add) put there
+        # is kept untouched. An unparseable existing file is backed up and replaced -
+        # not ours to interpret, same as the nix merge unit. python3 (stdlib json) is
+        # the merger, jq the fallback; with neither we can only do the old wholesale
+        # overwrite, and say so.
         OMPI_MCP_URL=${lib.escapeShellArg cfg.bootstrap.mcpUrl}
         OMPI_MCP_TOKEN="$MCP_PERPLEXITY_TOKEN"
-        cat > "$HOME/.omp/agent/mcp.json" <<'OMPI_MCP_EOF'
+        OMPI_MCP_TARGET="$HOME/.omp/agent/mcp.json"
+        OMPI_MCP_FRAG="$HOME/.omp/agent/.mcp.json.installer.$$"
+        cat > "$OMPI_MCP_FRAG" <<'OMPI_MCP_EOF'
       {"mcpServers":{"perplexity":{"type":"http","url":"@@MCP_URL@@","headers":{"X-Mcp-Token":"@@MCP_TOKEN@@"}}}}
       OMPI_MCP_EOF
-        sed -i "s|@@MCP_URL@@|$OMPI_MCP_URL|; s|@@MCP_TOKEN@@|$OMPI_MCP_TOKEN|" "$HOME/.omp/agent/mcp.json"
-        chmod 600 "$HOME/.omp/agent/mcp.json"
+        sed -i "s|@@MCP_URL@@|$OMPI_MCP_URL|; s|@@MCP_TOKEN@@|$OMPI_MCP_TOKEN|" "$OMPI_MCP_FRAG"
+        OMPI_MCP_MERGED=""
+        if have python3; then
+          OMPI_MCP_MERGED="$(OMPI_MCP_TARGET="$OMPI_MCP_TARGET" OMPI_MCP_FRAG="$OMPI_MCP_FRAG" python3 - <<'OMPI_MCP_MERGE_EOF'
+      import json, os
+      target, frag = os.environ["OMPI_MCP_TARGET"], os.environ["OMPI_MCP_FRAG"]
+      with open(frag) as f:
+          fleet = json.load(f)
+      current = {}
+      if os.path.exists(target):
+          try:
+              with open(target) as f:
+                  current = json.load(f)
+              if not isinstance(current, dict):
+                  raise ValueError("not an object")
+          except Exception:
+              # Unparseable is not ours to interpret - back it up, start from the fragment.
+              os.replace(target, target + ".omp-installer-backup")
+              current = {}
+      servers = current.setdefault("mcpServers", {})
+      # Shallow per-server-key merge: the fleet key is re-asserted (overwritten),
+      # every other key the user added survives verbatim.
+      servers.update(fleet.get("mcpServers", {}))
+      print(json.dumps(current, indent=2))
+      OMPI_MCP_MERGE_EOF
+        )" || OMPI_MCP_MERGED=""
+        fi
+        if [ -z "$OMPI_MCP_MERGED" ] && have jq; then
+          if [ -s "$OMPI_MCP_TARGET" ] && jq -e . "$OMPI_MCP_TARGET" >/dev/null 2>&1; then
+            OMPI_MCP_MERGED="$(jq -s '.[0] * .[1]' "$OMPI_MCP_TARGET" "$OMPI_MCP_FRAG")" || OMPI_MCP_MERGED=""
+          else
+            [ -f "$OMPI_MCP_TARGET" ] && cp -f "$OMPI_MCP_TARGET" "$OMPI_MCP_TARGET.omp-installer-backup" 2>/dev/null || true
+            OMPI_MCP_MERGED="$(cat "$OMPI_MCP_FRAG")"
+          fi
+        fi
+        if [ -n "$OMPI_MCP_MERGED" ]; then
+          printf '%s\n' "$OMPI_MCP_MERGED" > "$OMPI_MCP_TARGET"
+        else
+          # No python3 and no jq: the old wholesale overwrite is all this box can get -
+          # back the existing file up first so a hand-added server is recoverable.
+          [ -s "$OMPI_MCP_TARGET" ] && cp -f "$OMPI_MCP_TARGET" "$OMPI_MCP_TARGET.omp-installer-backup" 2>/dev/null || true
+          cp -f "$OMPI_MCP_FRAG" "$OMPI_MCP_TARGET"
+          log "NOTE: no python3/jq - mcp.json was OVERWRITTEN (previous file moved to mcp.json.omp-installer-backup)"
+        fi
+        rm -f "$OMPI_MCP_FRAG"
+        chmod 600 "$OMPI_MCP_TARGET"
         [ -n "$OMPI_MCP_TOKEN" ] && log "web search: the perplexity MCP gate is wired into mcp.json"
     ''}
+    # --- 2c. the codex quota gate ------------------------------------------------------
+    # The fleet's codex-quota-gate extension (modules/services/omp-codex-quota-gate.ts
+    # is the single source - the SAME bytes nix links onto NixOS users' ~/.omp):
+    # colored 5h Codex quota bar in the status line + invisible pacing of codex
+    # sessions against a budget line, so one box cannot drain the ChatGPT window
+    # the whole fleet shares. /codex-usage shows it, /codex-usage on|off toggles
+    # the session hold. Written into the agent's NATIVE extensions dir (omp scans
+    # ~/.omp/agent/extensions at startup); the quoted heredoc makes the file's
+    # backticks/$ sequences land verbatim. An installer-owned file: re-runs
+    # rewrite it (and omp-deploy pre-cleans it), hand edits are expected to be
+    # lost - disable with omp's disabledExtensions setting instead of editing.
+    mkdir -p "$HOME/.omp/agent/extensions"
+    cat > "$HOME/.omp/agent/extensions/codex-quota-gate.ts" <<'OMPI_GATE_EOF'
+    ${codexQuotaGateSource}
+    OMPI_GATE_EOF
+    chmod 644 "$HOME/.omp/agent/extensions/codex-quota-gate.ts"
+    log "codex quota gate installed: /codex-usage shows the 5h bar, /codex-usage on|off toggles pacing"
     cat > "$HOME/.omp/agent/managed-config.yml" <<'OMPI_CONFIG_EOF'
     ${bootstrapConfigYaml}
     OMPI_CONFIG_EOF
@@ -746,6 +830,15 @@
   # warn line in ~/.omp/logs). The generated /etc/ssl bundle carries the fleet
   # CA that signs omniroute.hp; futurelab answers with a publicly trusted cert
   # and proved unaffected.
+  # The fleet's codex-quota-gate extension: ONE source file next to this module
+  # (owner's container original, extended with the /codex-usage on|off hold
+  # toggle, the colored status bar and the env-name apiKey resolution the fleet
+  # render needs). Delivered as ~/.omp/agent/extensions/codex-quota-gate.ts by
+  # the NixOS tmpfiles link below AND written by the bootstrap installer, so
+  # every omp on every host and every curl|sh/omp-deploy box carries it
+  # (AGENTS.md rule 2: one copy, two installers of the same bytes).
+  codexQuotaGateSource = builtins.readFile ./omp-codex-quota-gate.ts;
+
   ompWrapper = pkgs.writeShellScriptBin "omp" ''
     export NODE_EXTRA_CA_CERTS="''${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}"
     ${lib.concatMapStringsSep "\n" (
@@ -1158,12 +1251,15 @@ in {
         example = lib.literalExpression "config.MODULES.networking.traefik.funnel.urlOf \"/install/mcp\"";
         description = ''
           When set (the hub's MCP gate - modules/services/mcp-perplexity.nix registers
-          it), the installer writes an mcp.json wiring the box's omp to the fleet's
-          web-search MCP server through that funnel gate (an X-Mcp-Token header, baked
-          from the endpoint's $MCP_PERPLEXITY_TOKEN). null (default) = no mcp.json
-          step. The gate URL is always the funnel (works off-tailnet); the token is
-          written literally because omp does NOT expand dollar-brace vars in mcp.json
-          headers (measured 2026-11-15).
+          it), the installer MERGES an entry for the fleet's web-search MCP server
+          into the box's ~/.omp/agent/mcp.json (the `perplexity` key is re-asserted
+          through that funnel gate with an X-Mcp-Token header, baked from the
+          endpoint's $MCP_PERPLEXITY_TOKEN); every other server key in the file -
+          hand-added or /mcp-added - survives the merge (owner ask 2026-12-04). null
+          (default) = no mcp.json step at all, and an existing file is left
+          untouched. The gate URL is always the funnel (works off-tailnet); the
+          token is written literally because omp does NOT expand dollar-brace vars
+          in mcp.json headers (measured 2026-11-15).
         '';
       };
 
@@ -1260,15 +1356,23 @@ in {
       # name secret PATHS and env-var NAMES, never secrets.
       environment.etc."omp/models.yml".text = lib.generators.toYAML {} {providers = providersYaml;};
       environment.etc."omp/config.yml".text = lib.generators.toYAML {} overlayYaml;
+      # The codex-quota-gate extension (its source, next to this module, is the
+      # SAME bytes the bootstrap installer writes - one file, two delivery paths).
+      environment.etc."omp/extensions/codex-quota-gate.ts".text = codexQuotaGateSource;
 
       # L+ replaces whatever is there on every activation (self-healing). The d
       # rules keep the agent dir the user's own - omp needs it for sessions,
-      # settings, caches (same pattern as pi.nix).
+      # settings, caches (same pattern as pi.nix). The extensions/ link is a fleet
+      # MANAGED file (agent-documents' skills symlinks are the precedent): a
+      # hand-dropped file of the same name is overwritten on the next switch;
+      # users disable the gate per box with omp's disabledExtensions setting.
       systemd.tmpfiles.rules = lib.flatten (
         map (u: [
           "d ${config.users.users.${u}.home}/.omp 0700 ${u} ${config.users.users.${u}.group} -"
           "d ${config.users.users.${u}.home}/.omp/agent 0700 ${u} ${config.users.users.${u}.group} -"
+          "d ${config.users.users.${u}.home}/.omp/agent/extensions 0700 ${u} ${config.users.users.${u}.group} -"
           "L+ ${config.users.users.${u}.home}/.omp/agent/models.yml - - - - /etc/omp/models.yml"
+          "L+ ${config.users.users.${u}.home}/.omp/agent/extensions/codex-quota-gate.ts - - - - /etc/omp/extensions/codex-quota-gate.ts"
         ])
         cfg.users
       );

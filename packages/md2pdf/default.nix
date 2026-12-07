@@ -6,6 +6,7 @@
   chromium,
   mermaid-cli,
   texlive,
+  texliveSmall,
   nodejs-slim,
   gnused,
   gnugrep,
@@ -109,7 +110,9 @@ let
   # input the pdf engine cannot digest), and standalone's lualatex branch
   # requires it (measured 2026-12-01: "File `luatex85.sty' not found"
   # before it was added).
-  tikzLive = texlive.combined.scheme-small.withPackages (ps: [
+  # 26.11: `texlive.combined.*` schemes are deprecated (removal in 27.05) - the
+  # top-level `texliveSmall` is the same scheme without the warning.
+  tikzLive = texliveSmall.withPackages (ps: [
     ps.standalone
     ps.tikz-cd
     ps.circuitikz

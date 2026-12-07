@@ -72,7 +72,7 @@
   # the docx/xlsx CLIs - arrives through agentDocuments, and LibreOffice
   # renders right on this display for `soffice` GUI mode).
   desktopTools = with pkgs; [
-    xorg.xvfb
+    xvfb # 26.11: renamed out of the deprecated xorg set
     x11vnc
     openbox
     xterm
@@ -364,20 +364,43 @@ in {
         # the stack comes up a few seconds later on its own, exactly what the
         # skill's `sleep 5` already accounts for.
         TimeoutStartSec = "30s";
+        # COALESCER (incident 2026-12-04): Hermes' MCP reconnect loop polls
+        # the wake socket on EVERY failed tool call (~15 connects/s sustained
+        # while playwright looks unreachable - the hermes process was measured
+        # holding 8 wake fds + 381 sockets), and each connect queued a fresh
+        # full start job: systemctl start x8 units + reset-failed x8, each
+        # re-running the transient-scope machinery - ~370 mount-family
+        # syscalls/s through the audit rules, ~13K audit lines/s through
+        # audit-forward into journald (4.1 GB journald RSS, PSI memory 45-50%
+        # machine-wide) - which starved the OmniRoute event loop and produced
+        # the Bad Gateway the owner reported. The unit is a plain oneshot (no
+        # RemainAfterExit, see above) so systemd cannot dedupe repeats; the
+        # script dedupes by stamp: wakes inside 10s of the previous one are
+        # no-ops (the queued stack start is already in flight - the 5s skill
+        # sleep covers it; an operator who stops the stack and immediately
+        # re-wakes waits at most 10s).
         # reset-failed FIRST (measured 2026-12-01): units that churned - a
         # crash loop, or an operator stop/start cycle - carry their default
         # 5-per-10s start limits; a wake then dies at "start request repeated
         # too quickly" and the whole Requires= chain (xvfb -> vnc -> novnc ->
         # playwright) fails behind it. Waking is explicitly "bring the desktop
         # UP", so clearing accumulated failure state is the semantic, and
-        # idempotent starts make a second wake cheap.
-        # "-" prefix: reset-failed EXITS 1 for units never loaded this boot
-        # (all of them, on a fresh host - they are static units with no
-        # [Install]; measured 2026-12-01: the wake died at its own
-        # "reset failed state ... not loaded" and the socket followed into
-        # trigger-limit-hit). The start line is the real work.
-        ExecStartPre = ''-${pkgs.systemd}/bin/systemctl reset-failed ${desktopStackUnits}'';
-        ExecStart = ''${pkgs.systemd}/bin/systemctl start --no-block ${desktopStackUnits}'';
+        # idempotent starts make a second wake cheap. reset-failed EXITS 1 for
+        # units never loaded this boot (all of them on a fresh host - static
+        # units with no [Install]; measured 2026-12-01: the wake died at its
+        # own "reset failed state ... not loaded" and the socket followed into
+        # trigger-limit-hit) - hence `|| true` inside the script.
+        ExecStart = pkgs.writeShellScript "hermes-desktop-wake" ''
+          set -u
+          STAMP=/run/hermes-desktop/.last-wake
+          now=$(${pkgs.coreutils}/bin/date +%s)
+          if [ -f "$STAMP" ] && [ $((now - $(${pkgs.coreutils}/bin/cat "$STAMP"))) -lt 10 ]; then
+            exit 0
+          fi
+          echo "$now" > "$STAMP"
+          ${pkgs.systemd}/bin/systemctl reset-failed ${desktopStackUnits} 2>/dev/null || true
+          ${pkgs.systemd}/bin/systemctl start --no-block ${desktopStackUnits}
+        '';
       };
     };
 
@@ -401,7 +424,7 @@ in {
       serviceConfig = {
         User = hermes.user;
         Group = hermes.group;
-        ExecStart = "${pkgs.xorg.xvfb}/bin/Xvfb :${toString cfg.display} -screen 0 ${cfg.resolution}x24 -nolisten tcp";
+        ExecStart = "${pkgs.xvfb}/bin/Xvfb :${toString cfg.display} -screen 0 ${cfg.resolution}x24 -nolisten tcp";
         Restart = "always";
         RestartSec = "5s";
         # No PrivateTmp: the /tmp/.X11-unix/X${display} socket IS the

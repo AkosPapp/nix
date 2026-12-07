@@ -352,6 +352,20 @@
   # 2026-11-09, its upstreams - openrouter/futurelab/openai/codex - already OmniRoute
   # connections, so nothing here restates them).
   MODULES.services.omniroute.enable = true;
+  # 3.8.55 (2026-12-05): the `next` tag = release/v3.8.55, which carries the
+  # per-stream usage guard (streamUsageGuard.ts, #20086/#20480) - the fix for
+  # the wedge family that ate 2026-12-04/05: #22093 profiles the Node build at
+  # 64% estimateTokenCount + 29% GC *per SSE chunk* (the per-chunk input-token
+  # estimate re-serializes the whole 100k+-token body), which is exactly this
+  # fleet's traffic, and the issue's stall signature (inflight=0, durations
+  # tracking stream length, rss ~1.3-1.6G) matches hp's [HEALTHZ] lines line
+  # for line. Verified into the image itself: the guard's buyer_cost_micro/
+  # hasOwn fingerprint is in :next's chunk 14537.js and absent from :latest
+  # (3.8.54); DB backed up to db_backups/pre-3.8.55-2026-12-05.sqlite before
+  # the switch. Revert this line to ":latest" if 3.8.55 seeds/migrations eat
+  # anything (the seed unit re-reconciles providers on every start anyway).
+  # When the maintainer tags v3.8.55 as latest, drop this override.
+  MODULES.services.omniroute.image = "diegosouzapw/omniroute:next";
   # The gateway itself, on the internet: https://hp.tail546fb.ts.net:8443/omniroute/v1 through
   # the shared Funnel origin (see RUNBOOK-public.md). It exists for the Paseo installers and
   # Amp's cloud - machines/clients with no Tailscale, for whom https://omniroute.hp is not an
@@ -418,6 +432,16 @@
   # scripts, and the daemon caps per-name + per-IP). The proxies.mint gate entry is
   # self-registered by MODULES.services.installerMint; this just supplies its token.
   MODULES.services.installerMint.enable = true;
+  # The codex-quota-gate omp extension (modules/services/omp-codex-quota-gate.ts,
+  # shipped by the omp module + this installer) reads the 5h Codex window from
+  # /v1/me/status, which the gateway only answers for keys carrying the
+  # self:account-quota scope. Two halves, both nix-asserted: fresh device mints
+  # are BORN with the scopes, and the seed unit UNIONS them onto every existing
+  # `omp-` row on each switch (shared harness key omp-laptops included - "all of
+  # my omp api keys", owner ask 2026-12-07; union-not-replace so hand-added
+  # scopes survive).
+  MODULES.services.installerMint.keyScopes = ["self:usage" "self:account-quota"];
+  MODULES.services.omniroute.keyScopeGrants = {"omp-" = ["self:usage" "self:account-quota"];};
   MODULES.services.bootstrapInstallers.apiKeys.INSTALL_MINT_TOKEN = "installer/mint_token";
   MODULES.services.omp.bootstrap.mintUrl =
     config.MODULES.networking.traefik.funnel.urlOf "/install/mint";
@@ -512,8 +536,10 @@
   # (each row's memMax is still the hard wall), and hp has no swap so the wall is the
   # real boundary anyway. Old note: sized so the gateway + immich ML + the monitoring
   # stack could all throttle at once; that premise (plan for simultaneous high) is what
-  # the owner retired.
-  MODULES.system.limits.memoryBudget = "23G";
+  # the owner retired. 2026-12-04: 23G -> 26G for the agentGhidra row (GhidraMCP
+  # headless JVM, modules/dev/agentSandbox) - same doctrine: MemoryHigh throttles,
+  # memMax walls, and the fleet's services never all peak at once.
+  MODULES.system.limits.memoryBudget = "26G";
   # 2026-11-26: the §1.7 PSI-pressure alert rules are authored on akos01 now (the hub);
   # Syncthing still ships the file into THIS rulesDir, and the hub evaluates them over
   # the merged fleet data.
@@ -732,6 +758,19 @@
     secretOwner = "root";
     secretGroup = "root";
     defaultModel = "omniroute/futurelab/qwen3.8-flash-next";
+  };
+
+  # The agent dev sandbox (modules/dev/agent-sandbox.nix), owner ask 2026-12-04:
+  # a SECOND rootless docker daemon (own namespace/data-root/socket - an agent
+  # holding its socket can never see or kill a fleet container), the devcontainer
+  # CLIs pinned to it (agent-docker / agent-devcontainer / load-sandbox-image),
+  # the nix-built RE/debug dev image (gdb, ghidra 12.2, stlink, openocd,
+  # radare2, ARM toolchain), the GhidraMCP headless server, and the
+  # gdb/ghidra/stm32 MCP servers on root's omp + the tool set on Hermes' PATH.
+  # No host values needed - consumers names who drives it through omp.
+  MODULES.services.agentSandbox = {
+    enable = true;
+    consumers = ["root"];
   };
 
   # Personal agent stack - see RUNBOOK-hermes.md next to this file for the manual steps (sops

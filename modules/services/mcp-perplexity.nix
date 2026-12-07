@@ -75,7 +75,8 @@
     # upstream is OmniRoute's sonar route (modules/services/mcp-perplexity.nix).
     # Auth: X-Mcp-Token header (the nginx gate denies first; this is the belt).
     # The FastMCP+uvicorn+pure-ASGI-middleware shape was validated against
-    # python3Packages.mcp 1.26.0 on 2026-11-15 (401 gate + init/tools/call round trip).
+    # python3Packages.mcp_1 on 2026-11-15 / 2026-12-07 (401 gate + init/tools/call
+    # round trip; the v1 API rides the mcp_1 ABI pin since the 26.11 bump).
     import html as htmllib
     import ipaddress
     import json
@@ -337,7 +338,9 @@
         main()
   '';
 
-  pythonEnv = pkgs.python3.withPackages (ps: [ps.mcp ps.uvicorn]);
+  # mcp_1 (1.29): the server code imports mcp.server.fastmcp, which the 26.11
+  # set's top-level mcp (2.3.0) removed.
+  pythonEnv = pkgs.python3.withPackages (ps: [ps.mcp_1 ps.uvicorn]);
 in {
   options.MODULES.services.mcpPerplexity = {
     enable = mkEnableOption ''

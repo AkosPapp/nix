@@ -79,8 +79,8 @@
 
   # coroot-node-agent, package build. The fleet module's agent is the nixpkgs-unstable package
   # (paired with the 1.27.x server), but guests never receive pkgs-unstable (flake.nix nulls it),
-  # so this inline unit uses the 26.05 package (1.32.0); the server accepts older agents and
-  # marks the node's version in the UI. Bump by checking it against the server on akos01.
+  # so this inline unit uses the stable package (26.11: 1.38.2); the server accepts older agents
+  # and marks the node's version in the UI. Bump by checking it against the server on akos01.
   # Pushes to akos01's Coroot server (tailscale IP spelled out; a guest sees no
   # nixosConfigurations; 2026-10-26: was hp, whose server half was disabled and aggregation
   # moved to akos01). The --listen value is moot: with a collector endpoint set, the agent
@@ -134,5 +134,5 @@
   documentation.enable = false;
   i18n.defaultLocale = "en_US.UTF-8";
 
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 }

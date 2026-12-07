@@ -36,7 +36,7 @@
       grim
       hyprlock
       imagemagick
-      noctalia-shell
+      noctalia # 26.11: `noctalia-shell` removed (unmaintained name) - upstream renamed to `noctalia` v5
       mako
       pkgs-unstable.wl-mirror
       slurp

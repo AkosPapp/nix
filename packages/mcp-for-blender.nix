@@ -16,8 +16,8 @@
 # re-pinned by `mcp-for-blender install-addon`-equivalent flows, and MODULES
 # reads it from ${finalAttrs}/${python3.sitePackages}/blender_mcp/bundled/addon.py.
 #
-# Deps are just mcp + httpx (METADATA of 2.2.7); both live in nixpkgs
-# python3Packages at satisfying versions (mcp 1.26.0 = the pin's exact floor).
+# Deps are just mcp + httpx (METADATA of 2.2.7); mcp rides python3Packages.mcp_1
+# since the 26.11 bump moved the top-level mcp to 2.x (pin is mcp<2).
 # Tests are pytest suites against the addon's socket protocol (they need a
 # live Blender), so doCheck is off.
 python3.pkgs.buildPythonApplication rec {
@@ -40,7 +40,8 @@ python3.pkgs.buildPythonApplication rec {
   ];
 
   dependencies = with python3.pkgs; [
-    mcp
+    # 26.11: top-level mcp is 2.x (fastmcp gone); this server pins mcp<2.
+    mcp_1
     httpx
   ];
 

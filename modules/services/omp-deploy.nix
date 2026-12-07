@@ -9,10 +9,14 @@
 # config can never survive into the new run. Owner: "delete any omp install
 # from the remote if one is already present, and rerun the script" -
 # destructive by order, narrowed 2026-12-01 (owner ask: "make it not delete my
-# omp sessions"): the wipe lists exactly the files the installer owns and
-# rewrites (bin binary, agent/{models.yml,env,managed-config.yml,config.yml,
-# mcp.json}) instead of `rm -rf ~/.omp`, so session data (agent/sessions,
-# agent.db, history.db, terminal-sessions, blobs, ...) survives a re-deploy.
+# narrowed 2026-12-04 (owner ask: hand-added MCP servers must
+# survive redeploys): the wipe lists exactly the files the installer rewrites
+# UNCONDITIONALLY (bin binary, agent/{models.yml,env,managed-config.yml,
+# config.yml} and the extensions/codex-quota-gate.ts the installer ships since
+# 2026-12-07) instead of `rm -rf ~/.omp`, so session data (agent/sessions,
+# agent.db, history.db, terminal-sessions, blobs, ...) AND agent/mcp.json (the
+# installer merges its perplexity entry into the existing file since the same
+# day) survive a re-deploy.
 # Safe to narrow because the installer rewrites every owned file
 # unconditionally and its per-device key mint is idempotent (adopt-on-retry).
 #
@@ -141,25 +145,27 @@ in {
 
         # Fresh install (owner ask 2026-11-23: "delete any omp install from the
         # remote if one is already present, and rerun the script"), narrowed by
-        # the owner 2026-12-01 ("make it not delete my omp sessions"): the wipe
-        # drops exactly the files the INSTALLER owns - the bin binary plus the
-        # agent config set it rewrites (models.yml, env, managed-config.yml,
-        # config.yml, mcp.json) - NOT the whole ~/.omp anymore, so session data
+        # the owner 2026-12-01 ("make it not delete my omp sessions") and again
+        # 2026-12-04 ("i might manually set up some mcp servers on some hosts
+        # and i want to keep access to those after redeploying"): the wipe drops
+        # exactly the files the INSTALLER rewrites UNCONDITIONALLY - the bin
+        # binary plus models.yml, env, managed-config.yml, config.yml - NOT
+        # mcp.json anymore (the installer MERGES its own perplexity key into it
+        # now, so the file must survive the pre-clean for the merge to have
+        # anything to merge), and NOT the whole ~/.omp either, so session data
         # (agent/sessions, agent.db, history.db, terminal-sessions, blobs,
-        # caches) survives a re-deploy. A drifted install still cannot survive:
-        # every file listed here is one the installer rewrites unconditionally,
-        # so deleting them guarantees the render wins, and a stale config file
-        # the CURRENT render no longer emits (e.g. mcp.json when the hub drops
-        # the MCP gate) is gone exactly as under the old blanket wipe. rm -f: a
-        # fresh box has none of them, and absent files must not abort the
-        # deploy. config.yml.lock is deliberately NOT listed: a live omp
-        # session flocks it (the whole point of keeping sessions alive is that
-        # one may be running), and the installer's cp/`>` rewrites preserve
-        # inodes, so the lock stays shared. The rc-file lines are
-        # marker-guarded in the installer, so leftover lines stay correct.
-        echo "omp-deploy: clearing the installer-owned omp files on ''${TARGET} (sessions and history kept)"
+        # caches) and hand-added MCP servers survive a re-deploy. A drifted
+        # install still cannot survive: every file listed here is one the
+        # installer rewrites unconditionally, so deleting them guarantees the
+        # render wins. rm -f: a fresh box has none of them, and absent files
+        # must not abort the deploy. config.yml.lock is deliberately NOT listed:
+        # a live omp session flocks it (the whole point of keeping sessions
+        # alive is that one may be running), and the installer's cp/`>`
+        # rewrites preserve inodes, so the lock stays shared. The rc-file lines
+        # are marker-guarded in the installer, so leftover lines stay correct.
+        echo "omp-deploy: clearing the installer-owned omp files on ''${TARGET} (sessions, history and hand-added MCP servers kept)"
         # shellcheck disable=SC2029
-        ssh $SSHOPTS -- "$TARGET" 'rm -f "$HOME/.omp/bin/omp" "$HOME/.omp/agent/models.yml" "$HOME/.omp/agent/env" "$HOME/.omp/agent/managed-config.yml" "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/mcp.json"'
+        ssh $SSHOPTS -- "$TARGET" 'rm -f "$HOME/.omp/bin/omp" "$HOME/.omp/agent/models.yml" "$HOME/.omp/agent/env" "$HOME/.omp/agent/managed-config.yml" "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/extensions/codex-quota-gate.ts"'
 
         echo "omp-deploy: piping it to ''${TARGET} over ssh - the box runs the EXACT curl|sh script"
         # sh -s over stdin: byte-identical to what `curl <url> | sh` executes on a

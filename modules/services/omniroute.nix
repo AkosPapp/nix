@@ -360,6 +360,17 @@
       # upstream key cooldowns instead of failing the session. Do NOT raise this
       # number - if the queue pain grows, buy quota with the admin or split
       # traffic, in agreement with them.
+      # BACK AT 4 on 2026-12-04 after a ~30 min experiment at 2: the theory was
+      # that upstream 429s ("Token nix2 sent too many concurrent requests" - the
+      # admin's per-TOKEN allowance is stricter than the 4-per-fleet note) fed
+      # the retry-after/Bottleneck timer path and wedged the loop. It did not
+      # hold: at 2 the [HEALTHZ] inflight=0 stalls kept their ~5 min cadence
+      # uncorrelated with the (fewer) 429 lines, while strace of the bun child
+      # showed the actual wedge shape - futex churn + ~60/s mmap/munmap thread
+      # creation while established sockets hold unread request bytes. The stall
+      # is the vendored-bun runtime / #16612 family, concurrency neither causes
+      # nor prevents it, so the queue runs at the admin's ceiling again and the
+      # watchdog (v3) owns the wedge.
       maxConcurrent = 4;
       # Waits the longest the management API allows (the zod schema rejects >120000
       # outright, measured 2026-11-13), so queued traffic survives a busy slot
@@ -510,6 +521,24 @@
         '';
       };
 
+      scopes = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        example = ["self:usage" "self:account-quota"];
+        description = ''
+          Per-key gateway feature scopes (the /api/keys `scopes` array, e.g.
+          "self:account-quota" - what the codex-quota-gate omp extension needs to
+          read /v1/me/status). null = the unit never touches the key's scopes
+          (create with none; the row stays dashboard-managed). A list is asserted
+          on every switch and PATCH REPLACES the stored array (measured on the
+          live gateway 2026-12-07: a create with `scopes` persists them - the
+          create response just masks the field - and a later PATCH with a subset
+          drops the rest), so extras a row needs live HERE, not on the dashboard,
+          or the next switch deletes them. A freshly minted row is created WITH
+          the list.
+        '';
+      };
+
       envVar = mkOption {
         type = types.str;
         default = "OMNIROUTE_API_KEY";
@@ -560,27 +589,41 @@
       if k.models == null
       then "null"
       else builtins.toJSON k.models;
+    scopesJson =
+      if k.scopes == null
+      then "null"
+      else builtins.toJSON k.scopes;
     inherit (k) envVar filePath envFilePath;
   };
 
   managedKeys = builtins.filter (k: k.enable) (map keySpec (builtins.attrNames cfg.keys));
 
+  # keyScopeGrants as seed-unit strings (attr name -> scopes JSON), empty lists dropped.
+  grantSpecs =
+    builtins.filter (g: g.scopesJson != "[]")
+    (
+      map (n: {
+        name = n;
+        scopesJson = builtins.toJSON cfg.keyScopeGrants.${n};
+      }) (builtins.attrNames cfg.keyScopeGrants)
+    );
+
   # The /api/keys reconciler, SHARED (rule 2) between the seed unit and the
   # omniroute-mint-key tool: both source this file and call ensure_key with $TOKEN,
   # $API and $fail set, TAG naming the caller in the log. Audit #7, /api/keys write
   # API measured on the live instance 2026-11-14 - full shape in this file's header.
-  # The FILE is the truth anchor: file + gateway row both present -> reconcile the
-  # model ACL only, value untouched (the row list masks the value, so a present file
+  # The FILE is the truth anchor: file + gateway row both present -> reconcile the model ACL when
+  # the caller scopes it, else leave it (the row list masks the value, so a present file
   # is the only copy and never gets clobbered). Row lost (DB wiped/revoked) or file
   # lost -> mint a fresh key into the same paths and log LOUDLY: consumers pick the
   # new value up on restart (neither caller restarts them - the journal names the
   # path to restart from). Never deletes a gateway row: a stranded old row after a
   # file-loss re-mint is named in the log for hand revocation (no-delete doctrine,
   # same as connections). args:
-  # attr-name gateway-name ENV_VAR models-json raw-path env-path
+  # attr-name gateway-name ENV_VAR models-json scopes-json raw-path env-path
   keyLib = pkgs.writeShellScript "omniroute-key-lib" ''
     ensure_key() {
-      local n="$1" kname="$2" envvar="$3" models="$4" fpath="$5" epath="$6"
+      local n="$1" kname="$2" envvar="$3" models="$4" scopes="$5" fpath="$6" epath="$7"
       local cur rows id ndup rec code resp val
       # Mode repair for pre-existing files (tmpfiles only owns the dir).
       chmod 0600 "$fpath" "$epath" 2>/dev/null || true
@@ -604,8 +647,24 @@
               -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
               -d "$(jq -nc --argjson want "$models" '{modelAccessMode:"restricted",allowedModels:$want}')")
             case "$code" in
-              20*) echo "$TAG: $n key scope reconciled" >&2 ;;
-              *) echo "$TAG: $n key scope PATCH failed (HTTP $code)" >&2; fail=1; return ;;
+              20*) echo "$TAG: $n key model ACL reconciled" >&2 ;;
+              *) echo "$TAG: $n key model ACL PATCH failed (HTTP $code)" >&2; fail=1; return ;;
+            esac
+          fi
+        fi
+        # Feature scopes (the `scopes` array - self:account-quota etc., what the
+        # codex-quota-gate extension's /v1/me status read needs). PATCH REPLACES
+        # the array (measured 2026-12-07), so the nix list is authoritative for a
+        # row it declares; null leaves a dashboard-managed row alone.
+        if [ "$scopes" != "null" ]; then
+          rec=$(jq -c '.[0]' <<<"$rows")
+          if ! jq -e --argjson want "$scopes" '(.scopes // []) as $have | ($have - $want) == [] and ($want - $have) == []' <<<"$rec" >/dev/null; then
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X PATCH "$API/api/keys/$id" \
+              -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+              -d "$(jq -nc --argjson want "$scopes" '{scopes:$want}')")
+            case "$code" in
+              20*) echo "$TAG: $n key scopes reconciled" >&2 ;;
+              *) echo "$TAG: $n key scopes PATCH failed (HTTP $code)" >&2; fail=1; return ;;
             esac
           fi
         fi
@@ -628,8 +687,9 @@
       fi
       resp=$(curl -sS -X POST "$API/api/keys" \
         -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-        -d "$(jq -nc --arg n "$kname" --argjson m "$models" \
-              '{name:$n} + (if $m == null then {} else {modelAccessMode:"restricted",allowedModels:$m} end)')")
+        -d "$(jq -nc --arg n "$kname" --argjson m "$models" --argjson s "$scopes" \
+              '{name:$n} + (if $m == null then {} else {modelAccessMode:"restricted",allowedModels:$m} end)
+                 + (if $s == null then {} else {scopes:$s} end)')")
       val=$(jq -r '.key // empty' <<<"$resp")
       if [ -z "$val" ]; then
         echo "$TAG: $n key mint failed: $(jq -c '.error // .' <<<"$resp" 2>/dev/null | head -c 200)" >&2
@@ -646,6 +706,41 @@
       echo "$TAG: $n key minted ('$kname' -> $fpath)" >&2
       # stdout: the raw value ONLY (the tool's contract; the seed unit ignores it).
       printf '%s' "$val"
+    }
+    # grant_scopes <name-prefix> <wanted-scopes-json>: UNION the wanted feature
+    # scopes onto EVERY row whose name starts with the prefix (the fleet's
+    # "omp-" entry thus covers the shared harness key omp-laptops and every
+    # per-device row with one line). Never revokes (a bare PATCH /api/keys
+    # REPLACES `scopes` - measured on the live gateway 2026-12-07 - so each row's
+    # union is computed from its stored array), never creates (no matching row:
+    # the line logs and the pass succeeds; a not-yet-minted device is somebody
+    # else's timing, not a switch failure). For rows nix owns fully, prefer
+    # keys.<name>.scopes, which RECONCILES (revokes what nix removed).
+    grant_scopes() {
+      local prefix="$1" want="$2" recs rec id have merged code
+      recs=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/api/keys" \
+        | jq -c --arg p "$prefix" '([.keys[]? | select(.name // "" | startswith($p))] | sort_by(.createdAt // ""))[]')
+      if [ -z "$recs" ]; then
+        echo "$TAG: grant $prefix*: no matching gateway row (nothing created)" >&2
+        return 0
+      fi
+      while IFS= read -r rec; do
+        [ -n "$rec" ] || continue
+        id=$(jq -r .id <<<"$rec")
+        have=$(jq -c '.scopes // []' <<<"$rec")
+        merged=$(jq -cn --argjson have "$have" --argjson want "$want" '$have + ($want - $have) | sort')
+        if [ "$merged" = "$have" ]; then
+          echo "$TAG: grant $(jq -r .name <<<"$rec") ok" >&2
+          continue
+        fi
+        code=$(curl -sS -o /dev/null -w '%{http_code}' -X PATCH "$API/api/keys/$id" \
+          -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+          -d "$(jq -nc --argjson m "$merged" '{scopes:$m}')")
+        case "$code" in
+          20*) echo "$TAG: grant $(jq -r .name <<<"$rec") scopes granted" >&2 ;;
+          *) echo "$TAG: grant $(jq -r .name <<<"$rec") scopes PATCH failed (HTTP $code)" >&2; fail=1 ;;
+        esac
+      done <<<"$recs"
     }
   '';
 in {
@@ -665,6 +760,38 @@ in {
         Container image. Not pinned, because no release tag has been verified against this
         config: once the instance is known good, replace it with the tag (or digest) that
         `docker image inspect` reports (the way the deleted litellm.nix pinned its image).
+      '';
+    };
+
+    dbPreallocMb = mkOption {
+      type = types.nullOr types.ints.positive;
+      default = 500;
+      example = 1024;
+      description = ''
+        The floor the gateway's storage.sqlite FILE is kept at (MiB), owner ask
+        2026-12-04: "double the size of the db every time it gets too small so
+        writes get faster". Writes to a file that must EXTEND are slow here
+        (every fresh page is a ZFS block allocation + dataset-metadata update
+        inside the gateway's synchronous better-sqlite3 call, on its one event
+        loop - the same thread whose stalls produce the Bad Gateway). A file
+        that is already big carries a large page FREELIST, and the next write
+        just reuses a free page: no extension, no allocation stall.
+        Mechanism: fill the DB with filler rows up to the floor, then DROP them
+        - the pages go to SQLite's freelist and the file KEEPS its size (the
+        DB's auto_vacuum is INCREMENTAL (2), measured - freed pages only
+        return to the OS on an explicit VACUUM), so future traffic consumes
+        free pages instead of growing the file. Proven on a copy of the live
+        DB: a 4 MB write after the drop grew the file 0 MB. Re-grown by
+        omniroute-db-prealloc (daily timer, and right after the weekly prune's
+        VACUUM, which is the one thing that shrinks it back); the unit also
+        keeps >= a quarter-floor reserve of FREE pages, because the freelist -
+        not the file size - is what actually buys the fast writes. This is why
+        it is a FLOOR rather than a literal doubling step: one top-up lands at
+        500 MB instead of three stalls through 146/292 MB, and "it got small
+        -> make it big again" is exactly the floor semantics. null disables
+        both the unit and the post-prune top-up. Chunked commits (~8 MB each,
+        200 ms apart; 32 MB of fill measured 632 ms) so a LIVE gateway loses
+        only tens of ms of loop per commit.
       '';
     };
 
@@ -833,6 +960,31 @@ in {
         gateway access, and revoking one consumer is one dashboard row (audit #7,
         2026-11-14). Each consumer module exposes its own option to point at one of these
         entries; non-gateway hosts are unaffected (the default null = current sops behavior).
+      '';
+    };
+
+    keyScopeGrants = mkOption {
+      type = types.attrsOf (types.listOf types.str);
+      default = {};
+      example = {"omp-" = ["self:usage" "self:account-quota"];};
+      description = ''
+        Feature scopes GRANTED (union, never revoked, never created) on gateway
+        key rows whose name STARTS WITH the attr name, asserted by the seed unit
+        on every switch/boot. This is the reconciliation half for rows nix does
+        not own as keys.<name> entries - the shared harness key (row
+        `omp-laptops`, sops omniroute_api_key) and every per-device row the
+        installer-mint daemon created before its keyScopes option existed, plus
+        any hand-clicked dashboard row in the namespace. A bare PATCH /api/keys
+        REPLACES `scopes` (measured on the live gateway 2026-12-07), so the unit
+        unions the wanted set onto the stored array - a dashboard-added scope is
+        never silently dropped. The fleet's use: `omp-` + self:account-quota so
+        the codex-quota-gate omp extension's /v1/me/status quota read works for
+        EVERY omp key on the hub, present and future. Freshly minted device rows
+        get the scope at CREATE via MODULES.services.installerMint.keyScopes
+        (the birth half - the seed unit only runs on this host's switches, a box
+        installed between two switches would otherwise wait).
+        For a row nix owns via keys.<name>, prefer keys.<name>.scopes: that
+        RECONCILES (revokes what nix removed) instead of only granting.
       '';
     };
   };
@@ -1016,17 +1168,45 @@ in {
     # recovers is alerting's job (journal misses every 10 -> page), not a
     # restart loop's.
     systemd.services.omniroute-watchdog = {
-      description = "Probe OmniRoute /healthz and log sustained misses (observer only, no restarts)";
+      description = "Probe OmniRoute /healthz; restart only a DEAD-QUIET gateway (guarded rule)";
       serviceConfig = {
         Type = "oneshot";
         StateDirectory = "omniroute-watchdog";
+        # The kill rule, v3 (2026-12-04 night). The 2026-12-02 lesson still holds:
+        # /healthz alone is a FALSE signal - a gateway mid-stream starves it
+        # while inference flows, and the old 6-miss rule killed working
+        # gateways 63 times in 2h. But v2's "zero inbound POSTs in 10m" was too
+        # strict the other way: tonight's wedge flaps - the loop stalls 150-370s
+        # every ~5 min (upstream #16612 family, bun-runtime side: strace shows
+        # futex churn + ~60/s thread mmap/munmap while ESTABLISHED sockets hold
+        # UNREAD request bytes), the gateway recovers between stalls long enough
+        # to serve the odd POST, and v2 never accumulated its kill condition ->
+        # Bad Gateway for the better part of an hour. The app itself prints the
+        # true discriminator: "[HEALTHZ] event loop stalled Ns (...)" - the app's
+        # OWN lag detector. Restart when healthz missed 10 probes back-to-back
+        # (~5 min) AND either
+        #   * docker logs --since 10m carries a stall line over STALL_FLOOR
+        #     seconds (a flapping wedge - POSTs in the recovery gaps do NOT
+        #     protect it), or
+        #   * docker logs shows zero "POST /v1/chat" lines in the last 10m
+        #     (v2's dead-quiet idle wedge, for wedges that stall too hard to
+        #     even print the healthz line).
+        # STALL_FLOOR is load-bearing: the detector fires on LEGITIMATE busy
+        # loops too, measured 2026-12-04 22:23 - a 21.7s stall printed while a
+        # 245k-token omp stream was decoding (the `inflight` counter tracks the
+        # gateway's OWN queue, and a streamed response is not "in flight" there,
+        # so inflight=0 does NOT mean idle). Tonight's real wedges ran
+        # 130-384s, so the floor sits at 90s: an order of magnitude above
+        # healthy busy-loop noise, an order of magnitude below a wedge.
+        # The restart goes through the unit, so oci-containers' docker-run
+        # path + the existing Restart=always semantics are untouched.
         ExecStart = pkgs.writeShellScript "omniroute-watchdog" ''
           set -u
           STATE=/var/lib/omniroute-watchdog/fails
           if ${pkgs.curl}/bin/curl -fsS -m 15 "http://127.0.0.1:${toString config.PORTS.omniroute}/healthz" -o /dev/null; then
             fails=$(cat "$STATE" 2>/dev/null || echo 0)
             if [ "$fails" -ge 3 ]; then
-              echo "omniroute-watchdog: /healthz answering again after $fails misses (no action - observer)"
+              echo "omniroute-watchdog: /healthz answering again after $fails misses"
             fi
             echo 0 > "$STATE"
             exit 0
@@ -1034,8 +1214,25 @@ in {
           fails=$(cat "$STATE" 2>/dev/null || echo 0)
           fails=$((fails + 1))
           echo $fails > "$STATE"
-          if [ $((fails % 10)) -eq 0 ]; then
-            echo "omniroute-watchdog: ALERT /healthz has missed $fails probes in a row (~$((fails / 2)) min unanswered) - loop starved; NOT restarting (observer since 2026-12-02, see module comment). Check: docker logs --tail omniroute | grep HEALTHZ; inference may still flow."
+          if [ "$fails" -ge 10 ]; then
+            logs=$(${pkgs.docker}/bin/docker logs --since 10m omniroute 2>&1 || true)
+            recent=$(grep -c "POST /v1/chat" <<<"$logs" || true)
+            # max "stalled <N>s" duration seen (a NUMBER comparison, not a
+            # pattern match - healthy busy loops print 5-25s lines), truncated
+            # to integer seconds, floored at 0.
+            worst=$(grep -oE "event loop stalled [0-9.]+s" <<<"$logs" | grep -oE "[0-9]+" | sort -g | tail -1)
+            worst="''${worst:-0}"
+            if [ "''${worst:-0}" -gt 90 ]; then
+              echo "omniroute-watchdog: /healthz missed $fails probes and the loop stalled ''${worst}s (>90s floor) in the last 10m - flapping wedge, restarting the gateway"
+              ${pkgs.systemd}/bin/systemctl restart omniroute.service
+              echo 0 > "$STATE"
+            elif [ "''${recent:-0}" -eq 0 ]; then
+              echo "omniroute-watchdog: /healthz missed $fails probes AND zero inbound POSTs in 10m - idle-wedged, restarting the gateway"
+              ${pkgs.systemd}/bin/systemctl restart omniroute.service
+              echo 0 > "$STATE"
+            elif [ $((fails % 10)) -eq 0 ]; then
+              echo "omniroute-watchdog: /healthz missed $fails probes but $recent POSTs and worst stall ''${worst}s (<=90s floor) in 10m - busy-but-alive, NOT restarting (2026-12-02 doctrine)"
+            fi
           fi
         '';
       };
@@ -1096,6 +1293,89 @@ in {
           # above - the app's log flags never governed this directory).
           find ${dataDir}/call_logs -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null || true
         '';
+        # The prune's VACUUM is the one thing that SHRINKS storage.sqlite back
+        # below the prealloc floor, so re-fill right after it (async; the
+        # prealloc unit no-ops when the file is already at/above the floor).
+        ExecStartPost = lib.optionals (cfg.dbPreallocMb != null) [
+          "${pkgs.systemd}/bin/systemctl start --no-block omniroute-db-prealloc.service"
+        ];
+      };
+    };
+
+    # DB file PREALLOCATOR (owner ask 2026-12-04, see dbPreallocMb): keep
+    # storage.sqlite at/above the floor so the gateway's writes consume the
+    # freelist instead of extending the file (the slow path on ZFS, and
+    # synchronous on the gateway's one event loop). Fill with filler rows ->
+    # DROP -> pages survive as free pages (autovacuum=NONE), file size stays.
+    # Same live-DB shape as the prune unit above: docker exec node + better-
+    # sqlite3 inside the container, chunked commits + sleeps so a busy loop
+    # only sees short blocks. If the gateway is down (or wedged past the
+    # 60 s timeout) the run is skipped, not fought: the timer re-tries daily.
+    systemd.services.omniroute-db-prealloc = {
+      description = "Keep the OmniRoute storage.sqlite file at its prealloc floor";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = pkgs.writeShellScript "omniroute-db-prealloc" ''
+          set -u
+          ${pkgs.docker}/bin/docker exec omniroute node -e '
+            const fs = require("fs");
+            const P = "/app/data/storage.sqlite";
+            const FLOOR = ${toString cfg.dbPreallocMb} * 1048576;
+            const db = new (require("better-sqlite3"))(P, { timeout: 15000 });
+            const pageSize = db.pragma("page_size", { simple: true });
+            const freelist = db.pragma("freelist_count", { simple: true }) || 0;
+            const size = fs.statSync(P).size;
+            const HEADROOM = FLOOR / 4; // the free-page reserve below the floor
+            console.log("size", Math.round(size / 1048576) + "MB", "freelist", freelist, "floor", Math.round(FLOOR / 1048576) + "MB");
+            // The real guarantee is the freelist (future writes consume free
+            // pages, whatever the file size says). Goal state: file >= FLOOR
+            // AND free pages >= HEADROOM. A file at FLOOR but full of live
+            // data has no slack -> grow PAST the floor until the drop leaves
+            // HEADROOM of free pages.
+            if (size >= FLOOR && freelist * pageSize >= HEADROOM) { console.log("no-op (floor + freelist ok)"); process.exit(0); }
+            const target = Math.max(FLOOR, size + Math.max(0, HEADROOM - freelist * pageSize));
+            db.pragma("journal_mode = WAL");
+            db.exec("CREATE TABLE IF NOT EXISTS _prealloc_filler (k INTEGER PRIMARY KEY, v BLOB)");
+            // ~8 MB chunks per transaction: small enough that a live gateway
+            // stalls only tens of ms per commit, big enough that 500 MB does
+            // not take 1000 transactions (measured on a copy of the live DB:
+            // 32 MB of fill in 632 ms; a 4 MB write AFTER the drop grew the
+            // file 0 MB - that is the whole point).
+            const CH = Math.max(1, Math.round(8 * 1048576 / pageSize));
+            const ins = db.prepare("INSERT INTO _prealloc_filler (v) VALUES (?)");
+            const blob = Buffer.alloc(pageSize - 128, 7);
+            const chunk = db.transaction(() => { for (let i = 0; i < CH; i++) ins.run(blob); });
+            const t0 = Date.now();
+            while (fs.statSync(P).size < target && Date.now() - t0 < 600000) {
+              chunk();
+              db.pragma("wal_checkpoint(PASSIVE)");
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+            }
+            // Drop the filler -> its pages go on the freelist and the file
+            // KEEPS the grown size (auto_vacuum is INCREMENTAL (2), measured -
+            // freed pages are only returned to the OS by an explicit
+            // incremental_vacuum/VACUUM, never automatically).
+            db.prepare("DELETE FROM _prealloc_filler").run();
+            db.exec("DROP TABLE IF EXISTS _prealloc_filler");
+            db.pragma("wal_checkpoint(TRUNCATE)");
+            db.pragma("journal_size_limit = 33554432");
+            db.exec("PRAGMA optimize");
+            console.log("done size", Math.round(fs.statSync(P).size / 1048576) + "MB",
+              "freelist", db.pragma("freelist_count", { simple: true }),
+              Math.round(Date.now() - t0) + "ms");
+            db.close();
+          ' || echo "omniroute-db-prealloc: gateway not exec-able (down/wedged) - skipped, timer retries" >&2
+        '';
+      };
+    };
+
+    systemd.timers.omniroute-db-prealloc = lib.mkIf (cfg.dbPreallocMb != null) {
+      description = "Daily OmniRoute db-file prealloc top-up (04:47, after the weekly prune window)";
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "10m";
+        OnUnitActiveSec = "24h";
+        RandomizedDelaySec = "30m";
       };
     };
 
@@ -1192,7 +1472,7 @@ in {
     # mounted files at runtime; nothing sensitive lands in the store script.
     # Same unit drives the per-service inference keys (cfg.keys, audit #7): one fetch/auth/
     # health preamble, two reconcilers - deliberately not a second unit duplicating it.
-    systemd.services.omniroute-seed-providers = mkIf (cfg.seed.enable && (managedSeedConns != [] || managedKeys != [])) {
+    systemd.services.omniroute-seed-providers = mkIf (cfg.seed.enable && (managedSeedConns != [] || managedKeys != [] || grantSpecs != [])) {
       description = "Reconcile nix-declared OmniRoute provider connections and per-service API keys";
       after = ["omniroute.service"];
       wants = ["omniroute.service"];
@@ -1449,15 +1729,25 @@ in {
         + lib.concatMapStringsSep "\n"
         # >/dev/null: ensure_key's stdout is the RAW VALUE (the tool's contract) - the
         # unit must not journal it. All human log lines already go to stderr.
-        (k: ''ensure_key "${k.name}" ${lib.escapeShellArg k.keyName} "${k.envVar}" ${lib.escapeShellArg k.modelsJson} "${k.filePath}" "${k.envFilePath}" >/dev/null'')
+        (k: ''ensure_key "${k.name}" ${lib.escapeShellArg k.keyName} "${k.envVar}" ${lib.escapeShellArg k.modelsJson} ${lib.escapeShellArg k.scopesJson} "${k.filePath}" "${k.envFilePath}" >/dev/null'')
         managedKeys
+        + lib.optionalString (cfg.keyScopeGrants != {}) "\n"
+        + lib.optionalString (cfg.keyScopeGrants != {}) ''
+          # Grants-only pass for rows nix does NOT own (keyScopeGrants): union, never
+          # revoke, never create (a name typo stays quiet - there is nothing to
+          # reconcile against). Runs last so it also fixes a row ensure_key just
+          # minted whose nix scopes list omitted an extra someone grants by hand.
+        ''
+        + lib.concatMapStringsSep "\n"
+        (g: ''grant_scopes ${lib.escapeShellArg g.name} ${lib.escapeShellArg g.scopesJson}'')
+        grantSpecs
         + "\n"
         + ''
           exit $fail
         '';
     };
 
-    # `omniroute-mint-key <gateway-name> [file-base] [ENV_VAR] [models-json]`: the
+    # `omniroute-mint-key <gateway-name> [file-base] [ENV_VAR] [models-json] [scopes-json]`: the
     # ROOT operator's mint (or re-adopt) of ONE key, through the SAME /api/keys
     # reconciler the seed unit runs (rule 2: keyLib sourced). stdout = the raw sk-
     # value; every human line is stderr. `file-base` (default keysDir/<name>) gets
@@ -1478,7 +1768,7 @@ in {
           exit 4
         fi
         if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-          echo "usage: omniroute-mint-key <gateway-key-name> [file-base|\"-\"] [ENV_VAR] [models-json]" >&2
+          echo "usage: omniroute-mint-key <gateway-key-name> [file-base|\"-\"] [ENV_VAR] [models-json] [scopes-json]" >&2
           echo "       stdout = the raw sk- value; stderr = progress. Idempotent (re-runs re-adopt)." >&2
           exit 2
         fi
@@ -1486,6 +1776,7 @@ in {
         base="''${2:-${cfg.keysDir}/$1}"
         envvar="''${3:-OMNIROUTE_API_KEY}"
         models_json="''${4:-null}"
+        scopes_json="''${5:-null}"
         API="http://127.0.0.1:${toString config.PORTS.omniroute}"
         TOKEN_FILE="${config.sops.secrets."omniroute-management-access-token".path}"
         [ -r "$TOKEN_FILE" ] || { echo "omniroute-mint-key: management token unreadable (seed one first)" >&2; exit 1; }
@@ -1498,12 +1789,12 @@ in {
         if [ "$base" = "-" ]; then
           # files off: reconcile into a throwaway under /dev/shm, keep stdout.
           tmp="$(mktemp -d /dev/shm/omniroute-mint-key.XXXXXX)"
-          ensure_key "$kname" "$kname" "$envvar" "$models_json" "$tmp/raw" "$tmp/env"
+          ensure_key "$kname" "$kname" "$envvar" "$models_json" "$scopes_json" "$tmp/raw" "$tmp/env"
           rc=$fail
           rm -rf "$tmp"
           exit $rc
         fi
-        ensure_key "$kname" "$kname" "$envvar" "$models_json" "$base" "$base.env"
+        ensure_key "$kname" "$kname" "$envvar" "$models_json" "$scopes_json" "$base" "$base.env"
         exit $fail
       '')
     ];

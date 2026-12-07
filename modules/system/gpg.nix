@@ -22,7 +22,9 @@
       pinentry-all
       pinentry-rofi
     ];
-    services.dbus.packages = with pkgs; [gcr];
+    # 26.11: bare `gcr` removed (split into gcr_3/gcr_4 by GTK ABI). gcr_3 is the
+    # GTK3 gcr-prompter this D-Bus activation always shipped; no GTK4 in this pinentry set.
+    services.dbus.packages = with pkgs; [gcr_3];
     services.pcscd.enable = true;
     programs.mtr.enable = true;
     programs.gnupg.agent = {

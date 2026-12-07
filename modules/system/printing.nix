@@ -31,7 +31,9 @@
 
     environment.systemPackages = with pkgs; [
       hplipWithPlugin
-      xsane
+      # xsane dropped at the 26.11 bump: it builds against gtk2, which 26.11 marks
+      # broken (removal before 27.05, NixOS/nixpkgs#410814) and its new problems
+      # framework refuses to evaluate. simple-scan below is the maintained frontend.
       simple-scan
       dbus
       cups-pk-helper

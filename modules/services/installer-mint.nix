@@ -56,6 +56,7 @@
     PREFIX = os.environ["MINT_PREFIX"]
     KEYSDIR = os.environ["MINT_KEYSDIR"]
     MODELS = json.loads(os.environ.get("MINT_MODELS", "null"))
+    SCOPES = json.loads(os.environ.get("MINT_SCOPES", "null"))
     LIMIT = int(os.environ.get("MINT_RATE", "30"))
     PORT = int(os.environ.get("MINT_PORT", "0"))
 
@@ -181,6 +182,14 @@
             if MODELS is not None:
                 body["modelAccessMode"] = "restricted"
                 body["allowedModels"] = MODELS
+            if SCOPES is not None:
+                # The create honors `scopes` (measured on the live gateway
+                # 2026-12-07: the create RESPONSE masks the field but the row
+                # keeps it). Re-adopts never rescope - same doctrine as MODELS;
+                # existing device rows get the scope from the hub's seed-unit
+                # grants instead (MODULES.services.omniroute.keyScopeGrants names
+                # them, or a one-off omniroute-mint-key <name> - - '<scopes-json>').
+                body["scopes"] = SCOPES
             created = mgmt("/api/keys", method="POST", body=body)
             key = created.get("key") or ""
             if not key.startswith("sk-"):
@@ -246,6 +255,22 @@ in {
         Model ACL for minted device keys: null = the gateway default "all" (the same
         catalogue every harness sees - the owner's "my exact config" ask), a list =
         restricted to exactly those models at CREATE (re-adopts never rescope).
+      '';
+    };
+
+    keyScopes = mkOption {
+      type = types.nullOr (types.listOf types.str);
+      default = null;
+      example = ["self:usage" "self:account-quota"];
+      description = ''
+        Feature scopes for minted device keys (the /api/keys `scopes` array): null =
+        the gateway default (create without the field), a list = created WITH these
+        scopes (measured 2026-12-07: POST honors `scopes` although the create
+        response masks the field). Like keyModels, RE-ADOPTS never rescope - device
+        rows minted before this was set get their scopes from the hub's seed unit
+        instead (MODULES.services.omniroute.keyScopeGrants lists them by row name).
+        The fleet sets ["self:usage" "self:account-quota"] so the codex-quota-gate
+        omp extension can read /v1/me/status on every installed box.
       '';
     };
 
@@ -325,6 +350,7 @@ in {
         MINT_PREFIX = cfg.namePrefix;
         MINT_KEYSDIR = cfg.keysDir;
         MINT_MODELS = builtins.toJSON cfg.keyModels;
+        MINT_SCOPES = builtins.toJSON cfg.keyScopes;
         MINT_RATE = toString cfg.ratePerHour;
         MINT_PORT = toString config.PORTS.installerMint;
       };

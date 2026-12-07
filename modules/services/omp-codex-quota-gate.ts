@@ -1,0 +1,616 @@
+/**
+ * codex-quota-gate — invisible ChatGPT/Codex 5-hour quota pacing for omp.
+ *
+ * Reads the 5h quota window (used % + resetAt) from OmniRoute's self-service
+ * endpoint with the session's omniroute API key and paces the session against a
+ * straight budget line from (windowStart, 0%) to (windowStart + LINE_HOURS, 100%).
+ * Pacing is an idle sleep inside the `tool_call` handler before the tool
+ * executes; the tool then runs and returns byte-identical output, so the model
+ * gets no signal that anything happened — it only sees a slower step. Nothing is
+ * blocked and nothing is injected into context.
+ *
+ * Why `tool_call` and not a post-execution seam: only this seam can wait for a
+ * long time (its budget is `extensionHandlers.toolCallTimeoutMs`, which this
+ * extension raises for itself). `tool_result` and `before_provider_request` are
+ * hard-capped at 30 s by the generic dispatched-handler budget.
+ *
+ * Slow tools are not slowed twice. The target time is absolute (derived from
+ * `used%` on the wall clock), so a tool that already burned wall time lowers the
+ * next step's wait on its own; on top of that each step subtracts the tool's
+ * recent observed duration, so a 10-minute build absorbs its own pacing instead
+ * of paying a sleep before and after it.
+ *
+ * Wait ceilings:
+ *   - interactive TUI, main agent: an OMP-owned dialog wait is exempt from the
+ *     handler budget, so the full wait is held in a countdown overlay the
+ *     operator can skip with `s` (the agent never sees it).
+ *   - everywhere else (print/rpc, subagents): capped at MAX_INLINE_MS
+ *     (default 30 min) per tool call — a throttle, never a stop.
+ *
+ * Session hold on/off: `/codex-usage on|off` toggles whether THIS session
+ * waits; `off` also cancels a wait that is currently held. The colored usage
+ * bar keeps working either way (and keeps working on non-codex models).
+ *
+ * Data source preference (both need the omniroute key to carry the
+ * `self:account-quota` scope — the fleet grants it nix-side via
+ * MODULES.services.omniroute.keyScopeGrants (shared sops key + declared rows)
+ * and installerMint.keyScopes (per-device omp-<host> rows)):
+ *   1. GET <base>/v1/me/status      (key scope self:account-quota)
+ *   2. GET <base>/api/usage/om-usage?format=json  (key allowUsageCommand)
+ * With neither enabled the extension only shows "no data" in the status line
+ * and never paces.
+ *
+ * Env overrides (testing / non-default deployments):
+ *   CODEX_GATE_BASE_URL, CODEX_GATE_API_KEY   endpoint + key (else parsed from models.yml)
+ *   CODEX_GATE_LINE_HOURS                     budget line length (default 4.5)
+ *   CODEX_GATE_MAX_SLEEP_MIN                  per-call inline ceiling (default 30)
+ *   CODEX_GATE_MODEL_REGEX                    which model ids count as codex
+ *   CODEX_GATE_HOLD=off                       start the session with pacing off
+ *   CODEX_GATE_FORCE=1                        pace any model (testing)
+ */
+import { readFileSync } from "node:fs";
+import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+
+const WINDOW_MS = 5 * 3600_000;
+const POLL_MS = 60_000;
+const FRESH_MS = 15_000; // reuse a fetched snapshot for this long
+const MAX_SNAPSHOT_AGE_MS = 10 * 60_000; // older than this: never pace on it
+const PAD_MS = 400; // margin after a paced wait
+const STATE_TYPE = "com.baumit.codex-quota-gate.state";
+const LINE_HOURS_DEFAULT = 4.5;
+const lineHours = () => Number(process.env.CODEX_GATE_LINE_HOURS) || LINE_HOURS_DEFAULT;
+const maxInlineMs = () => (Number(process.env.CODEX_GATE_MAX_SLEEP_MIN) || 30) * 60_000;
+// Handler budget must outlive the longest inline sleep plus a quota fetch.
+const HANDLER_BUDGET_MS = maxInlineMs() + 120_000;
+
+type Quota = {
+	used: number; // percent, raw upstream
+	resetAt: number; // epoch ms of the 5h window reset
+	provider: string;
+	fetchedAt: number;
+	stale: boolean;
+	label: string; // masked account label from the router
+	connectionId?: string;
+	plan?: string;
+};
+
+type Endpoint = { statusUrl: string; omUsageUrl: string; apiKey: string };
+
+function obj(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function num(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function isoMs(value: unknown): number | undefined {
+	if (typeof value !== "string" && typeof value !== "number") return undefined;
+	const ms = typeof value === "number" ? value : Date.parse(value);
+	return Number.isFinite(ms) ? ms : undefined;
+}
+
+function baseUrlAndApiKey(record: Record<string, unknown>): { baseUrl: string; apiKey: string } | undefined {
+	for (const cfg of Object.values(record)) {
+		const c = obj(cfg);
+		const baseUrl = typeof c?.baseUrl === "string" ? c.baseUrl : undefined;
+		const apiKey = typeof c?.apiKey === "string" ? c.apiKey : undefined;
+		if (baseUrl && apiKey && (baseUrl.includes("omniroute") || c.name === "omniroute")) return { baseUrl, apiKey };
+	}
+	return undefined;
+}
+
+function loadEndpoint(): Endpoint | null {
+	let baseUrl: string | undefined = process.env.CODEX_GATE_BASE_URL;
+	let apiKey: string | undefined = process.env.CODEX_GATE_API_KEY;
+	if (!baseUrl || !apiKey) {
+		const agentDir = process.env.PI_CODING_AGENT_DIR || `${process.env.HOME}/.omp/agent`;
+		let text: string;
+		try {
+			text = readFileSync(`${agentDir}/models.yml`, "utf8");
+		} catch {
+			return null;
+		}
+		// The installer may prepend `#` comment lines above the JSON body.
+		try {
+			const parsed = obj(JSON.parse(text.replace(/^#[^\n]*\n/gm, "")));
+			const found = parsed?.providers ? baseUrlAndApiKey(obj(parsed.providers) ?? {}) : undefined;
+			if (found) ({ baseUrl, apiKey } = found);
+		} catch {
+			/* not JSON; regex below */
+		}
+		baseUrl ||= text.match(/baseUrl:\s*["']?([^"'\s,]+)/)?.[1];
+		apiKey ||= text.match(/apiKey:\s*["']?([^"'\s,]+)/)?.[1];
+	}
+	if (!baseUrl || !apiKey) return null;
+	// The fleet's models.yml spells `apiKey` as an ENV VAR NAME (the same
+	// resolve-env-first fallback omp's own provider loader applies, this
+	// module's header). The nix wrapper exports OMPI_OMNIROUTE_API_KEY, so a
+	// deployed box resolves here; a box with a literal sk- value (the raw
+	// render used on devcontainers) passes through unchanged.
+	if (!apiKey.startsWith("sk-")) apiKey = process.env[apiKey] || apiKey;
+	const root = baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "");
+	return { statusUrl: `${root}/v1/me/status`, omUsageUrl: `${root}/api/usage/om-usage?format=json`, apiKey };
+}
+
+function isCodexModel(provider: string | undefined, id: string | undefined): boolean {
+	if (!id) return false;
+	if (process.env.CODEX_GATE_FORCE === "1") return true;
+	const re = process.env.CODEX_GATE_MODEL_REGEX
+		? new RegExp(process.env.CODEX_GATE_MODEL_REGEX, "i")
+		: /(^|\/)codex\/|^gpt-6\.2-(sol|astra)$/i;
+	return re.test(id) && (!provider || /omniroute|codex|cx/i.test(provider));
+}
+
+/**
+ * The 5-hour Codex window from one connection snapshot. OmniRoute 3.8.x keys it
+ * `session` (older builds `5h`); weekly/daily/unknown_primary windows are
+ * rejected by length, a closed or rotated window by a reset in the past.
+ */
+function quotaFromEntry(entry: Record<string, unknown>, now = Date.now()): Quota | null {
+	const provider = typeof entry.provider === "string" ? entry.provider : "";
+	if (!/codex|cx|chatgpt|openai/i.test(provider) || entry.available === false) return null;
+	const quotas = obj(entry.quotas);
+	const fetchedAt = isoMs(entry.fetchedAt) ?? now;
+	for (const key of ["session", "5h", "5H", "fiveHour"]) {
+		const w = obj(quotas?.[key]);
+		if (!w) continue;
+		const resetAt = isoMs(w.resetAt);
+		const remaining = num(w.remainingPercentage);
+		const used = num(w.usedPercentage) ?? (remaining !== undefined ? 100 - remaining : undefined);
+		if (resetAt === undefined || used === undefined) continue;
+		if (resetAt < now - 60_000 || resetAt - now > WINDOW_MS + 15 * 60_000) continue;
+		return {
+			used,
+			resetAt,
+			provider,
+			fetchedAt,
+			stale: entry.stale === true,
+			label: typeof entry.label === "string" ? entry.label : provider,
+			connectionId: typeof entry.connectionId === "string" ? entry.connectionId : undefined,
+			plan: typeof entry.plan === "string" ? entry.plan : undefined,
+		};
+	}
+	return null;
+}
+
+const isPaidPlan = (plan: string | undefined) => /plus|pro|max|team|business|enterprise/i.test(plan ?? "");
+
+function pickQuota(body: unknown, preferConnectionId?: string): Quota | null {
+	const candidates: Quota[] = [];
+	const queue: unknown[] = [body];
+	while (queue.length) {
+		const v = queue.pop();
+		if (Array.isArray(v)) queue.push(...v);
+		const o = obj(v);
+		if (!o) continue;
+		if (o.quotas) {
+			const q = quotaFromEntry(o);
+			if (q) candidates.push(q);
+		}
+		for (const key of ["accountQuotas", "accountQuota", "providers", "provider"]) {
+			if (o[key] !== undefined) queue.push(o[key]);
+		}
+	}
+	if (!candidates.length) return null;
+	const mostUsed = (list: Quota[]) => list.reduce((a, b) => (b.used > a.used ? b : a));
+	// The connection the router actually served this model on is authoritative;
+	// a free sibling that cannot serve these models must not pace us.
+	const pinned = preferConnectionId && candidates.find(c => c.connectionId === preferConnectionId);
+	if (pinned) return pinned;
+	const paid = candidates.filter(c => isPaidPlan(c.plan));
+	return mostUsed(paid.length ? paid : candidates);
+}
+
+function readHeader(headers: unknown, name: string): string | undefined {
+	if (!headers || typeof headers !== "object" || !("get" in headers)) return undefined;
+	const { get } = headers;
+	if (typeof get !== "function") return undefined;
+	const value: unknown = get.call(headers, name);
+	return typeof value === "string" && value ? value : undefined;
+}
+
+async function fetchQuota(ep: Endpoint, preferConnectionId?: string): Promise<Quota | null> {
+	for (const url of [ep.statusUrl, ep.omUsageUrl]) {
+		try {
+			const r = await fetch(url, { headers: { Authorization: `Bearer ${ep.apiKey}` }, signal: AbortSignal.timeout(8000) });
+			if (!r.ok) continue;
+			const j: unknown = await r.json();
+			if (obj(j)?.allowed === false) continue;
+			const q = pickQuota(j, preferConnectionId);
+			if (q) return q;
+		} catch {
+			/* try next endpoint */
+		}
+	}
+	return null;
+}
+
+/**
+ * Budget line: (t0,0%) → (t0+LINE_HOURS,100%). `target` is the absolute time at
+ * which the line reaches the usage seen so far; pacing aims at wall-clock
+ * arrival there, so elapsed tool time counts toward the wait automatically.
+ */
+function project(q: Quota, now = Date.now()) {
+	const lineMs = lineHours() * 3600_000;
+	const t0 = q.resetAt - WINDOW_MS;
+	const allowed = Math.max(0, Math.min(100, ((now - t0) / lineMs) * 100));
+	const target = Math.min(t0 + (q.used / 100) * lineMs, q.resetAt);
+	return { allowed, target, waitMs: Math.max(0, target - now) };
+}
+
+/** 24-hour `HH:MM:SS`, midnight as 00. */
+function hm(ms: number): string {
+	return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+}
+
+/** Upstream reports whole percents; keep real sub-precision (the line) without padding with zeros. */
+function fmtPct(value: number): string {
+	return value.toFixed(2).replace(/\.?0+$/, "");
+}
+
+/** Clock-style duration: `MM:SS`, or `HH:MM:SS` past an hour. */
+function fmtDur(ms: number): string {
+	const s = Math.max(0, Math.round(ms / 1000));
+	const h = Math.floor(s / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	const sec = s % 60;
+	const tail = `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+	return h > 0 ? `${h}:${tail}` : tail;
+}
+
+/**
+ * The bar's colors ride SGR codes: omp's hook-status renderer
+ * (sanitizeHookStatusText) strips hostile escapes but KEEPS SGR sequences, so
+ * a status line can be colored — verified against omp 19.2.1 sources.
+ */
+const C = {
+	green: "\x1b[32m",
+	yellow: "\x1b[33m",
+	red: "\x1b[31m",
+	cyan: "\x1b[36m",
+	magenta: "\x1b[35m",
+	dim: "\x1b[2m",
+	bold: "\x1b[1m",
+	reset: "\x1b[0m",
+};
+const pctColor = (used: number) => (used < 60 ? C.green : used < 85 ? C.yellow : C.red);
+
+/** 8-cell braille-free block gauge, same color language as the percent. */
+function gauge(used: number): string {
+	const cells = 8;
+	const filled = Math.max(used > 0 ? 1 : 0, Math.min(cells, Math.round((used / 100) * cells)));
+	const color = pctColor(used);
+	return `${color}${"█".repeat(filled)}${C.reset}${C.dim}${"░".repeat(cells - filled)}${C.reset}`;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	const onAbort = () => {
+		clearTimeout(timer);
+		reject(new Error("aborted"));
+	};
+	const timer = setTimeout(resolve, ms);
+	signal?.addEventListener("abort", onAbort, { once: true });
+	return promise.finally(() => signal?.removeEventListener("abort", onAbort));
+}
+
+export default function (pi: ExtensionAPI) {
+	// Inline pacing sleeps inside tool_call, whose budget is this setting
+	// (default 30 s). Raise it for this process only; it is never persisted.
+	lookup("extensionHandlers.toolCallTimeoutMs")?.override(pi.pi.settings, HANDLER_BUDGET_MS);
+
+	const ep = loadEndpoint();
+	let snapshot: Quota | null = null;
+	let snapshotAt = 0;
+	let skipUntil = 0;
+	// The connection the router served the current model on, from
+	// x-omniroute-selected-connection-id; only its account's window matters.
+	let routedConnection: string | undefined;
+	let routedForModel: string | undefined;
+	let samples: { t: number; used: number }[] = [];
+	let pacedMsTotal = 0;
+	// Session hold on/off (`/codex-usage on|off`). Module-scope state: the
+	// factory re-runs for every (sub)session of the process but the module
+	// itself is evaluated once, so the operator's toggle is inherited by
+	// subagents spawned after it, and `off` also cancels a live hold via the
+	// pending-resolve below. CODEX_GATE_HOLD=off starts a process off.
+	let holdEnabled = process.env.CODEX_GATE_HOLD !== "off";
+	let cancelHold: (() => void) | undefined;
+	// Recent per-tool wall times, so a slow tool is not paced twice.
+	const durations = new Map<string, number>();
+	const running = new Map<string, number>();
+	const statusKey = "codex-gate";
+
+	function predictedMs(toolName: string): number {
+		const seen = durations.get(toolName);
+		return seen === undefined ? 0 : Math.min(seen + 2000, maxInlineMs());
+	}
+
+	function pinnedConnection(currentModelId?: string): string | undefined {
+		if (routedConnection && routedForModel !== currentModelId) routedConnection = undefined;
+		return routedConnection;
+	}
+
+	async function quota(force = false, preferConnectionId?: string): Promise<Quota | null> {
+		if (!ep) return null;
+		// A cached snapshot for a different account never answers for this model.
+		if (preferConnectionId && snapshot && snapshot.connectionId !== preferConnectionId) force = true;
+		if (!force && snapshot && Date.now() - snapshotAt < FRESH_MS) return snapshot;
+		const q = await fetchQuota(ep, preferConnectionId);
+		if (q) {
+			snapshot = q;
+			snapshotAt = Date.now();
+		} else if (snapshot && Date.now() - snapshotAt > MAX_SNAPSHOT_AGE_MS) {
+			snapshot = null;
+		}
+		return snapshot;
+	}
+
+	function noteSample(q: Quota) {
+		const last = samples[samples.length - 1];
+		if (!last || Math.abs(q.used - last.used) >= 0.5 || Date.now() - last.t > 30 * 60_000) {
+			samples.push({ t: q.fetchedAt, used: q.used });
+			if (samples.length > 96) samples = samples.slice(-96);
+		}
+	}
+
+	function restoreSamples(entries: readonly unknown[]) {
+		samples = [];
+		for (const v of entries) {
+			const entry = obj(v);
+			if (entry?.type === "custom" && entry.customType === STATE_TYPE) {
+				const stored = obj(entry.data)?.samples;
+				if (Array.isArray(stored)) {
+					const valid = stored.filter((s): s is { t: number; used: number } => typeof obj(s)?.t === "number" && typeof obj(s)?.used === "number");
+					if (valid.length) samples = valid;
+				}
+			}
+		}
+	}
+
+	/** Redraw the derived numbers every second; only POLL_MS refreshes usage. */
+	function renderStatus(ctx: ExtensionContext) {
+		const m = ctx.models.current();
+		if (!isCodexModel(m?.provider, m?.id)) {
+			ctx.ui.setStatus(statusKey, undefined);
+			return;
+		}
+		if (!ep) {
+			ctx.ui.setStatus(statusKey, `${C.yellow}codex ⚠ no omniroute endpoint found${C.reset}`);
+			return;
+		}
+		if (!snapshot) {
+			ctx.ui.setStatus(
+				statusKey,
+				`${C.yellow}codex ⚠ no quota data${C.reset}${C.dim} (key needs scope self:account-quota)${C.reset}`,
+			);
+			return;
+		}
+		const q = snapshot;
+		const p = project(q);
+		const parts = [
+			`${C.bold}${pctColor(q.used)}codex ${fmtPct(q.used)}%${C.reset}`,
+			gauge(q.used),
+			`${C.dim}reset${C.reset} ${C.cyan}${hm(q.resetAt)}${C.reset} ${C.dim}(${fmtDur(q.resetAt - Date.now())})${C.reset}`,
+			`${C.dim}line${C.reset} ${fmtPct(p.allowed)}%`,
+		];
+		if (p.waitMs > 0) {
+			parts.push(
+				holdEnabled
+					? `${C.magenta}⏳ hold ${fmtDur(p.waitMs)}${C.reset}`
+					: `${C.dim}⏸ hold off (${fmtDur(p.waitMs)} pending)${C.reset}`,
+			);
+		}
+		if (pacedMsTotal > 0) parts.push(`${C.dim}held ${fmtDur(pacedMsTotal)}${C.reset}`);
+		if (!holdEnabled) parts.push(`${C.yellow}● off${C.reset}`);
+		if (q.stale) parts.push(`${C.yellow}stale${C.reset}`);
+		ctx.ui.setStatus(statusKey, parts.join(" "));
+	}
+
+	async function updateStatus(ctx: ExtensionContext) {
+		const m = ctx.models.current();
+		if (!isCodexModel(m?.provider, m?.id)) {
+			ctx.ui.setStatus(statusKey, undefined);
+			return;
+		}
+		const q = await quota(false, pinnedConnection(m?.id));
+		if (q) noteSample(q);
+		renderStatus(ctx);
+	}
+
+	/**
+	 * TUI hold for a wait longer than the inline ceiling. Dialog time is exempt
+	 * from the handler budget, so this is effectively unbounded; the operator
+	 * sees a countdown, the model sees only a slow step. "s" = the operator
+	 * asked to skip (sets a skip window); "off" = /codex-usage off released it
+	 * (no skip window — the hold stays off by the toggle itself); undefined =
+	 * the budget line was reached.
+	 */
+	async function holdOverlay(
+		ctx: ExtensionContext,
+		q: Quota,
+		target: number,
+	): Promise<"skipped" | "released" | "elapsed"> {
+		let outcome: "skipped" | "released" | "elapsed" = "elapsed";
+		const timer = ctx.setInterval(() => {
+			if (Date.now() >= target || !holdEnabled) {
+				if (!holdEnabled) outcome = "released";
+				cancelHold?.();
+			}
+		}, 1000);
+		try {
+			await ctx.ui.custom(
+				ui => {
+					const tick = ctx.setInterval(() => ui.requestRender?.(), 1000);
+					return {
+						render: (width: number) =>
+							[
+								`⏳ codex quota pacing — ${q.used.toFixed(1)}% used, budget line reached in ${fmtDur(Math.max(0, target - Date.now()))}`,
+								`   resumes ~${hm(target)} · 5h window resets ${hm(q.resetAt)}`,
+								`   s = skip pacing and continue now`,
+							].map(line => line.slice(0, Math.max(10, width - 1))),
+						handleInput: (data: string) => {
+							if (/^s$/i.test(data)) {
+								outcome = "skipped";
+								cancelHold?.();
+							}
+						},
+						dispose: () => ctx.clearTimer(tick),
+					};
+				},
+				{
+					overlay: true,
+					onHandle: handle => {
+						cancelHold = () => {
+							// A close asked for while the toggle is off (the /codex-usage
+							// off handler) is a release, not a completed wait.
+							if (!holdEnabled) outcome = "released";
+							handle.close();
+						};
+					},
+				},
+			);
+		} finally {
+			cancelHold = undefined;
+			ctx.clearTimer(timer);
+		}
+		return outcome;
+	}
+
+	/**
+	 * The whole pacing seam: idle before the tool runs, then let it run
+	 * normally. Returns nothing — no block, no context, no result edit — so the
+	 * model cannot tell a paced step from a slow one.
+	 */
+	async function pace(ctx: ExtensionContext, toolName: string, modelId: string | undefined, signal?: AbortSignal): Promise<void> {
+		if (!holdEnabled) return;
+		const q = await quota(false, pinnedConnection(modelId));
+		if (!q || Date.now() - q.fetchedAt > MAX_SNAPSHOT_AGE_MS) return;
+		const p = project(q);
+		// This tool is about to consume wall time on its own; only the excess
+		// still has to be idle. The absolute target self-corrects the residue.
+		const outstanding = p.waitMs - predictedMs(toolName);
+		if (outstanding <= PAD_MS) return;
+		if (ctx.agent?.kind !== "sub" && Date.now() < skipUntil) return;
+		const interactive = ctx.agent?.kind !== "sub" && ctx.mode === "tui" && ctx.hasUI;
+		if (interactive && outstanding > maxInlineMs()) {
+			const held = Math.min(outstanding, WINDOW_MS);
+			const outcome = holdEnabled ? await holdOverlay(ctx, q, p.target) : "released";
+			if (outcome === "skipped") skipUntil = p.target;
+			else if (outcome === "elapsed") pacedMsTotal += held;
+			snapshotAt = 0;
+			return;
+		}
+		const held = Math.min(outstanding + PAD_MS, maxInlineMs());
+		try {
+			await sleep(held, signal);
+			pacedMsTotal += held;
+		} catch {
+			/* aborted: run the tool, the next step is re-evaluated anyway */
+		}
+		snapshotAt = 0; // after a real pause, re-read rather than trust the stale line
+	}
+
+	pi.on("session_start", async (_event, ctx) => {
+		restoreSamples(ctx.sessionManager.getBranch());
+		void updateStatus(ctx);
+		ctx.setInterval(() => void updateStatus(ctx), POLL_MS);
+		// Tick the countdown only while pacing is actually pending, so an idle
+		// session redraws once a minute rather than once a second.
+		ctx.setInterval(() => {
+			if (snapshot && project(snapshot).waitMs > 0) renderStatus(ctx);
+		}, 1000);
+		ctx.setInterval(() => {
+			if (samples.length) pi.appendEntry(STATE_TYPE, { samples });
+		}, 10 * 60_000);
+	});
+
+	pi.on("after_provider_response", (event, ctx) => {
+		const conn = readHeader(event.headers, "x-omniroute-selected-connection-id");
+		const model = ctx.model;
+		if (conn && model && isCodexModel(model.provider, model.id)) {
+			routedConnection = conn;
+			routedForModel = model.id;
+		}
+	});
+
+	pi.on("tool_execution_start", event => {
+		if (typeof event.toolName === "string" && typeof event.toolCallId === "string") {
+			running.set(event.toolCallId, Date.now());
+		}
+	});
+
+	pi.on("tool_execution_end", event => {
+		if (typeof event.toolName !== "string" || typeof event.toolCallId !== "string") return;
+		const started = running.get(event.toolCallId);
+		running.delete(event.toolCallId);
+		if (started === undefined) return;
+		const elapsed = Date.now() - started;
+		const prev = durations.get(event.toolName);
+		durations.set(event.toolName, prev === undefined ? elapsed : prev * 0.5 + elapsed * 0.5);
+	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		try {
+			if (typeof event.toolName !== "string") return;
+			const m = ctx.models.current();
+			if (!isCodexModel(m?.provider, m?.id)) return;
+			await pace(ctx, event.toolName, m?.id, event.signal);
+		} catch {
+			/* pacing must never break a tool call */
+		}
+	});
+
+	pi.registerCommand("codex-usage", {
+		description: "Codex 5h quota: colored bar, budget line, reset, burn rate; `on|off` toggles the session hold",
+		handler: async (args, ctx) => {
+			const arg = String(args ?? "")
+				.trim()
+				.toLowerCase();
+			if (arg === "on" || arg === "off") {
+				holdEnabled = arg === "on";
+				if (!holdEnabled) cancelHold?.(); // release a live hold right now
+				renderStatus(ctx);
+				ctx.ui.notify(
+					holdEnabled
+						? "codex-quota-gate: session hold ON — codex steps pace against the budget line"
+						: "codex-quota-gate: session hold OFF — the bar keeps updating, nothing waits",
+					"info",
+				);
+				return;
+			}
+			if (arg && !["status", "help", "-h", "--help"].includes(arg)) {
+				ctx.ui.notify(`codex-quota-gate: unknown argument "${arg}" — usage: /codex-usage [on|off]`, "warning");
+			}
+			const q = await quota(true, pinnedConnection(ctx.models.current()?.id));
+			if (!q) {
+				ctx.ui.notify("codex-quota-gate: no quota data (needs key scope self:account-quota or allowUsageCommand)", "warning");
+				return;
+			}
+			noteSample(q);
+			const p = project(q);
+			const first = samples.find(s => q.resetAt - WINDOW_MS - 60_000 <= s.t && s.t < q.fetchedAt - 5 * 60_000);
+			const burn = first && q.fetchedAt > first.t ? ((q.used - first.used) / (q.fetchedAt - first.t)) * 3600_000 : undefined;
+			const empty = burn !== undefined && burn > 0.05 ? q.fetchedAt + ((100 - q.used) / burn) * 3600_000 : undefined;
+			const m = ctx.models.current();
+			const lines = [
+				`model: ${m?.id ?? "?"} · paced: ${isCodexModel(m?.provider, m?.id) ? "yes" : "no (not a codex route)"} · hold: ${holdEnabled ? "on" : "off (/codex-usage on|off)"}`,
+				`5h window: ${gauge(q.used)} ${q.used.toFixed(1)}% used (${q.label}${q.stale ? ", stale" : ""}) · resets ${hm(q.resetAt)} (in ${fmtDur(q.resetAt - Date.now())})`,
+				`budget line (${lineHours()}h → 100%): allows ${p.allowed.toFixed(1)}% now` +
+					(p.waitMs > 0
+						? holdEnabled
+							? ` → next tool call held ${fmtDur(p.waitMs)} (cap ${fmtDur(maxInlineMs())})`
+							: ` → would hold ${fmtDur(p.waitMs)} (hold off)`
+						: " → clear, no hold"),
+				burn !== undefined ? `burn rate: ${burn.toFixed(1)}%/h → projected empty ${empty !== undefined ? hm(empty) : "beyond horizon"}` : "burn rate: not enough samples yet",
+				pacedMsTotal > 0 ? `held so far this session: ${fmtDur(pacedMsTotal)}` : "",
+				skipUntil > Date.now() ? `pacing skipped by user until ~${hm(skipUntil)}` : "",
+			].filter(Boolean);
+			ctx.ui.notify(lines.join("\n"), "info");
+		},
+	});
+}

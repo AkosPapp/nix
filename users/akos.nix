@@ -14,15 +14,21 @@
   };
 
   config = lib.mkIf config.USERS.akos.enable {
-    # The one deliberately-accepted vulnerable pin (2026-10-24 audit #7): logseq's
-    # derivation in nixpkgs - stable AND unstable alike - still builds against
-    # electron_39, so there is no update path that dodges the annotation; dropping this
-    # entry takes logseq (and any other electron_39 app that shows up here) down with an
-    # eval error. Everything else audit #7 flagged is gone: the global allowBroken in
-    # profiles/global.nix and the allowBroken of flake.nix's pkgs-unstable. Re-check this
-    # line whenever logseq's packaging moves to a patched electron.
+    # Deliberately-accepted vulnerable pins (2026-10-24 audit #7):
+    # - electron-39.8.10: logseq's derivation in nixpkgs - stable AND unstable alike -
+    #   still builds against electron_39, so there is no update path that dodges the
+    #   annotation; dropping this entry takes logseq (and any other electron_39 app
+    #   that shows up here) down with an eval error. Re-check whenever logseq's
+    #   packaging moves to a patched electron.
+    # - firefox-esr-140-bin (26.11 bump): zotero 10.0.9 hardcodes its EOL ESR140
+    #   (reached end-of-life 2026-10-13; pkgs/by-name/zo/zotero/package.nix calls
+    #   firefox-esr-140-bin.nix directly - no switchable newer-ESR variant exists).
+    #   The pin is version-pinned, so every ESR bump needs the string updated.
+    # Everything else audit #7 flagged is gone: the global allowBroken in
+    # profiles/global.nix and the allowBroken of flake.nix's pkgs-unstable.
     nixpkgs.config.permittedInsecurePackages = [
       "electron-39.8.10"
+      "firefox-esr-140-bin-unwrapped-140.17.0esr"
     ];
 
     services.input-remapper.enable = true;

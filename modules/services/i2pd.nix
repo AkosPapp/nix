@@ -12,40 +12,47 @@
   };
 
   config = lib.mkIf config.MODULES.services.i2pd.enable {
+    # 26.11 rewrote the upstream i2pd module: the typed `address`/`port`/`bandwidth`/
+    # `proto.*` options are gone, everything is free-form `settings` written verbatim to
+    # i2pd.conf (keys per https://i2pd.readthedocs.io/en/latest/user-guide/configuration/).
     services.i2pd = {
       enable = true;
-      address = "0.0.0.0";
-      port = config.PORTS.i2pdRouter;
-      bandwidth = 1024; # L = 32KB/s, O = 256KB/s, P = unlimited — adjust to taste
-      upnp.enable = true;
-      nat = true;
-      yggdrasil.enable = true;
+      settings = {
+        address = "0.0.0.0";
+        port = config.PORTS.i2pdRouter;
+        # New module takes an integer KBps or the L/O/P/X aliases; 1024 = 1MBps.
+        bandwidth = 1024;
+        upnp.enabled = true;
+        nat = true;
+        # old `yggdrasil.enable` was exactly this i2pd.conf key
+        meshnets.yggdrasil = true;
 
-      # WebUI accessible over Tailscale
-      proto.http = {
-        enable = true;
-        address = "127.0.0.1";
-        port = config.PORTS.i2pdWebui;
-        hostname = config.MODULES.networking.traefik.hostOf "i2pd";
-      };
+        # WebUI accessible over Tailscale
+        http = {
+          enabled = true;
+          address = "127.0.0.1";
+          port = config.PORTS.i2pdWebui;
+          hostname = config.MODULES.networking.traefik.hostOf "i2pd";
+        };
 
-      # Optional but recommended: SAM API for apps that use i2p
-      proto.sam = {
-        enable = true;
-        address = config.MODULES.networking.tailscale.hostIP;
-        port = config.PORTS.i2pdSam;
-      };
+        # Optional but recommended: SAM API for apps that use i2p
+        sam = {
+          enabled = true;
+          address = config.MODULES.networking.tailscale.hostIP;
+          port = config.PORTS.i2pdSam;
+        };
 
-      proto.httpProxy = {
-        enable = true;
-        address = config.MODULES.networking.tailscale.hostIP;
-        port = config.PORTS.i2pdHttpProxy;
-      };
+        httpproxy = {
+          enabled = true;
+          address = config.MODULES.networking.tailscale.hostIP;
+          port = config.PORTS.i2pdHttpProxy;
+        };
 
-      proto.socksProxy = {
-        enable = true;
-        address = config.MODULES.networking.tailscale.hostIP;
-        port = config.PORTS.i2pdSocksProxy;
+        socksproxy = {
+          enabled = true;
+          address = config.MODULES.networking.tailscale.hostIP;
+          port = config.PORTS.i2pdSocksProxy;
+        };
       };
     };
 

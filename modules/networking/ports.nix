@@ -156,6 +156,10 @@ in {
     matrixCompat = 8096;
     # mautrix bridges' appservice listeners - only Synapse on the same host connects to these.
     mautrixWhatsapp = 29318;
+    # The GhidraMCP headless server (modules/dev/agent-sandbox.nix): loopback
+    # only - the agent-side bridge dials it, nothing else ever reaches it (the
+    # jail REJECTs even the sandbox uid's own loopback dials).
+    agentGhidraMcp = 8154;
     mautrixSignal = 29328;
     mautrixSlack = 29335;
     mautrixDiscord = 29342;
