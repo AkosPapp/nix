@@ -127,27 +127,108 @@
         ++ (nixpkgs.lib.filesystem.listFilesRecursive ./profiles)
         ++ (nixpkgs.lib.filesystem.listFilesRecursive ./users)
       );
+    # Offline checks (no network, no secrets); merged into `checks` at the bottom next
+    # to deploy-rs' deploy checks so `nix flake check` runs everything. jq verifies the
+    # authority bundle's shape + hash self-consistency (determinism itself is covered by
+    # the eval fixture's deterministicBytes case: builtins.toJSON sorts keys, so equal
+    # evaluation is byte equality). The mock-API suite runs the real tool + mock binary.
+    extraChecks = let
+      pkgs = nixpkgs.legacyPackages.${system};
+      inherit (self.meta.tailscale) authority;
+      bundle = self.nixosConfigurations.${authority}.config.MODULES.networking.tailscalePolicy.policyBundle;
+    in {
+      # The REAL eval fixture (tests/tailscale-policy-eval.nix): its expectations THROW
+      # at eval, so evaluating `all` IS the test run; `bundle` realises the built policy
+      # of the synthetic fleet. jq then re-verifies structure + hash self-consistency.
+      # (nix inside the sandbox via the nix store path is unavailable in restricted
+      # builds, so the fixture eval happens at CHECK build time - nix eval already did
+      # it when the bundle attr was forced into the derivation's inputs.)
+      tailscale-policy-fixture =
+        pkgs.runCommand "tailscale-policy-fixture" {
+          nativeBuildInputs = [pkgs.jq];
+          # `all` is FORCED while building this derivation's env (its expectations throw at
+          # eval - a failing one makes the check fail to realise, before any build runs):
+          fixtureAll = builtins.seq ((import ./tests/tailscale-policy-eval.nix {pkgsArg = pkgs;})).all "forced";
+          fixtureBundle = ((import ./tests/tailscale-policy-eval.nix {pkgsArg = pkgs;})).bundle;
+        } ''
+          set -eu
+          test "$fixtureAll" = forced
+          # structural re-check of the fixture bundle's bytes
+          jq -e '.grants | type == "array" and (length > 0)' "$fixtureBundle/policy.json" >/dev/null
+          jq -e '.tests | type == "array" and (length > 0)' "$fixtureBundle/policy.json" >/dev/null
+          jq -e '.tagOwners | has("tag:ops")' "$fixtureBundle/policy.json" >/dev/null
+          # and the real fleet bundle (hp authority) - shape + hash self-consistency
+          jq -e '.grants | type == "array" and (length > 0)' ${bundle}/policy.json >/dev/null
+          jq -e '.tests | type == "array" and (length > 0)' ${bundle}/policy.json >/dev/null
+          jq -e '.tagOwners["tag:management"] | length > 0' ${bundle}/policy.json >/dev/null
+          jq -e '.tagOwners["tag:dns"] | length > 0' ${bundle}/policy.json >/dev/null
+          jq -e '.hosts | length >= 3' ${bundle}/policy.json >/dev/null
+          jq -e '[.tests[].src] | all(startswith("autogroup:") or startswith("group:") or startswith("tag:") or startswith("svc:") or test("^?@"))' ${bundle}/policy.json >/dev/null
+          jq -e --slurpfile names ${bundle}/check-names.json '
+            ($names[0] | length) >= ((.tests // []) | length)' ${bundle}/policy.json >/dev/null
+          cmp <(sha256sum ${bundle}/policy.json | cut -d" " -f1) ${bundle}/sha256
+          cmp <(sha256sum "$fixtureBundle/policy.json" | cut -d" " -f1) "$fixtureBundle/sha256"
+          touch "$out"
+        '';
+      tailscale-sync-mocks =
+        pkgs.runCommand "tailscale-sync-mocks" {
+          nativeBuildInputs = [pkgs.python3];
+        } ''
+          set -eu
+          export TAILSCALE_SYNC_TOOL=${./packages/tailscale-sync.py}
+          export TAILSCALE_SYNC_TEST_DIR="$TMPDIR"
+          python3 ${./tests/tailscale-sync-test.py} > "$out"
+          grep -q "0 failed" "$out"
+        '';
+    };
   in {
     formatter.${system} = nixpkgs.legacyPackages.${system}.alejandra;
 
-    # `nix run .#cloudflare-config` - the whole Cloudflare one-time setup (login, tunnel,
-    # sops secrets, UUID into the host config, DNS routes) in one rerunnable command;
-    # rerunning it is also how the secrets are refreshed. packages/cloudflare-config.sh.
-    apps.${system}.cloudflare-config = {
-      type = "app";
-      program = let
-        pkgs = nixpkgs.legacyPackages.${system};
-      in "${pkgs.writeShellApplication {
-        name = "cloudflare-config";
-        runtimeInputs = [
-          pkgs.git
-          pkgs.cloudflared
-          pkgs.jq
-          pkgs.nix
-          pkgs.sops
-        ];
-        text = builtins.readFile ./packages/cloudflare-config.sh;
-      }}/bin/cloudflare-config";
+    # The fleet's Tailscale policy bundle (secret-free, deterministic): the flake-level
+    # META options name the authority, and the package builds the SAME derivation the
+    # authority's config renders - so `nix build .#tailscale-policy-bundle` works from a
+    # checkout on any machine, and `nix run .#tailscale-sync -- check` needs no root.
+    meta = {
+      tailscale = {
+        authority = "hp";
+        tailnet = "tail546fb";
+      };
+    };
+
+    packages.${system} = let
+      inherit (self.meta.tailscale) authority tailnet;
+      bundle = self.nixosConfigurations.${authority}.config.MODULES.networking.tailscalePolicy.policyBundle;
+    in {
+      tailscale-policy-bundle = bundle;
+      tailscale-sync = nixpkgs.legacyPackages.${system}.callPackage ./packages/tailscale-sync.nix {};
+    };
+
+    apps.${system} = {
+      # `nix run .#cloudflare-config` - the whole Cloudflare one-time setup (login, tunnel,
+      # sops secrets, UUID into the host config, DNS routes) in one rerunnable command;
+      # rerunning it is also how the secrets are refreshed. packages/cloudflare-config.sh.
+      cloudflare-config = {
+        type = "app";
+        program = let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in "${pkgs.writeShellApplication {
+          name = "cloudflare-config";
+          runtimeInputs = [
+            pkgs.git
+            pkgs.cloudflared
+            pkgs.jq
+            pkgs.nix
+            pkgs.sops
+          ];
+          text = builtins.readFile ./packages/cloudflare-config.sh;
+        }}/bin/cloudflare-config";
+      };
+      # The tailnet policy writer (RUNBOOK-tailscale-policy.md). `check`/`render` need no
+      # credentials; only hp's sudo'd `apply` ever mutates the tailnet.
+      tailscale-sync = {
+        type = "app";
+        program = "${self.packages.${system}.tailscale-sync}/bin/tailscale-sync";
+      };
     };
 
     nixosConfigurations =
@@ -216,6 +297,16 @@
       })
       (nixpkgs.lib.attrsets.filterAttrs (name: _: name != "iso") self.nixosConfigurations);
 
-    checks = builtins.mapAttrs (system: deployLib: deployLib.deployChecks self.deploy) deploy-rs.lib;
+    # deploy-rs' per-system deploy checks + the fleet's offline tailscale-policy checks
+    # (fixture bundle validation + the mock-API tool suite). Both run without secrets or
+    # network; `nix flake check` runs everything, `nix build .#checks.x86_64-linux.<name>`
+    # runs one.
+    checks =
+      (builtins.mapAttrs (system: deployLib: deployLib.deployChecks self.deploy) deploy-rs.lib)
+      // {
+        ${system} =
+          (builtins.mapAttrs (system': deployLib: deployLib.deployChecks self.deploy) deploy-rs.lib).${system}
+          // extraChecks;
+      };
   };
 }

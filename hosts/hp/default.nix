@@ -7,6 +7,140 @@
   imports = [./hardware-configuration.nix];
 
   MODULES.networking.tailscale.hostIP = "100.92.36.52";
+  # hp is the fleet's TAILNET POLICY AUTHORITY (modules/networking/tailscale-policy.nix):
+  # its evaluated config renders the complete Tailscale policy file (grants, tagOwners,
+  # host aliases, native tests) plus the tailnet split-DNS desired state, and the ONLY
+  # copy of the Cloud API writer token lives here (sops `tailscale_api_access_token`,
+  # 0400 root). Applying is operator-driven: `sudo tailscale-sync check|plan|validate|apply`
+  # (RUNBOOK/RUNBOOK-tailscale-policy.md). Nothing pushes on boot/activation/rebuild.
+  MODULES.networking.tailscale.tags = ["tag:management" "tag:private-ingress" "tag:dns" "tag:route"];
+  MODULES.networking.tailscalePolicy = {
+    enable = true;
+    authority = "hp";
+    tailnet = "tail546fb.ts.net"; # the Cloud API wants the full MagicDNS domain (bare tail546fb 404s)
+    # Whitelist posture (owner call 2026-12-08): fleet.enable stays on for the
+    # inventory machinery (aliases, split-DNS zones, the 8888 overreach control) but the
+    # legacy "every member reaches every peer" grants+tests are OFF - what is not listed
+    # below is denied by Tailscale itself, and the generated deny-tests pin it.
+    fleet.enable = true;
+    fleet.defaultGrants = false;
+    serverMesh = {
+      enable = true;
+      members = ["hp" "akos01"];
+      # strict (owner choice 2026-12-08): "everyone may reach baumit" collides with
+      # "servers dial nothing" because grants have no except-clause - strict keeps the
+      # servers' isolation provable and lists who may reach a leaf (management devices).
+      strictEgress = true;
+      # The complete list of server->device dials the fleet actually runs (from the
+      # 2026-12-08 exposure audit's flow table - each entry has a live consumer):
+      #   tcp:22     hp -> legion5 znapzend replica push (hosts/legion5:339)
+      #   tcp/udp:22000  hp/akos01 -> legion5,phone syncthing BEP (notes vault; the phone
+      #                  is a direct peer so notes arrive with legion5 off, hosts/hp:278)
+      #   tcp:3003   akos01 -> legion5 immich machine-learning dispatch (immich.nix:60)
+      #   tcp:11434  hp -> legion5 ollama provider (omniroute.nix:50, hosts/hp:367)
+      # Anything else a server dials toward a personal device is denied AND pinned
+      # denied by the generated tests.
+      opsPorts = ["tcp:22" "tcp:22000" "udp:22000" "tcp:3003" "tcp:11434"];
+    };
+    # the tailnet's real inventory (console GET 2026-12-08: all under AkosPapp@github).
+    # Roles key on device aliases - one user owns every machine, so a user/group
+    # selector could not separate the leaf devices from the admin ones.
+    deviceRules = [
+      {
+        name = "legion5";
+        ips = ["100.126.232.60"];
+        role = "management";
+        doc = "the laptop: full admin reach (also the znapzend replica target hp -> :22/:22000).";
+      }
+      {
+        name = "phone";
+        ips = ["100.113.16.42"];
+        role = "management";
+        doc = "the Android phone: full admin reach incl. the lab robots via hp's subnet route (Termius + the robot apps).";
+      }
+      # The iPad node (100.94.88.9, key EXPIRED 2026-08-28, offline since 2026-11-07) is
+      # deliberately NOT listed: unlisted = it reaches nothing and nothing reaches it.
+      # Add a management rule for it if it comes back; better, `tailscale remove` it.
+      {
+        # The Baumit J3011 wall terminal (owner call 2026-12-08: reachable by everyone
+        # else, starts nothing). No tailnet port answers a plain scan today (2026-12-08:
+        # 21/22/80/443/502/8080/9100... all closed) - dports is the reachable-when-listening
+        # allowlist; extend it when the device actually opens a service.
+        name = "baumit-j3011";
+        ips = ["100.77.76.25"];
+        role = "inbound-only";
+        # assigned via the API 2026-12-08 (the policy now owns tag:baumit, so the console
+        # accepts it); declared here so `tailscale-sync tags` sees ok, not DRIFT.
+        tags = ["tag:baumit"];
+        dports = [
+          "tcp:80"
+          "tcp:443" # the web configuration UI, if/when enabled
+          "tcp:21"
+          "tcp:22" # service/firmware transfer paths (FTP/ssh) if enabled
+          "tcp:502" # Modbus TCP, the industrial side, if bridged
+          "tcp:8080-8090"
+        ];
+        icmpReach = true;
+        denyTargets = [
+          # the leaf must never be a foothold toward the robot net behind hp's subnet route
+          "10.210.0.10:22"
+          "10.210.0.50:22"
+        ];
+        doc = "Baumit terminal: servers provably never dial it (strict); management reaches it; the rest of the tailnet reaches it once strictEgress is relaxed or it gets its own tag - see RUNBOOK-tailscale-policy.md.";
+      }
+    ];
+    checks = {
+      # The owner's own ask (2026-12-08): ssh from the phone into the laptop. The
+      # management role already allows it; pinned as a native test so a future console
+      # edit that drops the role fails Tailscale's own validation.
+      phone-ssh-legion5 = {
+        doc = "The phone must always be able to ssh the laptop (owner workflow).";
+        src = "phone";
+        proto = "tcp";
+        accept = ["legion5:22"];
+      };
+      legion5-ssh-hp = {
+        doc = "The laptop must always be able to ssh hp (operator login path).";
+        src = "legion5";
+        proto = "tcp";
+        accept = ["hp:22"];
+      };
+    };
+    # Declared so the device can CARRY tag:baumit once this policy is live (the Cloud API
+    # refuses tags no tagOwners entry permits - verified 2026-12-08: POST -> 400
+    # "invalid or not permitted"). The whitelist itself keys on the alias, which works
+    # today with no tagging at all; the tag is the durable identity if the IP moves.
+    tagOwners."tag:baumit" = ["autogroup:admin"];
+    # Console sections adopted VERBATIM before the first apply (2026-12-08) - the policy
+    # endpoint replaces the WHOLE file, so anything live-and-load-bearing must live here
+    # or apply silently deletes it. `plan` had marked both "KEPT UNMANAGED" (a warning,
+    # not a promise). The routes are exactly what hp advertises through the tuvpn server's
+    # lanTransit set (the TU tunnel's return path for the tailnet); dropping the
+    # approval would strand the TU prefixes on the next route re-advertisement. The
+    # funnel nodeAttr is the console default that lets members run Funnel on their own
+    # devices - Traefik's funnel entry point on hp rides it.
+    autoApprovers.routes = {
+      "128.130.0.0/15" = ["autogroup:member"]; # TU Wien
+      "193.170.72.0/21" = ["autogroup:member"]; # TU lab net
+    };
+    nodeAttrs = [
+      {
+        target = ["autogroup:member"];
+        attr = ["funnel"];
+      }
+    ];
+    # Adoption discipline (2026-12-08): DNS console sync stays OFF until the generated
+    # split-DNS map (this zone + akos01's, from the flake inventory) is diffed against
+    # what the console holds by hand today and adopted (see the runbook's migration order).
+    dns.manage = false;
+    # hp legitimately holds the *:* management transit grant for its routed lab/TU prefixes;
+    # the review flag on that shape is acknowledged here, dated, per the module's rule.
+    reviewFlagsAllow = ["broad-grant-transit"];
+    # Tailscale SSH stays OFF fleet-wide on purpose (2026-12-08 review): openssh on
+    # tailscale0 with keys is the recovery path Tailscale-SSH would shadow/conflict with
+    # (checkMode conflict -> tailscaled's own node-shell fallback would answer as root on
+    # the ssh port). If it is ever enabled, it goes here with ssh + sshChecks together.
+  };
   # hp runs unattended (no physical access path except tailscale): restart tailscaled
   # when it hangs offline (4 probes * 90 s), so a wedged session can't orphan it again.
   MODULES.networking.tailscale.watchdog.enable = true;

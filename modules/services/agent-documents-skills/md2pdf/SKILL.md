@@ -9,6 +9,8 @@ description: "md2pdf: markdown -> PDF with real math, page breaks, and drawings 
 MathJax) -> headless Chromium print, then post-passes the PDF (trailing
 blank trim, bookmark titles). Available where `MODULES.dev.md2pdf` is on;
 check with `command -v md2pdf` and fall back to `md2office report.md pdf`.
+`md2pdf --help` prints the full capability menu (engines, the tikz package
+set, exit codes) if this skill is unavailable.
 
 What the pipeline understands:
 

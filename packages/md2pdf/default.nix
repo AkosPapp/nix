@@ -168,7 +168,81 @@ in
           STX_PKG="${schematex}"
 
           usage() {
-            echo "usage: md2pdf [-o out.pdf] [-t title] [-c extra.css]... [--no-probe] [--no-outline] [--no-mermaid] [--no-diagrams] [--strict] input.md [out.pdf]" >&2
+            echo "usage: md2pdf [-o out.pdf] [-t title] [-c extra.css]... [--no-probe] [--no-outline] [--no-mermaid] [--no-diagrams] [--strict] [-h|--help] input.md [out.pdf]" >&2
+            echo "       md2pdf --help: full rendering menu (math, mermaid/tikz/schematex fences, page breaks, exit codes)" >&2
+          }
+
+          # The capability menu agents read to pick a renderer: every fence
+          # engine md2pdf understands, the exact LaTeX package set baked into
+          # the tikz preamble, and the decision rule between them (owner ask
+          # 2026-12-08: --help must teach what can be drawn, not just flags).
+          help() {
+            cat <<'EOF'
+    md2pdf: markdown -> PDF (mermaid/tikz/schematex pre-passes -> pandoc +
+    bundled MathJax -> headless Chromium print -> pypdf post-passes).
+
+    usage: md2pdf [-o out.pdf] [-t title] [-c extra.css]... [flags] input.md [out.pdf]
+
+    flags:
+      -o out.pdf      output path (default: <input basename>.pdf in CWD)
+      -t title        document title (default: input basename)
+      -c extra.css    extra stylesheet layered over the built-in A4 print CSS
+                      (page numbers, styled tables); repeatable
+      --no-probe      skip the print-width probe. Chromium silently SHRINKS
+                      EVERY PAGE when any element exceeds the 657.6px column
+      --no-outline    no PDF bookmarks (default: h1-h6 become the outline tree)
+      --no-mermaid    leave ```mermaid fences as plain code blocks
+      --no-diagrams   leave ```tikz and ```schematex fences as plain code blocks
+      --strict        figure render failure -> exit 4; oversized content -> exit 3
+      -h, --help      this menu
+
+    exit codes: 0 ok | 2 bad args | 3 --strict width warning | 4 --strict figure failure
+
+    WHAT YOU CAN RENDER - pick the engine that fits the picture:
+
+    $...$  $$...$$   MathJax 3.2.2 (bundled, offline). Inline + display math:
+                     amsmath-style aligned/cases/matrices, \mathbb, \tfrac,
+                     \Longleftrightarrow, ... Math only - it cannot draw
+                     figures, arrows between boxes, or schematics.
+
+    ---              a lone '---' line is a PAGE BREAK, not a horizontal rule.
+
+    ```mermaid       mermaid-cli (vector SVG). flowchart/graph, sequence,
+                     state, class, ER, gantt, pie, journey, gitGraph.
+                     Best for software-shaped diagrams: control flow, APIs,
+                     project timelines, data models.
+
+    ```tikz          pdflatex (auto-retry lualatex) + dvisvgm (vector SVG).
+                     Freehand maths drawings MathJax cannot do: geometry,
+                     vectors, function/figure plots, commutative diagrams,
+                     hand-drawn circuits. A fixed preamble is prepended -
+                     body is BARE TikZ, no \documentclass or \usepackage:
+                       packages: standalone, tikz, tikz-cd, circuitikz, amssymb
+                       libs:     calc, patterns, decorations.markings,
+                                 arrows.meta, positioning, shapes.geometric
+                     pgfplots is NOT included (plot with \draw + \foreach, or
+                     pre-render the plot to SVG). Other scheme-small packages
+                     may resolve; anything outside it fails -> code block.
+
+    ```schematex     schematex engine (pure text DSL -> vector SVG, no browser).
+                     Standards diagrams, family picked from the first keyword:
+                     logic (IEEE/IEC gates), circuit (SPICE-style netlist),
+                     ladder (PLC), sld (single-line diagram), pid (P&ID),
+                     uml, bpmn, petri, faulttree, erd, genogram, flowchart,
+                     state - ~50 families. Declarations take NO colon
+                     (input A, B never input: A, B). Grammar per family:
+                     https://schematex.js.org/docs
+
+    Decision rule: equations -> $$; software flow/sequence/timeline -> mermaid;
+    maths figure or publication-grade freehand drawing -> tikz; EE/PLC/
+    reliability/UML with standard symbols -> schematex.
+
+    Failure contract: a fence that cannot render stays in the PDF as its
+    literal code block and warns on stderr - check stderr, not just the PDF.
+    Verify output: pdfdo info out.pdf; layout-critical jobs:
+    pdfdo images out.pdf --outdir /tmp/peek and look at the PNGs.
+    The md2pdf agent skill carries verified syntax examples per fence.
+    EOF
           }
 
           src="" title="" out=""
@@ -184,7 +258,7 @@ in
               --no-mermaid) mermaid=0; shift ;;
               --no-diagrams) diagrams=0; shift ;;
               --strict) strict=1; shift ;;
-              -h) usage; exit 0 ;;
+              -h|--help) help; exit 0 ;;
               -*) echo "md2pdf: unknown option $1" >&2; usage; exit 2 ;;
               *)
                 if [ -z "$src" ]; then src="$1"

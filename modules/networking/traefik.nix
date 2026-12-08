@@ -114,6 +114,29 @@ in {
       '';
     };
 
+    privateAudience = mkOption {
+      type = types.attrsOf types.str;
+      default = {};
+      example = literalExpression ''
+        { hermes-dashboard = "tag:operators"; }
+      '';
+      description = ''
+        service name -> audience TAG for a service that must be reachable only by
+        devices carrying that tag. On the policy authority (hp) it turns into a grant
+        of tcp 80/443 to THIS host's listener for the tag, plus an ingress-allowed and
+        a no-ssh deny test (modules/networking/tailscale-policy.nix).
+
+        HONEST BOUNDARY: a Tailscale grant addresses IP:port, not hostname - a device
+        allowed to this listener can REQUEST every other <service>.<domain> router on
+        it (forged Host/SNI reaches Traefik; only middleware can refuse). So audience
+        tags partition the NETWORK path to the listener only; per-hostname isolation
+        needs per-router forwardAuth or a separate node/port, and two audiences on one
+        host require an explicit sharedAudienceHosts acknowledgement (assertion).
+        Nothing about a service is published or hidden based on this option - DNS and
+        routing stay as `services` declares them.
+      '';
+    };
+
     defaultService = mkOption {
       type = types.nullOr types.str;
       default = null;

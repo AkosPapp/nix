@@ -90,6 +90,45 @@ in {
         default = null;
         description = "The Tailscale IP address of this node.";
       };
+      tags = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = ["tag:management" "tag:route"];
+        description = ''
+          STABLE identity tags for this node, fed to `tailscale up
+          --advertise-tags` (consumed at enrollment; see the enrollment-passthrough
+          block of modules/networking/tailscale-policy.nix for why already-enrolled
+          nodes are only reconciled by the explicit `tailscale-sync tags --apply`, and
+          why normal rebuilds never touch server-side tag state). Policy references
+          tags, never hostnames.
+        '';
+      };
+      advertisedRoutes = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = ["10.210.0.0/24"];
+        description = ''
+          Subnet prefixes this node advertises to the tailnet, declared for the POLICY
+          side only (the tailscale-policy grants/tests derive route access from it).
+          It does NOT run `tailscale set --advertise-routes` - on hp that is the tuvpn
+          module's perpetual reconcile writer's job (it survives tailscaled restarts,
+          which an extraUpFlags entry would not); set this where the advertisement is
+          reconciled elsewhere or manually.
+        '';
+      };
+      authKeySecret = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "tailscale/legion5_auth_key";
+        description = ''
+          sops key holding a preauth (enrollment) auth key for scripted enrollment.
+          Distinct from the policy API token by design: enrollment keys are scoped +
+          tag-restricted (asserted with `tags` non-empty), the API token is never on a
+          robot. The nixpkgs module consumes it via services.tailscale.authKeyFile and
+          only runs `tailscale up` with it while no state file exists - node identity
+          survives every rebuild.
+        '';
+      };
       watchdog = {
         enable = lib.mkOption {
           type = lib.types.bool;
@@ -330,6 +369,25 @@ in {
         firewall.checkReversePath = "loose";
         domain = "${configName}.${config.MODULES.networking.tailscale.tailnetDnsName}";
         fqdn = "${configName}.${config.MODULES.networking.tailscale.tailnetDnsName}";
+        # MagicDNS's intended bare-name path: with the tailnet domain in the resolver's
+        # search list, glibc asks `baumit-j3011` AS `baumit-j3011.tail546fb.ts.net` - a
+        # real MagicDNS name the split-dns forward answers from 100.100.100.100 - instead
+        # of leaking the bare name to the public servers (measured on legion5 2026-12-08:
+        # a tailnet-only device that is not a flake host, so no local host-record covers
+        # it, died as a root-zone NXDOMAIN; the FQDN resolved fine). Dotted names are
+        # unaffected (glibc's default ndots:1 tries them as-is first), and the per-peer
+        # host-records still answer the fleet hosts without a MagicDNS roundtrip.
+        # The mechanism is NOT obvious and was measured per-backend (all fleet hosts run
+        # resolvconf, resolved off): nixpkgs turns networking.search into a `search` line
+        # in openresolv's `static` record, whose own `domain <selfFqdn>` line lands
+        # BEFORE it - and glibc's resolv(5) keeps ONE domain list where the LAST of
+        # domain/search wins, so the search line already overrides the domain line in the
+        # composed file (glibc 2.40, unshare-tested: bare name resolves iff
+        # `search ... tail546fb.ts.net` follows the domain line; before it, FAIL).
+        # networking.domain stays untouched: every networking.fqdn consumer needs it, and
+        # the self-qualified form still resolves via split-dns host-records and, for
+        # unknown names under it, the fast local NXDOMAIN (see split-dns.nix).
+        search = [config.MODULES.networking.tailscale.tailnetDnsName];
       };
 
       systemd.services =
