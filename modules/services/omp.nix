@@ -763,6 +763,20 @@
     OMPI_GATE_EOF
     chmod 644 "$HOME/.omp/agent/extensions/codex-quota-gate.ts"
     log "codex quota gate installed: /codex-usage shows the 5h bar, /codex-usage on|off toggles pacing"
+    # --- 2d. the cooldown watchdog -----------------------------------------------------
+    # The fleet's cooldown-watch extension (modules/services/omp-cooldown-watch.ts
+    # is the single source - the SAME bytes nix links onto NixOS users' ~/.omp):
+    # OmniRoute's "all credentials ... are cooling down" rides inside a 200 SSE
+    # stream, so omp's own status-based retry never fires on it and the turn dies
+    # with a red banner; this extension waits the cooldown out (10 min patience,
+    # 10s polls, Esc cancels) and resumes the session with a synthetic continue.
+    # Same installer-owned-file semantics as the gate: re-runs rewrite it, omp's
+    # disabledExtensions setting is the disable switch.
+    cat > "$HOME/.omp/agent/extensions/cooldown-watch.ts" <<'OMPI_COOLDOWN_EOF'
+    ${cooldownWatchSource}
+    OMPI_COOLDOWN_EOF
+    chmod 644 "$HOME/.omp/agent/extensions/cooldown-watch.ts"
+    log "cooldown watchdog installed: gateway cooldowns auto-resume instead of ending the turn"
     cat > "$HOME/.omp/agent/managed-config.yml" <<'OMPI_CONFIG_EOF'
     ${bootstrapConfigYaml}
     OMPI_CONFIG_EOF
@@ -838,6 +852,14 @@
   # every omp on every host and every curl|sh/omp-deploy box carries it
   # (AGENTS.md rule 2: one copy, two installers of the same bytes).
   codexQuotaGateSource = builtins.readFile ./omp-codex-quota-gate.ts;
+
+  # The cooldown-watch extension: same one-file-two-paths doctrine as the gate.
+  # It exists because OmniRoute's "all credentials ... are cooling down" answer
+  # arrives INSIDE a 200 SSE stream, so omp's status-based retryability check
+  # never fires on it and the turn dies with a banner instead of waiting the
+  # ~10-30s cooldown out (measured on the J3011 2026-12-08; the header of
+  # ./omp-cooldown-watch.ts has the full saga).
+  cooldownWatchSource = builtins.readFile ./omp-cooldown-watch.ts;
 
   ompWrapper = pkgs.writeShellScriptBin "omp" ''
     export NODE_EXTRA_CA_CERTS="''${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}"
@@ -1359,6 +1381,7 @@ in {
       # The codex-quota-gate extension (its source, next to this module, is the
       # SAME bytes the bootstrap installer writes - one file, two delivery paths).
       environment.etc."omp/extensions/codex-quota-gate.ts".text = codexQuotaGateSource;
+      environment.etc."omp/extensions/cooldown-watch.ts".text = cooldownWatchSource;
 
       # L+ replaces whatever is there on every activation (self-healing). The d
       # rules keep the agent dir the user's own - omp needs it for sessions,
@@ -1373,6 +1396,7 @@ in {
           "d ${config.users.users.${u}.home}/.omp/agent/extensions 0700 ${u} ${config.users.users.${u}.group} -"
           "L+ ${config.users.users.${u}.home}/.omp/agent/models.yml - - - - /etc/omp/models.yml"
           "L+ ${config.users.users.${u}.home}/.omp/agent/extensions/codex-quota-gate.ts - - - - /etc/omp/extensions/codex-quota-gate.ts"
+          "L+ ${config.users.users.${u}.home}/.omp/agent/extensions/cooldown-watch.ts - - - - /etc/omp/extensions/cooldown-watch.ts"
         ])
         cfg.users
       );

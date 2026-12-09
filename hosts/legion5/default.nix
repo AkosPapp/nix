@@ -252,6 +252,13 @@ in {
       };
     };
   };
+  # omp sessions survive a reboot: a user timer records which omp TUIs sit in which
+  # herdr-core terminals, and after a machine restart they are replayed (with --restore,
+  # so the interrupted turn and subagents resume) into the SAME terminal - the app's
+  # spaces/tabs come back with their agents. See modules/services/omp-resume.nix for why
+  # the core itself only recovers a shell; the users default to this host's app users
+  # (akos), so this is the enable-only case.
+  MODULES.services.ompResume.enable = true;
   # Browser control for the agent: a Playwright MCP server driving Brave in
   # its own automation profile (module defaults - see
   # modules/services/playwright-mcp.nix). legion5-only for now: it opens a

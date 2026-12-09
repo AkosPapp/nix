@@ -89,6 +89,28 @@
         doc = "Baumit terminal: servers provably never dial it (strict); management reaches it; the rest of the tailnet reaches it once strictEgress is relaxed or it gets its own tag - see RUNBOOK-tailscale-policy.md.";
       }
     ];
+    grants = [
+      # The J3011 dev box must reach hp's PUBLIC Funnel services (e.g. the omp install
+      # endpoint https://hp.tail546fb.ts.net:8443/install/...). The Funnel is public, so
+      # in principle it could fetch it over the open internet - but the device runs
+      # tailscale-managed DNS (`tailscale set --accept-dns=true`, resolv.conf -> 100.100.100.100),
+      # and MagicDNS only publishes a peer into the node's netmap when the ACL makes them
+      # MUTUALLY reachable. As an inbound-only leaf with no outbound grant, `hp` is absent
+      # from the Jetson's netmap, so `hp.tail546fb.ts.net` answers NXDOMAIN and does NOT
+      # fall through to the public `ts.net` resolver (measured on the Jetson 2026-12-08).
+      # This grant puts hp back in the netmap (MagicDNS then resolves it to 100.92.36.52,
+      # and the connection rides the tailnet to tailscaled's funnel proxy) - the tight,
+      # reviewable way to "let the leaf reach the Funnel by name". dst=hp (the listener
+      # host), ip = the funnel/https/http ports ONLY - not general server reach.
+      # A second host with the same need would move this into the module as a role option;
+      # today it is one host's one value, so it stays a host grant (Rule 1/2).
+      {
+        src = ["tag:baumit"];
+        dst = ["hp"];
+        ip = ["tcp:8443" "tcp:443" "tcp:80"];
+        doc = "The J3011 (tag:baumit) reaches hp's Funnel/HTTPS ports by name (public installer endpoint; needs the tailnet grant for MagicDNS to publish hp into its netmap - 2026-12-08).";
+      }
+    ];
     checks = {
       # The owner's own ask (2026-12-08): ssh from the phone into the laptop. The
       # management role already allows it; pinned as a native test so a future console
@@ -104,6 +126,14 @@
         src = "legion5";
         proto = "tcp";
         accept = ["hp:22"];
+      };
+      # Pinned counterpart of the funnel grant above: if a console edit drops tag:baumit's
+      # path to hp's installer port, validation fails (MagicDNS would hide hp again).
+      baumit-funnel-hp = {
+        doc = "The J3011 (tag:baumit) reaches hp:8443 (the public installer Funnel) - and by it hp stays in the Jetson's netmap so MagicDNS resolves hp.tail546fb.ts.net.";
+        src = "tag:baumit";
+        proto = "tcp";
+        accept = ["hp:8443"];
       };
     };
     # Declared so the device can CARRY tag:baumit once this policy is live (the Cloud API

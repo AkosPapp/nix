@@ -12,7 +12,7 @@
 # narrowed 2026-12-04 (owner ask: hand-added MCP servers must
 # survive redeploys): the wipe lists exactly the files the installer rewrites
 # UNCONDITIONALLY (bin binary, agent/{models.yml,env,managed-config.yml,
-# config.yml} and the extensions/codex-quota-gate.ts the installer ships since
+# config.yml} and the extensions/{codex-quota-gate,cooldown-watch}.ts the installer ships since
 # 2026-12-07) instead of `rm -rf ~/.omp`, so session data (agent/sessions,
 # agent.db, history.db, terminal-sessions, blobs, ...) AND agent/mcp.json (the
 # installer merges its perplexity entry into the existing file since the same
@@ -141,7 +141,25 @@ in {
         # ssh's own config resolves bare names (this fleet's sshClient Host blocks +
         # the user's ~/.ssh/config), so `omp-deploy pi` works wherever `ssh pi` does.
         echo "omp-deploy: fetching the hub installer (token in a header, never a URL)"
-        SCRIPT="$(curl -fsSL -H "X-Install-Token: $(cat ${config.sops.secrets.${cfg.tokenSecret}.path})" "$URL")"
+        # Retry the fetch (owner ask 2026-12-08): the funnel rides a single
+        # upstream key whose model cooldown answers "all credentials ... cooling
+        # down" while saturated, and a transient tunnel blip (hp restarts, the
+        # Jetson's tailscale link flapping mid-deploy) made the ONE-SHOT curl
+        # abort whole deploys. 30 tries / 10 s apart = ~5 min of patience, long
+        # enough to ride a cooldown; -f keeps auth/404 failures failing fast
+        # inside each attempt (curl exits non-zero, we just wait and re-ask -
+        # the token is static, nothing to renegotiate). Empty output is also a
+        # failed attempt: the gate must never pipe an empty script to ssh sh.
+        fetch_tries=0
+        until SCRIPT="$(curl -fsSL -H "X-Install-Token: $(cat ${config.sops.secrets.${cfg.tokenSecret}.path})" "$URL")" && [ -n "$SCRIPT" ]; do
+          fetch_tries=$((fetch_tries + 1))
+          if [ "$fetch_tries" -ge 30 ]; then
+            echo "omp-deploy: installer fetch failed 30 times (funnel down? token rejected?) - giving up" >&2
+            exit 1
+          fi
+          echo "omp-deploy: installer fetch failed (try $fetch_tries/30) - retrying in 10s" >&2
+          sleep 10
+        done
 
         # Fresh install (owner ask 2026-11-23: "delete any omp install from the
         # remote if one is already present, and rerun the script"), narrowed by
@@ -165,7 +183,7 @@ in {
         # are marker-guarded in the installer, so leftover lines stay correct.
         echo "omp-deploy: clearing the installer-owned omp files on ''${TARGET} (sessions, history and hand-added MCP servers kept)"
         # shellcheck disable=SC2029
-        ssh $SSHOPTS -- "$TARGET" 'rm -f "$HOME/.omp/bin/omp" "$HOME/.omp/agent/models.yml" "$HOME/.omp/agent/env" "$HOME/.omp/agent/managed-config.yml" "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/extensions/codex-quota-gate.ts"'
+        ssh $SSHOPTS -- "$TARGET" 'rm -f "$HOME/.omp/bin/omp" "$HOME/.omp/agent/models.yml" "$HOME/.omp/agent/env" "$HOME/.omp/agent/managed-config.yml" "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/extensions/codex-quota-gate.ts" "$HOME/.omp/agent/extensions/cooldown-watch.ts"'
 
         echo "omp-deploy: piping it to ''${TARGET} over ssh - the box runs the EXACT curl|sh script"
         # sh -s over stdin: byte-identical to what `curl <url> | sh` executes on a
