@@ -67,6 +67,19 @@
       implementation = "broker"; # Default, can also be "dbus"
     };
 
+    # shikane was only a systemPackage here, so it could run only after a manually
+    # executed autostart entry. Own it declaratively as a Wayland session daemon.
+    systemd.user.services.shikane = {
+      description = "Shikane output profile daemon";
+      partOf = ["graphical-session.target"];
+      after = ["graphical-session.target"];
+      wantedBy = ["graphical-session.target"];
+      serviceConfig = {
+        ExecStart = "${pkgs.shikane}/bin/shikane";
+        Restart = "on-failure";
+      };
+    };
+
     # XDG Desktop Portal for screencasting
     xdg.portal = {
       enable = true;

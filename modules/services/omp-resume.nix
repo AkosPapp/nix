@@ -156,6 +156,20 @@
     # Same boot: nothing restarted, nothing to replay (also the guard for restartTriggers
     # re-running this unit and for a failed-start retry).
     [ "$("$JQ" -r .boot "$snap")" = "$boot" ] && exit 0
+    # Only a real restore reaches here - and its sessions start with a gateway round
+    # trip (omp's embedding recall, model calls). On a laptop the first thing after boot
+    # is split-DNS still waiting for the tailnet: the *.hp zone only lands in dnsmasq's
+    # dynamic include once tailscale reports connected (measured boot 2026-12-10: replay
+    # at 08:06:46, include at 08:06:55 - the sessions' first recall died with getaddrinfo
+    # ENOTFOUND, warned once, and keyword-only recall served whatever it did until the
+    # name resolved). Hold the replay until a gateway name resolves, up to a minute,
+    # then replay anyway -
+    # tailscale may genuinely be down, and the sessions are worth starting regardless of
+    # how degraded.
+    for _ in $(seq 1 30); do
+      getent hosts omniroute.hp >/dev/null 2>&1 && break
+      sleep 2
+    done
     mkdir -p "$state"
     # Blocks the snapshot timer from overwriting the file we are replaying.
     touch "$state/pending"

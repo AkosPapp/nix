@@ -62,6 +62,10 @@
   ompModelFromCatalog = m: {
     contextWindow = m.contextLength;
     maxTokens = m.outputLength;
+    # The model's REAL effort surface (pi.nix's thinkingLevelMap is the twin).
+    # Raw levels ride along; the providers' ompModel renders them into omp's
+    # `thinking:` block + wire compat (see ompThinkingFromLevels).
+    thinkingLevels = m.thinkingLevels;
     input =
       if m.modalities == null
       then null
@@ -98,11 +102,51 @@
       apiKeySecret = "omniroute_api_key";
       api = "openai-completions";
       models = {};
+      modelOverrides = ompGatewayModelOverrides;
       discovery = {
         type = "openai-models-list";
       };
     };
   };
+
+  # thinkingLevels -> omp's per-model thinking surface, one source for both
+  # delivery paths (static models.yml rows and bootstrap pins). omp's bundled
+  # ladder for the qwen3.8 family guesses minimal..high, which offers levels
+  # the vLLM template has no idea what to do with and HIDES the template's
+  # xhigh (measured on 19.2.1 `omp models` before this existed: both qwen3.8
+  # rows advertised "minimal,low,medium,high"). The `thinking:` block
+  # (ModelThinkingSchema: mode + ordered efforts) pins the picker to the
+  # model's REAL surface - the shared catalog's thinkingLevels; no
+  # defaultLevel on purpose (MODULES.services.omp.defaultThinkingLevel is the
+  # fleet's starting effort and a per-model default would shadow it). The
+  # compat is the catalog header's vLLM dialect ("thinking rides the
+  # chat_template_kwargs dialect both fronts pass through"): the
+  # qwen-chat-template thinkingFormat sends chat_template_kwargs.reasoning_effort
+  # ONLY (openai-shared.ts - top-level fields are what NIM-style schema
+  # validators reject), which is what the Aqueduct/vLLM template actually
+  # reads. Without it omp's effort selections rode the top-level
+  # reasoning_effort field the template ignores (measured in the gateway's
+  # call logs: thinking requests with NO effort field at all).
+  # requiresEffort mirrors omp's OWN bundled rule for this family on vLLM
+  # (catalog rules/classes/qwen.kdl: thinking-requires-effort #true - the
+  # Qwen 3.8 template RAISES on enable_thinking:false), which the rule's
+  # provider/host matching never applies to our custom endpoints: without it,
+  # thinking-off would send chat_template_kwargs.enable_thinking=false (the
+  # qwen-chat-template disable mode) and die server-side.
+  ompThinkingFromLevels = levels:
+    lib.optionalAttrs (levels != []) {
+      reasoning = true;
+      thinking = {
+        mode = "effort";
+        efforts = levels;
+        requiresEffort = true;
+      };
+      compat = {
+        thinkingFormat = "qwen-chat-template";
+        qwenTemplateReasoningEffort = true;
+        supportsReasoningEffort = true;
+      };
+    };
 
   # The models.yml `providers:` map in omp's dialect. Every model fact is a
   # nullOr option, so fields are EMITTED ONLY WHEN SET (a `m.x or y` fallback
@@ -122,7 +166,21 @@
     // lib.optionalAttrs (m.input != null && m.input != []) {inherit (m) input;}
     // lib.optionalAttrs (m.contextWindow != null) {inherit (m) contextWindow;}
     // lib.optionalAttrs (m.maxTokens != null) {inherit (m) maxTokens;}
+    // ompThinkingFromLevels (m.thinkingLevels or [])
     // lib.optionalAttrs (m.cost != null) {inherit (m) cost;};
+
+  # omp's provider-level `modelOverrides` are patches MERGED over discovered
+  # rows (model-patch.ts:303 replaces `thinking` wholesale), so the omniroute
+  # provider - whose whole model set comes from the gateway's /v1/models - can
+  # pin the fleet models' thinking surface without a static row. The gateway's
+  # effort_tiers are correct here (the seed unit PATCHes them from this same
+  # catalog), but omp's /v1/models discovery reads only
+  # supported_reasoning_levels (model-discovery.ts) - it never sees them - so
+  # the discovered qwen3.8 row shipped the bundled minimal..high guess.
+  # Keyed by the gateway id ("futurelab/..." = the futurelab node's namespace).
+  ompGatewayModelOverrides = lib.mapAttrs' (
+    gwName: m: lib.nameValuePair gwName (ompThinkingFromLevels m.thinkingLevels)
+  ) (lib.filterAttrs (_: m: m.thinkingLevels != []) catalog);
 
   providersYaml =
     lib.mapAttrs (
@@ -138,18 +196,25 @@
             (name: m: ompModel pname name m)
             p.models;
         }
+        // lib.optionalAttrs (p.modelOverrides != {}) {modelOverrides = p.modelOverrides;}
         // lib.optionalAttrs (p.discovery or {} != {}) {discovery = p.discovery;}
     )
     cfg.providers;
 
-  # Resolve "provider/id" for the overlay; the default pins the futurelab
-  # catalogue's first static model (only STATIC entries make the default
-  # deterministic - omniroute is discovery-only; same doctrine as pi.nix).
+  # Resolve "provider/id" for the overlay. The fleet default is the gateway
+  # route (owner ask 2026-12-10: omniroute/futurelab/qwen3.8-flash-next on ALL
+  # hosts - every session then rides the gateway's cap/keys/observability; the
+  # 2026-12-01 legion5 flip to direct predates this and is reverted with it).
+  # The name still DERIVES from the futurelab provider's first STATIC catalog
+  # entry (deterministic-default doctrine, pi.nix): the gateway row and the
+  # direct row are the same model, so the static list keeps the choice stable
+  # across gateway discovery outages. A host without the futurelab provider
+  # (gateway-only override) must name its default explicitly.
   defaultModel =
     if cfg.defaultModel != null
     then cfg.defaultModel
     else if cfg.providers ? futurelab && cfg.providers.futurelab.models != {}
-    then "futurelab/${builtins.head (builtins.attrNames cfg.providers.futurelab.models)}"
+    then "omniroute/futurelab/${builtins.head (builtins.attrNames cfg.providers.futurelab.models)}"
     else throw "MODULES.services.omp.defaultModel is null and no futurelab provider with static models exists to derive it from";
 
   # The settings overlay: default model pinned as omp's `default` role
@@ -238,6 +303,24 @@
         // lib.optionalAttrs (cfg.webSearchModel != null) {web = cfg.webSearchModel;};
     }
     // onboardingGate
+    // {
+      # omp's own default is high; the owner pinned the fleet to medium
+      # (2026-12-10: "make omp use omniroute/futurelab/qwen3.8-flash-next by
+      # default on all hosts with medium effort"). The overlay layer outranks
+      # ~/.omp/agent/config.yml (PI_CONFIG_FILES precedence), so /settings edits
+      # hold for the session and reset to medium on the next start - the same
+      # managed-config trade as the modelRoles pin.
+      defaultThinkingLevel = cfg.defaultThinkingLevel;
+    }
+    // lib.optionalAttrs cfg.omnirouteMemory.enable {
+      memory.backend = "mnemopi";
+      mnemopi = {
+        embeddingApiUrl = cfg.providers.omniroute.baseUrl;
+        embeddingModel = "futurelab/qwen3-embedding-4b";
+        embeddingQueryPrefix = "Instruct: Retrieve relevant memories for the query\nQuery: ";
+        embeddingInputType = false;
+      };
+    }
     // lib.optionalAttrs (cfg.searxngEndpoint != null) {
       searxng.endpoint = cfg.searxngEndpoint;
     }
@@ -304,11 +387,16 @@
     //
     # optionalAttrs per field like ompModel does: a wholesale
     # ompModelFromCatalog would render `contextWindow: null` for a catalogue
-    # entry that leaves a fact unset (every field there is nullOr).
+    # entry that leaves a fact unset (every field there is nullOr). thinkingLevels
+    # is the exception that must NOT render raw (omp's schema wants a `thinking:`
+    # block) - ompModelFromCatalog emits it, so drop it and merge the rendered
+    # thinking/compat/reasoning trio instead.
     (
       if !hit
       then {}
-      else lib.filterAttrs (_: v: v != null && v != []) (ompModelFromCatalog m)
+      else
+        removeAttrs (lib.filterAttrs (_: v: v != null && v != []) (ompModelFromCatalog m)) ["thinkingLevels"]
+        // ompThinkingFromLevels m.thinkingLevels
     );
 
   # The pin names (default + smol, deduped) routed through provider `pname`,
@@ -373,10 +461,22 @@
         // lib.optionalAttrs (cfg.bootstrap.smallModel != null) {smol = cfg.bootstrap.smallModel;};
     }
     // onboardingGate # the installer must produce a fully-set-up ~/.omp too (owner ask 2026-11-28)
-    # The cooldown-wait keys WITHOUT the fallback chains (those name tailnet-only
-    # models; see the deviation list above - same reason web/searxng is not pinned).
+    // {defaultThinkingLevel = cfg.defaultThinkingLevel;} # the fleet effort pin, installed boxes included
     // {
-      retry = lib.attrsets.getAttrs ["maxDelayMs" "maxRetries" "waitForUsageReset"] retrySection;
+      # 2026-12-10: the gateway->direct chain for the fleet default model ships
+      # to installed boxes too. The "tailnet-only" exclusion above is about the
+      # omniroute.hp host names; the CHAIN target here is the funnel URL's
+      # provider (futurelab/..., static row + per-box minted key can call it
+      # directly only if the box has the futurelab provider - bootstrap.providers
+      # is gateway-only by default, so ship the chain only when it is not).
+      retry =
+        lib.attrsets.getAttrs ["maxDelayMs" "maxRetries" "waitForUsageReset"] retrySection
+        // lib.optionalAttrs (
+          builtins.elem "futurelab" cfg.bootstrap.providers
+          && cfg.fallbackChains ? "${cfg.bootstrap.defaultModel}"
+        ) {
+          fallbackChains = lib.getAttrs [cfg.bootstrap.defaultModel] cfg.fallbackChains;
+        };
     }
   );
   # The `$<mint proxy tokenVar>` string the installer's OMPI_MINT_TOKEN default
@@ -869,6 +969,9 @@
         in ''export OMPI_${lib.toUpper pname}_API_KEY="$(cat ${config.sops.secrets.${p.apiKeySecret}.path} 2>/dev/null || true)"''
       )
       (lib.attrNames cfg.providers)}
+    ${lib.optionalString cfg.omnirouteMemory.enable ''
+      export MNEMOPI_EMBEDDING_API_KEY="$OMPI_OMNIROUTE_API_KEY"
+    ''}
     export PI_CONFIG_FILES=/etc/omp/config.yml
     export PATH="${pkgs-unstable.nodejs}/bin:''${PATH}"
     exec ${cfg.package}/bin/omp "$@"
@@ -930,6 +1033,11 @@
               default = null;
               description = "Whether the model accepts thinking; null omits the field.";
             };
+            thinkingLevels = mkOption {
+              type = types.listOf types.str;
+              default = [];
+              description = "The model's effort surface (shared catalog thinkingLevels); [] emits no thinking block and inherits omp's bundled ladder.";
+            };
             cost = mkOption {
               type = types.nullOr (types.attrsOf types.number);
               default = null;
@@ -939,6 +1047,19 @@
         }));
         default = {};
         description = "Static model rows for this provider; {} with a discovery block means fully discovery-driven.";
+      };
+
+      modelOverrides = mkOption {
+        type = types.attrsOf types.attrs;
+        default = {};
+        example = lib.literalExpression "ompGatewayModelOverrides";
+        description = ''
+          omp's provider-level `modelOverrides`: patches merged over every row
+          of this provider (static or discovered, keyed by the model id as this
+          provider spells it). MODULES.services.omp.ompGatewayModelOverrides
+          renders the fleet catalog's thinking surfaces into omp's `thinking:` +
+          wire compat for the gateway provider.
+        '';
       };
     };
   };
@@ -1091,22 +1212,39 @@ in {
       description = "Default wire API for provider entries and static models (both gateways front here speak OpenAI chat).";
     };
 
+    omnirouteMemory.enable = mkEnableOption "Mnemopi session memory using FutureLab embeddings through OmniRoute (retained memory text is sent to the embedding endpoint)";
+
     defaultModel = mkOption {
       type = types.nullOr types.str;
       default = null;
-      example = "futurelab/qwen3.8-flash-next";
+      example = "omniroute/futurelab/qwen3.8-flash-next";
       description = ''
-        modelRoles.default pin (provider/id). Null derives the futurelab
-        provider's first static model - the same deterministic-default doctrine
-        as modules/services/pi.nix (omp's unpinned fallback is "first model with
-        a valid key", an accident of attrset ordering).
+        modelRoles.default pin (provider/id). Null derives
+        "omniroute/futurelab/<first static model>" from the futurelab provider
+        - the fleet default since 2026-12-10 routes every host through the
+        gateway; same deterministic-default doctrine as modules/services/pi.nix
+        (omp's unpinned fallback is "first model with a valid key", an accident
+        of attrset ordering).
+      '';
+    };
+
+    defaultThinkingLevel = mkOption {
+      type = types.enum ["minimal" "low" "medium" "high" "xhigh" "max"];
+      default = "medium";
+      description = ''
+        The overlay's `defaultThinkingLevel` - the reasoning effort every managed
+        omp session starts on (omp's own default is high; owner pinned the fleet
+        to medium 2026-12-10). The overlay outranks the user config, so /settings
+        or a `:level` model tag change it for the session only. The level must
+        exist for the model served (futurelab/qwen3.8-flash-next implements
+        low/medium/xhigh via the model catalog's reasoning_efforts).
       '';
     };
 
     smallModel = mkOption {
       type = types.nullOr types.str;
-      default = cfg.defaultModel;
-      defaultText = literalExpression "MODULES.services.omp.defaultModel";
+      default = defaultModel;
+      defaultText = literalExpression "the derived defaultModel";
       description = "modelRoles.smol pin (omp's fast/background role). Null leaves it to omp.";
     };
 

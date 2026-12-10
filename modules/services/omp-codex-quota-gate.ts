@@ -47,6 +47,20 @@
  *   CODEX_GATE_MODEL_REGEX                    which model ids count as codex
  *   CODEX_GATE_HOLD=off                       start the session with pacing off
  *   CODEX_GATE_FORCE=1                        pace any model (testing)
+ *   CODEX_GATE_WATCH=off                      disable the quota-wall auto-resume
+ *   CODEX_GATE_MAX_WAIT_H                     longest wall-wait to accept (default 6)
+ *
+ * Quota-WALL recovery (CODEX_GATE_WATCH): when every codex account crosses the
+ * gateway's quota threshold, OmniRoute answers 429 "All codex accounts reached
+ * configured quota threshold (reset after X)" and omp's own retry refuses any
+ * wait above retry.maxDelayMs (5 min) — the turn dies on the banner. Measured
+ * 2026-12-10: the gateway quoted 3h55m20s while the soonest account actually
+ * reset in ~1h40m, because its retryAfter is min(resetAt) over its CACHED
+ * quota state (resetAware/resetWindow quota cache TTLs), which lags window
+ * rotation. This extension reads every account's own session resetAt live from
+ * /v1/me/status, so on a wall-ended turn it waits for the SOONEST real reset
+ * and resumes the session itself — and if the live snapshot says some account
+ * still has headroom (the wall was cache-only), it resumes immediately.
  */
 import { readFileSync } from "node:fs";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
@@ -63,6 +77,19 @@ const lineHours = () => Number(process.env.CODEX_GATE_LINE_HOURS) || LINE_HOURS_
 const maxInlineMs = () => (Number(process.env.CODEX_GATE_MAX_SLEEP_MIN) || 30) * 60_000;
 // Handler budget must outlive the longest inline sleep plus a quota fetch.
 const HANDLER_BUDGET_MS = maxInlineMs() + 120_000;
+
+// Quota-wall recovery (see the header): poll cadence, per-episode resume cap,
+// and the margin past an advertised reset (router-cache revalidation + clock).
+const WALL_RE = /reached configured quota threshold/i;
+const WALL_SLACK_MS = 20_000;
+const WALL_POLL_MS = 30_000;
+// OmniRoute's reset-aware quota cache default TTL (3e5 ms, read from the
+// 3.8.x bundle): after a resume, the router needs one such beat before its
+// quota state can reflect a just-rotated window.
+const WALL_REFETCH_MS = 5 * 60_000 + WALL_SLACK_MS;
+const WALL_RESUMES_MAX = 4;
+const wallMaxWaitMs = () => (Number(process.env.CODEX_GATE_MAX_WAIT_H) || 6) * 3_600_000;
+const wallWatchEnabled = process.env.CODEX_GATE_WATCH !== "off";
 
 type Quota = {
 	used: number; // percent, raw upstream
@@ -222,12 +249,70 @@ async function fetchQuota(ep: Endpoint, preferConnectionId?: string): Promise<Qu
 			if (obj(j)?.allowed === false) continue;
 			const q = pickQuota(j, preferConnectionId);
 			if (q) return q;
-		} catch {
-			/* try next endpoint */
+			} catch {
+				/* try next endpoint */
+			}
 		}
+		return null;
 	}
-	return null;
-}
+
+	/**
+	 * Every codex account's 5h window from one live snapshot (the pacing path
+	 * keeps only the pinned/most-used account; the wall needs ALL of them to
+	 * find the soonest real reset — the gateway's own retryAfter is computed
+	 * from its CACHED quota state and lags window rotation).
+	 */
+	async function fetchCodexWindows(ep: Endpoint | null): Promise<{ soonest: number; anyHeadroom: boolean } | null> {
+		if (!ep) return null;
+		for (const url of [ep.statusUrl, ep.omUsageUrl]) {
+			try {
+				const r = await fetch(url, { headers: { Authorization: `Bearer ${ep.apiKey}` }, signal: AbortSignal.timeout(8000) });
+				if (!r.ok) continue;
+				const body: unknown = await r.json();
+				if (obj(body)?.allowed === false) continue;
+				const windows: { used?: number; resetAt: number }[] = [];
+				const queue: unknown[] = [body];
+				while (queue.length) {
+					const v = queue.pop();
+					if (Array.isArray(v)) {
+						queue.push(...v);
+						continue;
+					}
+					const o = obj(v);
+					if (!o) continue;
+					const provider = typeof o.provider === "string" ? o.provider : "";
+					if (o.quotas && /codex|cx|chatgpt|openai/i.test(provider) && o.available !== false) {
+						for (const key of ["session", "5h", "5H", "fiveHour"]) {
+							const w = obj(obj(o.quotas)?.[key]);
+							const resetAt = isoMs(w?.resetAt);
+							if (resetAt !== undefined) windows.push({ used: num(w?.usedPercentage), resetAt });
+						}
+					}
+					for (const key of ["accountQuotas", "providers", "provider"]) {
+						if (o[key] !== undefined) queue.push(o[key]);
+					}
+				}
+				if (!windows.length) continue;
+				const now = Date.now();
+				// Only future windows are usable signals. A closed window (e.g.
+				// a free account whose upstream fetch stopped rotating) is
+				// stale data: quotaFromEntry rejects it on the pacing path and
+				// the wall path must not claim headroom from it either.
+				// Headroom means used < 50% — clearly usable under ANY
+				// plausible gateway threshold config, so "wall + headroom"
+				// really means the router's cache lags (its own noQuotaFloor
+				// is 50%); a 73% account may be perfectly walled per policy.
+				const future = windows.filter(w => w.resetAt > now);
+				return {
+					soonest: future.length ? Math.min(...future.map(w => w.resetAt)) : Infinity,
+					anyHeadroom: future.some(w => (w.used ?? 100) < 50),
+				};
+			} catch {
+				/* try next endpoint */
+			}
+		}
+		return null;
+	}
 
 /**
  * Budget line: (t0,0%) → (t0+LINE_HOURS,100%). `target` is the absolute time at
@@ -324,6 +409,22 @@ export default function (pi: ExtensionAPI) {
 	const durations = new Map<string, number>();
 	const running = new Map<string, number>();
 	const statusKey = "codex-gate";
+	// Quota-wall recovery state (see header): when a turn ENDS on OmniRoute's
+	// "all accounts reached configured quota threshold" 429 (omp's retry
+	// refuses waits past retry.maxDelayMs, so the saga gives up at the banner),
+	// this timer waits out the SOONEST live per-account reset and resumes.
+	let wallTarget = 0;
+	let wallResumesLeft = WALL_RESUMES_MAX;
+	let wallTimer: object | number | undefined;
+	// Episode bookkeeping for the cache-beat policy: a live-headroom wall is a
+	// disagreement with the router's cache, so retries ride one cache TTL from
+	// the last signal that could have refreshed it (episode start, or the last
+	// resume attempt).
+	let wallStartedAt = 0;
+	let lastResumeAt = 0;
+	// Bumped on every cancel: an in-flight fetch that lands after an Esc or a
+	// clean end must not arm a stale resume.
+	let wallGen = 0;
 
 	function predictedMs(toolName: string): number {
 		const seen = durations.get(toolName);
@@ -564,6 +665,114 @@ export default function (pi: ExtensionAPI) {
 			/* pacing must never break a tool call */
 		}
 	});
+
+	const wallCancel = () => {
+		wallGen += 1;
+		if (wallTimer !== undefined) {
+			clearTimeout(wallTimer as Parameters<typeof clearTimeout>[0]);
+			wallTimer = undefined;
+		}
+		wallTarget = 0;
+	};
+
+	const wallArm = (ctx: ExtensionContext) => {
+		if (wallTimer !== undefined) return;
+		// The handle type differs by runtime (node: object, bun/deno: number);
+		// it is only stored, cleared and compared — an opaque slot is honest.
+		wallTimer = setTimeout(async () => {
+			wallTimer = undefined;
+			if (wallTarget === 0) return;
+			if (!ctx.isIdle() || ctx.hasPendingMessages()) {
+				wallArm(ctx); // already moving: same episode, check again
+				return;
+			}
+			const gen = wallGen;
+			// The gateway's answer lags reality two ways: its 429 quotes the
+			// MIN of its CACHED resetAt (lagging window rotation), and the
+			// preflight check keeps answering from a cache that expires on a
+			// ~5min beat. So every poll re-asks the LIVE per-account windows:
+			// two accounts resetting 1h35 / 3h55 out is answered with 1h35,
+			// not the gateway's 3h55; and a wall that contradicts a live
+			// snapshot with headroom is cache-only — ride one cache beat.
+			const w = await fetchCodexWindows(ep);
+			if (gen !== wallGen) return; // canceled (clean end / Esc) while fetching
+			if (w) {
+				wallTarget = w.anyHeadroom
+					? Math.max(Date.now(), (lastResumeAt || wallStartedAt) + WALL_REFETCH_MS)
+					: Number.isFinite(w.soonest)
+						? w.soonest + WALL_SLACK_MS
+						: wallTarget; // nothing usable: keep the previous target
+			}
+			if (wallTarget > Date.now()) {
+				wallArm(ctx); // still a real way to go; same episode
+				return;
+			}
+			if (!ctx.isIdle() || ctx.hasPendingMessages()) {
+				wallArm(ctx); // the fetch outlived the idle check: re-enter
+				return;
+			}
+			if (wallResumesLeft <= 0) {
+				ctx.ui.notify("codex-quota-gate: gave up waiting out the quota wall — send any message to continue", "warning");
+				wallCancel();
+				return;
+			}
+			wallResumesLeft -= 1;
+			lastResumeAt = Date.now();
+			// Safety-net target: if this resume walls again before the router's
+			// quota cache can expire, the waiter keeps the episode alive at one
+			// beat per retry instead of silently disarming. A clean resumed turn
+			// cancels it via agent_end.
+			wallTarget = Date.now() + WALL_REFETCH_MS;
+			pi.sendUserMessage(
+				"[codex-quota-gate] The codex quota wall should have lifted. Resume EXACTLY where the previous turn stopped: no recap, no greeting, do not redo completed tool calls.",
+			).catch(() => wallCancel());
+			wallArm(ctx);
+		}, WALL_POLL_MS);
+	};
+
+	pi.on("agent_end", (event, ctx) => {
+		const messages = event.messages ?? [];
+		const last = messages[messages.length - 1] as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
+		const hitWall =
+			last?.role === "assistant" &&
+			last.stopReason === "error" &&
+			typeof last.errorMessage === "string" &&
+			WALL_RE.test(last.errorMessage);
+		if (!hitWall) {
+			// Clean end, abort, fallback success or a different error: stand down.
+			wallCancel();
+			wallResumesLeft = WALL_RESUMES_MAX;
+			return;
+		}
+		// cooldown-watch never arms here (its RETRYABLE list has no quota-wall
+		// entry); a multi-hour quota wall is this waiter's case alone.
+		if (!wallWatchEnabled || ctx.agent?.kind === "sub") return;
+		if (event.willContinue) return; // omp's retry/fallback saga is driving
+		if (wallTarget !== 0) return; // an episode is already running
+		wallResumesLeft = WALL_RESUMES_MAX;
+		wallStartedAt = Date.now();
+		void (async () => {
+			const w = await fetchCodexWindows(ep);
+			const soonest = w && Number.isFinite(w.soonest) ? w.soonest + WALL_SLACK_MS : 0;
+			if (w?.anyHeadroom) {
+				// The router's preflight cache says "all walled" while the live
+				// accounts say otherwise: give the cache one TTL to notice.
+				wallTarget = wallStartedAt + WALL_REFETCH_MS;
+				ctx.ui.notify(`codex-quota-gate: quota wall, but a live account snapshot has headroom — retrying ~${hm(wallTarget)} (router cache lag)`, "warning");
+			} else if (soonest > 0 && soonest - Date.now() <= wallMaxWaitMs()) {
+				wallTarget = soonest;
+				ctx.ui.notify(`codex-quota-gate: codex quota wall — waiting for the soonest live reset ~${hm(soonest)} (${fmtDur(soonest - Date.now())}), then auto-resuming`, "warning");
+			} else {
+				// No visible sooner reset (no data, or past the cap): watch to
+				// the cap and try anyway — a stale snapshot must not end work.
+				wallTarget = Date.now() + wallMaxWaitMs();
+				ctx.ui.notify(`codex-quota-gate: codex quota wall, soonest reset beyond the ${wallMaxWaitMs() / 3_600_000}h watch cap (CODEX_GATE_MAX_WAIT_H) — watching anyway`, "warning");
+			}
+			wallArm(ctx);
+		})();
+	});
+
+	pi.on("session_shutdown", () => wallCancel());
 
 	pi.registerCommand("codex-usage", {
 		description: "Codex 5h quota: colored bar, budget line, reset, burn rate; `on|off` toggles the session hold",

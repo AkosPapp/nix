@@ -442,34 +442,6 @@
         memHigh = "1280M";
         memMax = "2G";
       };
-      paperless = {
-        when = c: (c.MODULES.services.paperless.enable or false);
-        units = ["paperless"];
-        dockerName = "paperless";
-        # One s6 container runs webserver + consumer + celery worker + scheduler over sqlite
-        # (the v3 image ships no bundled db), so four python runtimes' worth of threads plus
-        # tesseract/pdfjs subprocess bursts during indexing. The High line sits above the
-        # steady set (512M, not the paper 256M the boring tier would give - the immichMl
-        # incident 2026-10-27: a High line below the working set is permanent reclaim), and
-        # the wall leaves room for a tesseract burst; 200% keeps searching responsive while
-        # a scan batch ingests. Landing this row pushed hp's memHigh sum past the 18G budget
-        # on 2026-10-30 - the budget moved there, with the owner's measured reason (idle
-        # ~60% of the 21 GiB and most of it is ZFS ARC).
-        tasks = 256;
-        cpu = "200%";
-        memHigh = "512M";
-        memMax = "1536M";
-      };
-      paperlessBroker = {
-        when = c: (c.MODULES.services.paperless.enable or false);
-        units = ["paperless-broker"];
-        dockerName = "paperless-broker";
-        # valkey, persistence off: holds undelivered celery tasks and nothing else.
-        tasks = 64;
-        cpu = "100%";
-        memHigh = "96M";
-        memMax = "128M";
-      };
       agentGhidra = {
         when = c: (c.MODULES.services.agentSandbox.enable or false) && (c.MODULES.services.agentSandbox.ghidraEnable or false);
         units = ["agent-ghidra"];

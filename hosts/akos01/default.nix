@@ -65,7 +65,6 @@
       users = ["root"];
       secretOwner = "root";
       secretGroup = "root";
-      defaultModel = "omniroute/futurelab/qwen3.8-flash-next";
     };
     MODULES.services.vaultwarden.enable = true;
     MODULES.services.grafana.enable = true;

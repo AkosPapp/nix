@@ -123,27 +123,24 @@
       # (OMPI_<NAME>_API_KEY env exports by the module's omp wrapper), and the
       # default model is pinned through a PI_CONFIG_FILES settings overlay so
       # omp does not boot on "first model with a valid key" (pi.nix doctrine).
-      # Re-pointed to the DIRECT futurelab provider 2026-12-01: the
-      # "omniroute/futurelab/..." spelling only exists through the gateway's
-      # /v1/models DISCOVERY, and the gateway spent the day in a
-      # stall-restart storm (synchronous giant-context parse wedges the event
-      # loop 6-90s per burst - omniroute.nix's watchdog restarts it every ~2
-      # min), so discovery was down more often than up and omp "lost" the
-      # model between restarts. The direct route is a STATIC row in the
-      # generated models.yml (key = OMNI_FUTURELAB_API_KEY) - no discovery,
-      # no dependency on the gateway being alive - and it also removes this
-      # laptop's heaviest session traffic from the storm feeding it. Same
-      # upstream (futurelab), same model, same 524k window from the catalog.
-      # smallModel follows defaultModel by the module's own default.
+      # 2026-12-10 (owner ask): the default is the module's gateway-route pin
+      # (omniroute/futurelab/qwen3.8-flash-next) on EVERY host - this box
+      # included - so the 2026-12-01 flip to the direct futurelab provider is
+      # reverted: sessions pay the gateway hop to ride its cap, keys and call
+      # logs uniformly. The direct provider stays configured (the fallback
+      # below names it), and futurelab remains reachable directly for whatever
+      # is not a chat session (mnemopi's embeddings go through the gateway too,
+      # via omnirouteMemory). The 2026-12-01 storm this pin was born from is
+      # what the watchdog + the retry section now ride out.
       services.omp = {
         enable = true;
         users = ["akos"];
-        defaultModel = "futurelab/qwen3.8-flash-next";
-        # The Codex route (a gateway route) falls back to the direct
-        # futurelab row: if the gateway is mid-storm, the fallback resolves
-        # without discovery - the point of a fallback is surviving exactly
-        # that (the 2026-11-12 removal of the direct fallback predates the
-        # stall storms; it assumed the gateway itself was the reliable leg).
+        omnirouteMemory.enable = true;
+        # Only the Codex route keeps a net: a codex 429/wall degrades to the
+        # qwen model through the gateway. The qwen3.8 GATEWAY route's direct
+        # fallback was removed 2026-12-10 (owner ask): a stalled gateway should
+        # surface as such, not silently re-route the primary model around the
+        # cap, keys and call logs the gateway hop exists to provide.
         fallbackChains."omniroute/codex/gpt-6.1-sol" = ["futurelab/qwen3.8-flash-next"];
       };
       # The document/office capability (modules/services/agent-documents.nix):

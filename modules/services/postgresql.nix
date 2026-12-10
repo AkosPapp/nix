@@ -72,10 +72,10 @@ in {
       default = [];
       example = [
         {
-          name = "paperless";
+          name = "litellm";
           systemUser = "root";
-          database = "paperless";
-          role = "paperless";
+          database = "litellm";
+          role = "litellm";
         }
       ];
       description = "System-user-to-role mappings, each still scoped to a single database.";

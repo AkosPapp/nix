@@ -69,12 +69,6 @@ in {
     joplin = 8132;
     joplinTls = 8133;
     joplinStream = 8134;
-    # paperless-ngx (modules/services/paperless.nix) - loopback only, behind Traefik. Both of
-    # its containers share the host network (the v3 image has no bundled db/broker, so a valkey
-    # one runs beside it), hence a PORTS entry each, both bound to loopback by the container's
-    # own flag (PAPERLESS_BIND_ADDR / valkey --bind) rather than by a published mapping.
-    paperless = 8135;
-    paperlessBroker = 8136;
     # Coroot (modules/services/coroot.nix) - server UI/API, loopback + tailscale0 only.
     coroot = 8080;
     # The Blender addon's MCP socket (modules/services/blender-mcp.nix) - loopback only,

@@ -219,8 +219,7 @@
     "100.92.36.52 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILHoBUmI+TbSwChT7XI8JAHTiHrELZTuSiNKrAnELMhT"
     "100.92.36.52 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDD0c6to6DpnSsrVvYihDzwDKarnQ5wvJkq+OrVTr6eVFGtU8N8QrDgO4+UcB990rYA19E0Kjsg7gjhutWj/2Y5zGPxW+t2rTm99jDPXfa/8iP9gUHNM8pQh7EQwV3UkIKkvJVzckBrzdUTPXwBNBAASyK2kB4yDcKl7T9XVJnLyW5911dyMIAJ8SFYbtAciFtsrsfJM2iNK0FLy7fi8c/Z9rVoAgWvu4jrG49i3vZEe7DGBQ7D+gRjGKab//FfUtOEpG8yWvMij0w36DkEarTEujWTX5GZPqN4edOkoxO93wR3Dp6UFpYxFFRPk5RhN7rZGLdF5Rm8drRfBk0hBkdQuL15RY7C+spdNDkSpHFIx3VKuB5VInj/KBdsU0CzjRx9jX5z8CX6h/7+n0SP3UeN0sE+ap3BLDtSpIL3mBmKMq2umo4CcZRfgqAHp/ivJ3IyKg7iDDdJOn+KMTR124tFNUy5n5Algh2wR0n6m33xWHbbNnIuAPbqORjtzXyPhhDE8zJioUV1bXvdBCtDiYfIJ4Dzgh7C9aVLubYXxYTbqmBoNs7sCZ2qCto/f+UxcBoK8hrd1EPYe34ACyl0P12WyrJvH9E9aQ22wqsWA6Xvc9+fBpXJyYCadQYShLXPXcx750f748JTp9++K7vKEEEMxCUh74rINBEOTYBUWP4tUw=="
   ];
-  # Nightly: pull omniroute/trilium images, recreate a container only when its
-  # image actually changed (docker-images-update.nix).
+  # Nightly: pull images whose pin changed (docker-images-update.nix).
   MODULES.virtualisation.docker-images-update.enable = true;
   # herdr (herdr.dev): binaries only, no desktop app. hp has no normal user account (the
   # akos module is opt-in and off here), so there is nothing to launch a GUI at - but the
@@ -912,8 +911,9 @@
   # (secretOwner/secretGroup). What root gets is exactly what akos has on legion5: the
   # module's gateway catalogue from modules/services/model-catalog.nix + the
   # modelRoles overlay pin, keyed by the gateway route spelling ("omniroute/<gateway
-  # id>", see users/akos.nix), smallModel following defaultModel by the module's own
-  # default. Enabling omp also activates the fleet's per-harness feeds on this host
+  # id>", the module's derived default since 2026-12-10 - no host names it any more),
+  # smallModel following defaultModel by the module's own default. Enabling omp also
+  # activates the fleet's per-harness feeds on this host
   # (agent-documents' MCP + skills into ~/.omp/agent, mcp-perplexity's client merge,
   # herdr's skill sync) - the same layer akos gets on the laptop.
   MODULES.services.omp = {
@@ -921,7 +921,6 @@
     users = ["root"];
     secretOwner = "root";
     secretGroup = "root";
-    defaultModel = "omniroute/futurelab/qwen3.8-flash-next";
   };
 
   # The agent dev sandbox (modules/dev/agent-sandbox.nix), owner ask 2026-12-04:
@@ -1048,14 +1047,12 @@
   # Trilium Notes (https://triliumnotes.org) as the knowledge base - https://trilium.hp on the
   # tailnet. The ETAPI token was created in the UI and stored in sops (trilium/etapi_token), so
   # Hermes reads and writes notes through it (see trilium.nix).
-  # Retired by the owner during the 2026-11-12 review; keep its stored data.
+  # Retired by the owner during the 2026-11-12 review. 2026-12-09 (owner ask): its stored data
+  # is gone too - /var/lib/trilium deleted on hp (no container, volume or database survived
+  # the earlier retirement), and the dead sops subtree `trilium:` (etapi_token,
+  # litellm_api_key - both guarded a wiped document.db) was removed. The module file stays as
+  # the how-it-was-built record, same as joplin; re-enabling mints everything fresh.
   MODULES.services.trilium.enable = false;
-  MODULES.services.trilium.etapiTokenSecret = "trilium/etapi_token";
-  # Settings -> AI comes up with this host's gateway (OmniRoute) as the provider on the shared
-  # omniroute_api_key inference key (trilium.nix's `gateway` options for the seeding mechanics;
-  # a dashboard-minted scoped key is the cheap tightening step - the key lands in document.db in
-  # plain text). Seed-once semantics, so the module re-seeds exactly the old litellm-id'd entry.
-  MODULES.services.trilium.gateway.enable = false;
 
   # Joplin (https://joplinapp.org), side by side with Trilium for the same job - https://joplin.hp
   # on the tailnet: the Joplin DESKTOP streamed from lscr.io/linuxserver/joplin. The Hermes
@@ -1075,20 +1072,16 @@
   # lives in the Obsidian vault synced by Syncthing (modules/services/syncthing.nix shares);
   # the migration's final pass ran the same day (its '- ##'/tab fixes verified by the empty
   # `grep -rlE '^\s*-+ +#{1,6}\s' pages journals` sweep). The module file stays as the
-  # how-it-was-built record, same as trilium/paperless.
+  # how-it-was-built record, same as trilium (paperless was deleted outright, see below).
   MODULES.services.joplin.enable = false;
 
-  # paperless-ngx (https://paperless-ngx.com), the document archive - https://paperless.hp on
-  # the tailnet. The third note-app sibling on this box (trilium.nix API, joplin.nix files) and
-  # it joins the API camp: Hermes talks REST, not files - two loopback containers (app on
-  # sqlite + a valkey broker, the v3 image has no bundled halves) behind Traefik (paperless.nix).
-  # Hermes' token is the same one-time story trilium's ETAPI was: create the superuser on the
-  # first-run page, mint the token per paperless.nix's apiTokenSecret text, store it in sops as
-  # paperless/api_token, then flip the line below - until then the archive runs, but only the
-  # human UI can touch it. OCR languages ride hermes' eng+deu default.
-  # Retired by the owner; disabling the units does not delete the archive.
-  MODULES.services.paperless.enable = false;
-  # MODULES.services.paperless.apiTokenSecret = "paperless/api_token";
+  # paperless-ngx was fully deleted 2026-12-09 (owner ask "i am not using paperless, you can
+  # even delete it"): the module, its PORTS/jail/limits rows and the archive dir
+  # /var/lib/paperless are gone (containers, volumes and the Hermes API token were already
+  # off/never minted when the owner retired it - the sops key paperless/api_token never
+  # landed). Git history plus PLAN/RUNBOOK hold the how-it-was-built record; unlike
+  # trilium/joplin no module stub stays, because nothing about its wiring (sqlite + valkey
+  # broker pair) is worth keeping as a template.
 
   # Outline was tried and dropped - not needed. Its data (Postgres's "outline" database,
   # /var/lib/outline) was removed by hand on the host; see git history for how it was set up if
