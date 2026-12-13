@@ -172,6 +172,11 @@
         echo 'address=/${z.domain}/${z.ip}'
         echo 'address=/${z.domain}.${tailnetDnsName}/${z.ip}'
         echo 'address=/${z.domain}.${selfFqdn}/${z.ip}'
+        # address= only answers the matching address family. Keep AAAA and
+        # other record-type misses local instead of asking the public resolver.
+        echo 'local=/${z.domain}/'
+        echo 'local=/${z.domain}.${tailnetDnsName}/'
+        echo 'local=/${z.domain}.${selfFqdn}/'
       '')
       tailnetZones}
         # glibc qualifies bare names with `networking.domain` (this host's tailnet FQDN), dnsmasq

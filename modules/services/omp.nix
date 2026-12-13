@@ -133,19 +133,34 @@
   # provider/host matching never applies to our custom endpoints: without it,
   # thinking-off would send chat_template_kwargs.enable_thinking=false (the
   # qwen-chat-template disable mode) and die server-side.
-  ompThinkingFromLevels = levels:
+  # Takes the CATALOGUE ENTRY, not just the levels: the effort field's wire
+  # position depends on the serving stack (MODULES.services.modelCatalog
+  # .thinkingWire). The codex family answers top-level reasoning_effort like
+  # any OpenAI-dialect model (measured on the gateway 2026-12-12: the effort-
+  # suffixed ids cx/gpt-6.2-sol-low..max route off the same row), so they get
+  # no qwen chat_template_kwargs compat, and `requiresEffort` stays false -
+  # omitting the field is legal there (provider default effort), unlike the
+  # qwen template that raises on thinking-off.
+  ompThinkingFromLevels = m: let
+    levels = m.thinkingLevels or [];
+    qwen = (m.thinkingWire or "qwen-chat-template") == "qwen-chat-template";
+  in
     lib.optionalAttrs (levels != []) {
       reasoning = true;
-      thinking = {
-        mode = "effort";
-        efforts = levels;
-        requiresEffort = true;
-      };
-      compat = {
-        thinkingFormat = "qwen-chat-template";
-        qwenTemplateReasoningEffort = true;
-        supportsReasoningEffort = true;
-      };
+      thinking =
+        {
+          mode = "effort";
+          efforts = levels;
+        }
+        // lib.optionalAttrs qwen {requiresEffort = true;};
+      compat =
+        {
+          supportsReasoningEffort = true;
+        }
+        // lib.optionalAttrs qwen {
+          thinkingFormat = "qwen-chat-template";
+          qwenTemplateReasoningEffort = true;
+        };
     };
 
   # The models.yml `providers:` map in omp's dialect. Every model fact is a
@@ -166,7 +181,7 @@
     // lib.optionalAttrs (m.input != null && m.input != []) {inherit (m) input;}
     // lib.optionalAttrs (m.contextWindow != null) {inherit (m) contextWindow;}
     // lib.optionalAttrs (m.maxTokens != null) {inherit (m) maxTokens;}
-    // ompThinkingFromLevels (m.thinkingLevels or [])
+    // ompThinkingFromLevels m
     // lib.optionalAttrs (m.cost != null) {inherit (m) cost;};
 
   # omp's provider-level `modelOverrides` are patches MERGED over discovered
@@ -179,7 +194,7 @@
   # the discovered qwen3.8 row shipped the bundled minimal..high guess.
   # Keyed by the gateway id ("futurelab/..." = the futurelab node's namespace).
   ompGatewayModelOverrides = lib.mapAttrs' (
-    gwName: m: lib.nameValuePair gwName (ompThinkingFromLevels m.thinkingLevels)
+    gwName: m: lib.nameValuePair gwName (ompThinkingFromLevels m)
   ) (lib.filterAttrs (_: m: m.thinkingLevels != []) catalog);
 
   providersYaml =
@@ -396,7 +411,7 @@
       then {}
       else
         removeAttrs (lib.filterAttrs (_: v: v != null && v != []) (ompModelFromCatalog m)) ["thinkingLevels"]
-        // ompThinkingFromLevels m.thinkingLevels
+        // ompThinkingFromLevels m
     );
 
   # The pin names (default + smol, deduped) routed through provider `pname`,

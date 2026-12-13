@@ -1,0 +1,109 @@
+diff --git a/static/app.js b/static/app.js
+index 937c8bf..e3d0e37 100644
+--- a/static/app.js
++++ b/static/app.js
+@@ -97,11 +97,17 @@ function newSession(planKey) {
+       timed: e.timed ?? false, countdownSeconds: e.countdownSeconds,
+       unit: e.unit, restSeconds: e.restSeconds,
+       swappedFrom: null, status: "active",
+-      log: Array.from({ length: e.sets }, emptySet),
++      log: Array.from({ length: e.sets }, (_, i) => plannedSet(e, i)),
+     })),
+   };
+ }
+ 
++function plannedSet(exercise, index) {
++  const set = emptySet();
++  if (exercise.warmupSets?.includes(index + 1)) set.warmup = true;
++  return set;
++}
++
+ /* ---------- app state ---------- */
+ let S = null;          // current session object
+ let PAST = [];         // all finished sessions, for last-workout + progression hints
+@@ -246,7 +252,10 @@ function eCard(e) {
+   title.textContent = e.name;
+   const previous = lastPerformance(e);
+   const target = Object.hasOwn(prefs.exerciseTargets, e.key) ? prefs.exerciseTargets[e.key] : {};
+-  const { minReps, maxReps } = { ...DEFAULT_REP_RANGE, ...target };
++  const repMin = target.minReps ?? e.min, repMax = target.maxReps ?? e.max;
++  const repRange = Number.isInteger(repMin) && Number.isInteger(repMax) && 0 < repMin && repMin <= repMax
++    ? `${repMin}–${repMax}` : undefined;
++  const [minReps, maxReps] = repRange ? [repMin, repMax] : [DEFAULT_REP_RANGE.minReps, DEFAULT_REP_RANGE.maxReps];
+   title.title = "Tap to swap exercise";
+   title.onclick = () => swapModal(e);
+   head.appendChild(title);
+@@ -269,10 +278,14 @@ function eCard(e) {
+     row.className = unit === null ? "set-row no-unit" : "set-row";
+     const num = document.createElement("span");
+     num.className = "set-num";
+-    num.textContent = String(i + 1).padStart(2, "0");
++    num.textContent = set.warmup ? "W" : String(i + 1).padStart(2, "0");
++    if (set.warmup) {
++      num.title = `Warm-up set ${i + 1}`;
++      num.setAttribute("aria-hidden", "true");
++    }
+     row.appendChild(num);
+ 
+-    const label = `${e.name}, set ${i + 1}`;
++    const label = `${e.name}, ${set.warmup ? "warm-up " : ""}set ${i + 1}`;
+     const priorSet = previous?.log[i];
+     const historical = measured(priorSet, field) ? priorSet[field] : lastValue;
+     const suggestion = unit === "kg" ? set.carriedKg ?? target.targetKg ?? historical : historical;
+@@ -329,7 +342,8 @@ function eCard(e) {
+         updateSetClock(clock);
+       }
+     } else {
+-      setInput(row, set.reps, "reps", `${label}, reps`, true, (v) => { set.reps = v; persist(); });
++      setInput(row, set.reps, "reps", `${label}, reps`, true, (v) => { set.reps = v; persist(); },
++        { placeholder: repRange });
+     }
+ 
+     const doneBtn = document.createElement("button");
+@@ -485,17 +499,18 @@ const weightCues = {
+   low: { arrow: "↓", description: "below rep target last time" },
+ };
+ 
+-function setInput(row, value, unit, label, integer, onChange, { suggestion, suggested = false, cue = "" } = {}) {
++function setInput(row, value, unit, label, integer, onChange, { suggestion, suggested = false, cue = "", placeholder } = {}) {
+   const button = document.createElement("button");
+   button.className = "set-field input-kg";
+   const show = () => {
+-    const displayed = value ?? suggestion;
+-    const muted = suggested || (value == null && suggestion != null);
++    const displayed = value ?? suggestion ?? placeholder;
++    const muted = suggested || (value == null && displayed != null);
+     button.textContent = displayed ?? "—";
+     button.classList.toggle("suggested-weight", muted);
+     const hint = weightCues[cue];
+     if (hint) button.dataset.cue = cue;
+-    button.setAttribute("aria-label", `${label}: ${displayed ?? "empty"}${muted ? ", suggested" : ""}${hint ? `, ${hint.description}` : ""}`);
++    const state = value == null && suggestion == null && placeholder != null ? ", target range" : muted ? ", suggested" : "";
++    button.setAttribute("aria-label", `${label}: ${displayed ?? "empty"}${state}${hint ? `, ${hint.description}` : ""}`);
+     const suffix = document.createElement("span");
+     suffix.textContent = hint ? `${unit} ${hint.arrow}` : unit;
+     suffix.setAttribute("aria-hidden", "true");
+@@ -606,6 +621,11 @@ function swapModal(ex) {
+       ex.countdownSeconds = cand.countdownSeconds;
+       setTimedMode(ex, Boolean(cand.timed));
+       while (ex.log.length < cand.sets) ex.log.push(emptySet());
++      ex.log.forEach((set, i) => {
++        if (set.done) return;
++        if (cand.warmupSets?.includes(i + 1)) set.warmup = true;
++        else delete set.warmup;
++      });
+       sel.remove(); persist().then(render);
+     };
+     body.appendChild(b);
+diff --git a/static/sw.js b/static/sw.js
+index ea22bd1..ae913ba 100644
+--- a/static/sw.js
++++ b/static/sw.js
+@@ -1,6 +1,6 @@
+ /* GymLog service worker — cache app shell, network-first for /api and page.
+  * Workout data itself lives in IndexedDB, so offline logging never needs SW. */
+-const CACHE = "gymlog-v20";
++const CACHE = "gymlog-v22";
+ const SHELL = [
+   "/",
+   "/static/app.js",

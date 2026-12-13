@@ -175,7 +175,7 @@ in {
             pathPrefix = mkOption {
               type = types.nullOr types.str;
               default = null;
-              example = "/bookstack";
+              example = "/paseo";
               description = "Path this route claims. null is a catch-all, at the lowest priority.";
             };
             target = mkOption {
@@ -232,7 +232,7 @@ in {
         type = types.raw;
         readOnly = true;
         default = path: cfg.funnel.baseUrl + path;
-        description = "Function: path -> its public URL (`/bookstack` -> `https://hp.<tailnet>.ts.net:8443/bookstack`).";
+        description = "Function: path -> its public URL (`/paseo` -> `https://hp.<tailnet>.ts.net:8443/paseo`).";
       };
     };
 

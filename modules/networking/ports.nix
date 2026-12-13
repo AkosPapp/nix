@@ -125,6 +125,13 @@ in {
     # point. Not 5280 - that is prosody's public-by-default port and the number the retired
     # IPv6 era opened in the firewall; the replacement sits on the registry ladder instead.
     prosodyHttp = 8151;
+    # The Hermes gateway's Webapp listener (modules/services/hermes-agent.nix
+    # `webapp`): the browser workspace served BY THE GATEWAY process itself
+    # (sessions, agents, messaging, jobs, files, git review, terminal) - the
+    # fork's replacement for the deprecated web dashboard. 9120 is the fork's
+    # own default (gateway/webapp_listener.py DEFAULT_PORT), kept here so the
+    # config and Traefik's route read one number.
+    hermesWebapp = 9120;
     # The UltraTrainer web app on the TU cluster, surfaced on hp (modules/services/
     # datalab-harness.nix web tunnels): the SAME number is hp's loopback forward-bind
     # AND the UT_PORT the app binds on the cluster head - ssh -L bridges identical
@@ -154,6 +161,11 @@ in {
     # only - the agent-side bridge dials it, nothing else ever reaches it (the
     # jail REJECTs even the sandbox uid's own loopback dials).
     agentGhidraMcp = 8154;
+    # The vault embedding-search MCP + REST daemon (modules/services/vault-search.nix):
+    # loopback-only like mcpPerplexity; its tailnet face is Traefik's 443 route
+    # (vault-search.<domain>), never this port directly.
+    vaultSearch = 8155;
+    gymlog = 8321; # Loopback only; tailnet HTTPS is already covered by Traefik's edge.
     mautrixSignal = 29328;
     mautrixSlack = 29335;
     mautrixDiscord = 29342;
@@ -163,6 +175,7 @@ in {
     searx = 8081;
     sftpgoHttp = 8090;
     sftpgoWebdav = 8091;
+    sftpgoTailnetWebdav = 8095;
     syncthingWebui = 8092;
     traefikDashboard = 8888;
     vaultwarden = 8222;

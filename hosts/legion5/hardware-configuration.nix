@@ -30,7 +30,12 @@
         efi. canTouchEfiVariables = true;
       };
       kernelParams = [
-        "module_blacklist=amdgpu"
+        # amdgpu deliberately NOT blacklisted (owner ask 2026-12-12): the Fn+Q
+        # profile drives the hardware mux via MODULES.hardware.legionGpuMode,
+        # which needs the iGPU live to drive the panel in iGPU-only boots. The
+        # blacklist dated from the 2025-03 initial import, before the
+        # gpu-unlock/nvidia-open era, and its only effect was to make the
+        # prime block below inert.
         #  "nvidia.NVreg_PreserveVideoMemoryAllocations=1"
         #  "nvidia.NVreg_TemporaryFilePath=/var/tmp"
       ];
@@ -94,11 +99,24 @@
       # supported GPUs is at:
       # https://github.com/NVIDIA/open-gpu-kernel-modules#compatible-gpus
       # Only available from driver 515.43.04+
-      # Currently alpha-quality/buggy, so false is currently the recommended setting.
-      open = false;
+      # OPEN since 2026-12-11: the proprietary kernel module's ACPI notify handler
+      # corrupts its own RM alternate stack when Notify() calls overlap (kernel >=
+      # 6.8 lets them run in parallel on several CPUs; NVIDIA/open-gpu-kernel-modules#1627
+      # documents the exact oops family, proprietary-only - the open build does not
+      # use the shared alternate stack). Measured on legion5 2026-12-07 19:55 +
+      # 2026-12-11 16:01: "BUG: kernel NULL pointer dereference" / "unable to handle
+      # page fault" in rm_acpi_notify+0x18b on the kacpi_notify workqueue - the same
+      # events a lid close/dock/AC plug generates on this board - plus the follow-on
+      # wedges: nvidia-modeset blocked 122s+ (2026-12-08), an nvKmsResume oops in
+      # nvidia-sleep.sh (2026-11-30), and the "screen stays black after lid close,
+      # VT switch fixes it" symptom. mkForce: modules/hardware/nvidia.nix fleet-
+      # assigns open = false; hp has no GPU, legion5 is the only NVIDIA host.
+      open = lib.mkForce true;
 
       #nvidiaPersistenced = true;
-      gsp.enable = false; # or true - try false first for stability
+      # The open kernel modules REQUIRE GSP (nixpkgs asserts it); was false from
+      # the "try false first for stability" era of the proprietary module.
+      gsp.enable = true;
 
       # Enable the Nvidia settings menu,
       # accessible via `nvidia-settings`.
@@ -106,11 +124,10 @@
 
       # Optionally, you may need to select the appropriate driver version for your specific GPU.
       package = config.boot.kernelPackages.nvidiaPackages.latest;
-      prime = {
-        nvidiaBusId = "PCI:1:0:0";
-        amdgpuBusId = "PCI:6:0:0";
-        sync.enable = true;
-      };
+      # The old prime.sync block is gone (2026-12-12): the eDP is muxed to one
+      # GPU at firmware level (nvidia in default mode, the iGPU in iGPU-only
+      # mode - modules/hardware/legion-gpu-mode.nix), so PRIME is never in
+      # play on this panel; and with amdgpu blacklisted it was dead code.
     };
 
     # Console-root password from sops, distinct from the akos account's (2026-10-24 audit #1;

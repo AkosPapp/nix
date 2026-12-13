@@ -1,0 +1,9 @@
+{
+  "id": "vault-search",
+  "name": "Vault AI Search",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Semantic (embedding) search over this vault through the fleet vault-search server (OmniRoute + Qwen3-Embedding). No local indexing: every query is one gateway round trip.",
+  "author": "akos (fleet NixOS module)",
+  "isDesktopOnly": false
+}

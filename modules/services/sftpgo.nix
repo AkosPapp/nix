@@ -6,6 +6,8 @@
 }: let
   cfg = config.MODULES.services.sftpgo;
   inherit (lib) mkEnableOption mkIf mkOption types;
+  tailnetWebdavPath = "/webdav";
+  tailnetWebdavEnabled = cfg.enable && cfg.tailnetWebdav.enable;
 
   # The uid that performs every filesystem io under every user's home and virtual folders.
   daemonUser =
@@ -23,6 +25,10 @@ in {
       upsert shape we measured rewrites the whole user record - a repo-side change must never be
       able to reset someone's working credential. Adding a user or a virtual folder is a
       one-time WebAdmin step, like the Joplin sync-target choice in joplin.nix.
+    '';
+
+    tailnetWebdav.enable = mkEnableOption ''
+      WebDAV at /webdav on this node's Tailscale DNS name, using its Tailscale TLS certificate
     '';
 
     runAsUser = mkOption {
@@ -61,6 +67,11 @@ in {
   };
 
   config = mkIf cfg.enable {
+    assertions = lib.optional tailnetWebdavEnabled {
+      assertion = config.MODULES.networking.tailscale.enable;
+      message = "SFTPGo tailnetWebdav requires Tailscale.";
+    };
+
     services.sftpgo = {
       user = daemonUser;
       group = daemonUser;
@@ -76,13 +87,22 @@ in {
 
         # WebDAV configuration
         webdavd = {
-          bindings = [
-            {
-              port = config.PORTS.sftpgoWebdav;
-              address = "127.0.0.1";
-              enable_https = false;
-            }
-          ];
+          bindings =
+            [
+              {
+                port = config.PORTS.sftpgoWebdav;
+                address = "127.0.0.1";
+                enable_https = false;
+              }
+            ]
+            ++ lib.optionals tailnetWebdavEnabled [
+              {
+                port = config.PORTS.sftpgoTailnetWebdav;
+                address = "127.0.0.1";
+                # Native prefix handling keeps PROPFIND hrefs and MOVE Destination paths correct.
+                prefix = tailnetWebdavPath;
+              }
+            ];
         };
 
         # Admin UI (optional but useful)
@@ -121,6 +141,24 @@ in {
     MODULES.networking.traefik.services = {
       sftpgo = "127.0.0.1:${toString config.PORTS.sftpgoHttp}";
       webdav = "127.0.0.1:${toString config.PORTS.sftpgoWebdav}";
+    };
+
+    services.tailscale.permitCertUid = mkIf tailnetWebdavEnabled config.systemd.services.traefik.serviceConfig.User;
+    services.traefik = mkIf tailnetWebdavEnabled {
+      staticConfigOptions.certificatesResolvers.tailscale.tailscale = {};
+      dynamicConfigOptions.http = {
+        middlewares.sftpgo-tailnet-only.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
+        routers.sftpgo-tailnet-webdav = {
+          rule = "Host(`${config.networking.fqdn}`) && (Path(`${tailnetWebdavPath}`) || PathPrefix(`${tailnetWebdavPath}/`))";
+          entryPoints = ["websecure"];
+          middlewares = ["sftpgo-tailnet-only"];
+          service = "sftpgo-tailnet-webdav";
+          tls.certResolver = "tailscale";
+        };
+        services.sftpgo-tailnet-webdav.loadBalancer.servers = [
+          {url = "http://127.0.0.1:${toString config.PORTS.sftpgoTailnetWebdav}";}
+        ];
+      };
     };
   };
 }

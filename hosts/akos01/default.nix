@@ -68,6 +68,7 @@
     };
     MODULES.services.vaultwarden.enable = true;
     MODULES.services.grafana.enable = true;
+    MODULES.services.gymlog.dashboardHost = "hp";
     MODULES.services.homepage.enable = true;
     MODULES.services.prometheus.enable = true;
     # 2026-11-26 (owner ask): this host is the fleet's observability HUB. hp retired its

@@ -332,7 +332,15 @@ in {
               startLimitIntervalSec = 0;
               serviceConfig = {
                 ExecStartPre = "${pkgs.bash}/bin/bash -c 'until ${pkgs-unstable.tailscale}/bin/tailscale ip -4 >/dev/null 2>&1; do sleep 1; done'";
-                ExecStart = "${pkgs-unstable.tailscale}/bin/tailscale ${serviceType} ${buildServeFlags s} ${targetArg}";
+                # Serve and Funnel update one config with an ETag. If both
+                # reconnect together, retry inside the unit before reporting failure.
+                ExecStart = pkgs.writeShellScript "tailscale-${serviceType}-${name}" ''
+                  for delay in 1 2 4; do
+                    ${pkgs-unstable.tailscale}/bin/tailscale ${serviceType} ${buildServeFlags s} ${targetArg} && exit 0
+                    sleep "$delay"
+                  done
+                  exec ${pkgs-unstable.tailscale}/bin/tailscale ${serviceType} ${buildServeFlags s} ${targetArg}
+                '';
                 User = "root";
                 Restart = "always";
                 RestartSec = 5;

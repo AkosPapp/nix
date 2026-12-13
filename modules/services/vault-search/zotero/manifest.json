@@ -1,0 +1,13 @@
+{
+  "manifest_version": 2,
+  "name": "Zotero AI Search",
+  "version": "1.0.0",
+  "description": "Find papers and passages with the fleet semantic search service.",
+  "applications": {
+    "zotero": {
+      "id": "ai-search@fleet.local",
+      "strict_min_version": "10.0",
+      "strict_max_version": "10.*"
+    }
+  }
+}

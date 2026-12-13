@@ -74,6 +74,21 @@
         description = "Level a session starts on; must be one of thinkingLevels.";
       };
 
+      thinkingWire = mkOption {
+        type = types.enum ["qwen-chat-template" "openai-reasoning-effort"];
+        default = "qwen-chat-template";
+        description = ''
+          HOW the effort level travels on the wire: vLLM's qwen chat template
+          takes it as chat_template_kwargs.reasoning_effort and RAISES on
+          enable_thinking:false (omp.nix's qwen compat triple + requiresEffort),
+          while OpenAI-dialect models take top-level reasoning_effort with the
+          field simply omitted when off. Consumers render their thinking blocks
+          from this (omp.nix's ompThinkingFromLevels); a wrong choice is a
+          gateway-side schema rejection or silently-ignored effort, not a
+          validation error, so the row must state the serving stack's truth.
+        '';
+      };
+
       modalities = mkOption {
         type = types.nullOr (types.attrsOf (types.listOf types.str));
         default = null;
@@ -122,6 +137,214 @@ in {
           modalities = {
             input = ["text" "image" "video"];
             output = ["text"];
+          };
+          cost = {
+            input = 0.0;
+            output = 0.0;
+            cache_read = 0.0;
+            cache_write = 0.0;
+          };
+        };
+        # The ChatGPT-subscription codex family (owner ask 2026-12-12: Hermes on
+        # codex/gpt-6.2-sol). Every number below is the GATEWAY'S OWN /v1/models
+        # row (curl'd from hp 2026-12-12) - the serving stack is ChatGPT's, so
+        # its limits/efforts/prices, not models.dev's, are authoritative; the
+        # effort tiers ride as capability overrides the seed unit does NOT write
+        # for this connection (codex stays dashboard-only). directName is null
+        # on purpose: bare ids misroute to the "openai" connection on this
+        # gateway (omniroute.nix header), so there is no correct non-gateway
+        # spelling. thinkingWire = openai-reasoning-effort: these answer the
+        # top-level reasoning_effort field (the cx/*-low..max suffixed aliases
+        # route off the same rows server-side), NOT the qwen chat-template
+        # kwargs - omp would otherwise send effort where the backend ignores it.
+        # Costs are USD/Mtok (input, output, cache_read = the row's cached,
+        # cache_write = cache_creation); the subscription bills zero locally but
+        # the numbers gate omp's model_cost_guard.
+        "codex/gpt-6.2-sol" = {
+          directName = null;
+          contextLength = 500000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 2.0;
+            output = 10.0;
+            cache_read = 0.1;
+            cache_write = 2.5;
+          };
+        };
+        "codex/gpt-6.2-astra" = {
+          directName = null;
+          contextLength = 272000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 8.0;
+            output = 40.0;
+            cache_read = 0.4;
+            cache_write = 10.0;
+          };
+        };
+        "codex/gpt-6.1-sol" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max" "ultra"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 2.0;
+            output = 10.0;
+            cache_read = 0.1;
+            cache_write = 2.5;
+          };
+        };
+        "codex/gpt-6.1-terra" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max" "ultra"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 1.0;
+            output = 5.0;
+            cache_read = 0.05;
+            cache_write = 1.25;
+          };
+        };
+        "codex/gpt-6-sol" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 2.0;
+            output = 10.0;
+            cache_read = 0.2;
+            cache_write = 2.5;
+          };
+        };
+        "codex/gpt-6-astra" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max" "ultra"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 10.0;
+            output = 50.0;
+            cache_read = 1.0;
+            cache_write = 12.5;
+          };
+        };
+        "codex/gpt-6-luna" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 0.1;
+            output = 0.5;
+            cache_read = 0.01;
+            cache_write = 0.125;
+          };
+        };
+        "codex/gpt-5.6-sol" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max" "ultra"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 5.0;
+            output = 30.0;
+            cache_read = 0.5;
+            cache_write = 6.25;
+          };
+        };
+        "codex/gpt-5.6-terra" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max" "ultra"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 2.0;
+            output = 12.0;
+            cache_read = 0.2;
+            cache_write = 2.5;
+          };
+        };
+        "codex/gpt-5.6-luna" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 0.2;
+            output = 1.2;
+            cache_read = 0.02;
+            cache_write = 0.25;
+          };
+        };
+        # The fleet's embedding model (omp/mnemopi's memory vectors, the vault
+        # search index): vLLM-served behind Aqueduct, reached ONLY through the
+        # gateway ("futurelab/qwen3-embedding-4b" on OmniRoute). directName is
+        # deliberately null even though the same Aqueduct front answers the
+        # bare id: every harness renders the static futurelab provider's model
+        # list from `directName != null` rows, and an embedding model in that
+        # list is a chat picker that dies on the first message. Consumers that
+        # embed (omp.nix's mnemopi block, MODULES.services.vaultSearch) name
+        # the gateway spelling directly.
+        "futurelab/qwen3-embedding-4b" = {
+          directName = null;
+          contextLength = 32768;
+          modalities = {
+            input = ["text"];
+            output = [];
           };
           cost = {
             input = 0.0;

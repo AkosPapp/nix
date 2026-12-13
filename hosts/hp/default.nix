@@ -335,6 +335,15 @@
     # recurring, find it (cron? an auto-improver on the robot? the
     # authorized_keys.pre-autoimprover.bak in ~apapp/.ssh hints at a robot-side
     # tool that edits this file).
+    # RECURRED 2026-12-12 (THIRD time): vault-search's own first hp deploy
+    # rolled back on r4uai01's failed tunnel; ~apapp/.ssh/authorized_keys on
+    # BOTH robots carried mtime Dec 9 12:36 with the hub line gone (same
+    # rewrite signature as Nov 20). Re-appended users/herdr-hub.pub to both
+    # through akos@legion5's herdr-r4uai0{0,1} aliases (grep-guarded, chmod
+    # 600), reset-failed both tunnels - hp's dials verified OK both ways the
+    # same minute. The rewriter remains unidentified; the Nov hint (a
+    # robot-side auto-improver editing authorized_keys) matches the mtimes
+    # clustering on operator-action days.
     machines.r4uai00 = {
       hostname = "10.210.0.10";
       user = "apapp";
@@ -482,6 +491,7 @@
   };
   MODULES.services.homepage.enable = true;
   MODULES.services.firefly-iii.enable = true;
+  MODULES.services.gymlog.enable = true;
   # Grafana RETIRED here 2026-11-26 (owner ask): akos01 is the fleet's observability hub -
   # the single Grafana, the metrics store (this box remote-writes into it, see
   # prometheus.remoteWriteTargets below) and the log aggregator (this box pushes journald +
@@ -1000,6 +1010,29 @@
 
   MODULES.services.hermes-agent = {
     enable = true;
+    # Owner ask 2026-12-12: Hermes rides the gateway's codex OAuth connection
+    # (ChatGPT subscription, dashboard-seeded). codex/ is the connection prefix
+    # the gateway routes on - bare "gpt-6.2-sol" misroutes to the openai API-key
+    # connection (omniroute.nix header). Context/output/effort facts come from
+    # the model-catalog row (500k window), and every other gateway model stays
+    # switchable via /model (discover_models) with its catalogue window pinned.
+    model = "codex/gpt-6.2-sol";
+    # The agent's dev-loop (owner handoff 2026-12-12): it builds Flask/web apps
+    # as uid hermes and must curl them end-to-end; every non-allowlisted
+    # 127.0.0.1 port died REJECT icmp-port-unreachable from the private-range
+    # rule. 8300-8400 is the stated dev band (PORTS owns nothing there; 8443
+    # traefikFunnelPublic stays outside it); loopback-only, owner-uid-matched.
+    extraAllowedLoopbackPortRanges = [
+      {
+        start = 8300;
+        end = 8400;
+      }
+    ];
+    # The gateway's browser workspace (the fork's Webapp, replacing the
+    # deprecated dashboard UI): served BY hermes-agent.service itself on
+    # 127.0.0.1:9120, routed as https://hermes-app.hp (tailnet) with the
+    # dashboard's basic-auth sign-in (akos + hermes/dashboard_password).
+    webapp.enable = true;
     # Bind the Syncthing notes share (the MODULES.services.syncthing.shares entry above) into
     # the agent's sandbox at <stateDir>/notes, with the tmpfiles modes (hermes-agent.nix -
     # whole-share 2775 since the 2026-11-27 vault restructure, agent edits the vault like the
@@ -1016,6 +1049,33 @@
       hostView = true;
       editableShares = ["attachments"];
     };
+  };
+
+  # omp AS the Hermes account (modules/services/hermes-omp.nix, owner ask
+  # 2026-12-12): ssh hermes@hp (the sshAccess keys above) -> `omp` with the
+  # same gateway catalogue/model/memory as root's omp, Hermes' live MCP set
+  # (translated from its config.yaml at activation + on change), every skill
+  # pack Hermes sees, and the account's own minted key identity. The `hermes`
+  # CLI stays exactly as it was.
+  MODULES.services.hermesOmp.enable = true;
+
+  # Semantic search over the notes vault (modules/services/vault-search.nix,
+  # owner ask 2026-12-12): the indexer embeds changed notes through hp's own
+  # OmniRoute (futurelab/qwen3-embedding-4b, the mnemopi model) into a local
+  # sqlite index; the loopback MCP+REST daemon feeds root's omp + Hermes here,
+  # and the tailnet reaches it at https://vault-search.hp with the sops gate
+  # token (vault-search/token - seed before switch or the daemon fails closed
+  # by design). hp is the indexer because the whole vault lands on it via
+  # syncthing (the shares block above).
+  MODULES.services.vaultSearch = {
+    enable = true;
+    zotero.receive = true;
+    ompUsers = ["root"];
+    # The syncthing notes share IS the vault (the shares block above); the
+    # plugin lands in its .obsidian, which hp deliberately SYNCS - so the
+    # phone's Obsidian gets Vault AI Search from this one activation, and
+    # hermes-desktop's Obsidian reads it from the same files.
+    obsidianVaults = ["/var/lib/notes"];
   };
 
   # The office/document toolkit (modules/services/agent-documents.nix): the pinned
@@ -1113,6 +1173,7 @@
   MODULES.services.sftpgo = {
     enable = true;
     runAsUser = "hermes";
+    tailnetWebdav.enable = true;
   };
   MODULES.services.i2pd.enable = false;
   # ML worker retired on hp (owner ask 2026-12-01, "turn off the immich processing"):
@@ -1192,7 +1253,15 @@
   # keys cross-checked against akos01's and the laptop's pins and a fresh hp keyscan).
   # (The user's hunch said netbird; netbird is up here but not in the path - the route is
   # the tailnet's.)
-  MODULES.nix.builders.airlab = true;
+  # 2026-12-12: the warning is BACK for two new, unrelated reasons. (a) A dead docker
+  # bridge network "mcp-agents" (172.18.0.0/16, created 2026-09-16, 0 containers, linkdown)
+  # SHADOWED the 172.18 route table-wide: ip route get 172.18.2.21 -> ENOROUTE via the
+  # linkdown br interface, ssh-ng "failed to start SSH connection" - the bridge has now
+  # been `docker network rm`'d and the route correctly resolves via the lab router
+  # (10.50.0.1) again; nothing nix owns recreated it since. (b) r4unb02 itself is simply
+  # OFF (no ARP/ICMP answer from either hp or akos01 on the lab LAN).
+  # Disable it on hp so the daemon stops attempting the failing SSH connection.
+  MODULES.nix.builders.airlab = false;
 
   # datalab agent sessions, 2026-11-11: hp hosts the ssh into the TU cluster inside tmux
   # so phone/laptop disconnects stop datalab's idle-reaper from killing the agent, while

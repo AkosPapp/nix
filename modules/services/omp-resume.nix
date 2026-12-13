@@ -170,6 +170,22 @@
       getent hosts omniroute.hp >/dev/null 2>&1 && break
       sleep 2
     done
+    ${lib.optionalString cfg.waitForDisplay ''
+      # ...and hold until the graphical session has registered its display env with the
+      # user manager. herdr-core stamps a pane's env from `systemctl --user
+      # show-environment` at terminal-creation time, and niri imports WAYLAND_DISPLAY/DISPLAY
+      # there only when the session starts (measured boot 2026-12-12: core + recovered panes
+      # at 00:14:15-00:14:39, wayland-1 socket and env import at 00:14:19). A pane created
+      # before that never carries the display vars for its whole life, and agents that read
+      # the clipboard themselves - omp's image paste shells out to wl-paste/xclip, both of
+      # which need them - come up clipboard-dead in every boot-restored terminal
+      # (legion5 report 2026-12-12: pasting an image into omp inside herdr did nothing).
+      # Bounded at two minutes: a host nobody logs into graphically replays anyway.
+      for _ in $(seq 1 60); do
+        systemctl --user show-environment 2>/dev/null | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)=' && break
+        sleep 2
+      done
+    ''}
     mkdir -p "$state"
     # Blocks the snapshot timer from overwriting the file we are replaying.
     touch "$state/pending"
@@ -294,6 +310,22 @@ in {
         The flag replayed before the session path: "--restore" (omp's crash-recovery,
         default) continues the interrupted turn and restarts the session's subagents;
         "--resume" reopens the conversation without replaying work in flight.
+      '';
+    };
+
+    waitForDisplay = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+          holding the boot restore until the user manager carries a graphical session's
+        WAYLAND_DISPLAY/DISPLAY. herdr-core stamps each keep-recovered pane with the
+        manager environment of its creation instant, and the display vars are imported
+        only when the desktop session starts - replaying before that (the usual boot
+        order: this unit runs at default.target, the WM a moment later) leaves every
+        restored pane permanently without them, so agents that read the clipboard
+        themselves (omp's image paste = wl-paste) come up clipboard-dead. Turn off only
+        on a host whose restore runs where nobody ever starts a graphical session, and
+        accept the two-minute wait there anyway if any agent needs the display env.
       '';
     };
 

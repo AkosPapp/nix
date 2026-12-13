@@ -61,6 +61,20 @@
  * /v1/me/status, so on a wall-ended turn it waits for the SOONEST real reset
  * and resumes the session itself — and if the live snapshot says some account
  * still has headroom (the wall was cache-only), it resumes immediately.
+ *
+ * CATALOG-BLIP recovery (same waiter, fast mode): OpenAI's Codex backend
+ * occasionally answers 400 "The 'X' model is not supported when using Codex
+ * with a ChatGPT account" (subreason model_not_in_accessible_catalog) for an
+ * account that serves the SAME model fine minutes before and after (measured
+ * 2026-12-11 via the qq557702 ChatGPT connection: 200s at 03:12, the 400 at
+ * 03:17, 15x 200s from 06:43). OmniRoute never fails a chat 400 over to
+ * another account (invalid requests are not retried blindly; its reactive-400
+ * path only refreshes the OAuth token) and omp treats 400 as terminal. But
+ * connections are not session-pinned in the router (x-omniroute-session rides
+ * only the quota-recovery middleware), so a fast client-side retry re-enters
+ * the connection pick: a healthy sibling answers, and a same-account blip has
+ * recovered by then. A few quick retries, then give up — a PERSISTENT refusal
+ * is a real entitlement change and must surface loudly.
  */
 import { readFileSync } from "node:fs";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
@@ -90,6 +104,10 @@ const WALL_REFETCH_MS = 5 * 60_000 + WALL_SLACK_MS;
 const WALL_RESUMES_MAX = 4;
 const wallMaxWaitMs = () => (Number(process.env.CODEX_GATE_MAX_WAIT_H) || 6) * 3_600_000;
 const wallWatchEnabled = process.env.CODEX_GATE_WATCH !== "off";
+// Catalog blips (see header): short fixed delay, few attempts, then surface.
+const CATALOG_RE = /not supported when using Codex with a ChatGPT account|model_not_in_accessible_catalog/i;
+const CATALOG_RETRY_MS = 5_000;
+const CATALOG_RESUMES_MAX = 3;
 
 type Quota = {
 	used: number; // percent, raw upstream
@@ -422,6 +440,11 @@ export default function (pi: ExtensionAPI) {
 	// resume attempt).
 	let wallStartedAt = 0;
 	let lastResumeAt = 0;
+	// Catalog-blip fast mode (see header): fixed short beat, small attempt
+	// budget, no window fetching.
+	let wallCatalog = false;
+	let catalogAttemptsLeft = 0;
+	let lastCatalogModel: string | undefined;
 	// Bumped on every cancel: an in-flight fetch that lands after an Esc or a
 	// clean end must not arm a stale resume.
 	let wallGen = 0;
@@ -673,6 +696,8 @@ export default function (pi: ExtensionAPI) {
 			wallTimer = undefined;
 		}
 		wallTarget = 0;
+		wallCatalog = false;
+		catalogAttemptsLeft = 0;
 	};
 
 	const wallArm = (ctx: ExtensionContext) => {
@@ -687,21 +712,23 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			const gen = wallGen;
-			// The gateway's answer lags reality two ways: its 429 quotes the
-			// MIN of its CACHED resetAt (lagging window rotation), and the
-			// preflight check keeps answering from a cache that expires on a
-			// ~5min beat. So every poll re-asks the LIVE per-account windows:
-			// two accounts resetting 1h35 / 3h55 out is answered with 1h35,
-			// not the gateway's 3h55; and a wall that contradicts a live
-			// snapshot with headroom is cache-only — ride one cache beat.
-			const w = await fetchCodexWindows(ep);
-			if (gen !== wallGen) return; // canceled (clean end / Esc) while fetching
-			if (w) {
-				wallTarget = w.anyHeadroom
-					? Math.max(Date.now(), (lastResumeAt || wallStartedAt) + WALL_REFETCH_MS)
-					: Number.isFinite(w.soonest)
-						? w.soonest + WALL_SLACK_MS
-						: wallTarget; // nothing usable: keep the previous target
+			if (!wallCatalog) {
+				// The gateway's answer lags reality two ways: its 429 quotes the
+				// MIN of its CACHED resetAt (lagging window rotation), and the
+				// preflight check keeps answering from a cache that expires on a
+				// ~5min beat. So every poll re-asks the LIVE per-account windows:
+				// two accounts resetting 1h35 / 3h55 out is answered with 1h35,
+				// not the gateway's 3h55; and a wall that contradicts a live
+				// snapshot with headroom is cache-only — ride one cache beat.
+				const w = await fetchCodexWindows(ep);
+				if (gen !== wallGen) return; // canceled (clean end / Esc) while fetching
+				if (w) {
+					wallTarget = w.anyHeadroom
+						? Math.max(Date.now(), (lastResumeAt || wallStartedAt) + WALL_REFETCH_MS)
+						: Number.isFinite(w.soonest)
+							? w.soonest + WALL_SLACK_MS
+							: wallTarget; // nothing usable: keep the previous target
+				}
 			}
 			if (wallTarget > Date.now()) {
 				wallArm(ctx); // still a real way to go; same episode
@@ -711,44 +738,63 @@ export default function (pi: ExtensionAPI) {
 				wallArm(ctx); // the fetch outlived the idle check: re-enter
 				return;
 			}
-			if (wallResumesLeft <= 0) {
-				ctx.ui.notify("codex-quota-gate: gave up waiting out the quota wall — send any message to continue", "warning");
+			if (wallCatalog ? catalogAttemptsLeft <= 0 : wallResumesLeft <= 0) {
+				ctx.ui.notify(
+					wallCatalog
+						? `codex-quota-gate: ${CATALOG_RESUMES_MAX} catalog retries failed — the account really lost '${lastCatalogModel ?? "the model"}' in its Codex catalog; send any message to try again`
+						: "codex-quota-gate: gave up waiting out the quota wall — send any message to continue",
+					"warning",
+				);
 				wallCancel();
 				return;
 			}
-			wallResumesLeft -= 1;
+			if (wallCatalog) catalogAttemptsLeft -= 1;
+			else wallResumesLeft -= 1;
 			lastResumeAt = Date.now();
-			// Safety-net target: if this resume walls again before the router's
-			// quota cache can expire, the waiter keeps the episode alive at one
-			// beat per retry instead of silently disarming. A clean resumed turn
-			// cancels it via agent_end.
-			wallTarget = Date.now() + WALL_REFETCH_MS;
+			// Safety-net target: if this resume fails again before the router's
+			// quota cache can expire (wall mode) or the catalog blip clears
+			// (catalog mode), the waiter keeps the episode alive at one beat per
+			// retry instead of silently disarming. A clean resumed turn cancels
+			// it via agent_end.
+			wallTarget = Date.now() + (wallCatalog ? CATALOG_RETRY_MS : WALL_REFETCH_MS);
 			pi.sendUserMessage(
-				"[codex-quota-gate] The codex quota wall should have lifted. Resume EXACTLY where the previous turn stopped: no recap, no greeting, do not redo completed tool calls.",
+				wallCatalog
+					? "[codex-quota-gate] The Codex catalog refusal was a one-account blip: the router picks a connection per request, so this retry re-enters the selection. Resume EXACTLY where the previous turn stopped: no recap, no greeting, do not redo completed tool calls."
+					: "[codex-quota-gate] The codex quota wall should have lifted. Resume EXACTLY where the previous turn stopped: no recap, no greeting, do not redo completed tool calls.",
 			).catch(() => wallCancel());
 			wallArm(ctx);
-		}, WALL_POLL_MS);
+		}, wallCatalog ? CATALOG_RETRY_MS : WALL_POLL_MS);
 	};
 
 	pi.on("agent_end", (event, ctx) => {
 		const messages = event.messages ?? [];
 		const last = messages[messages.length - 1] as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
-		const hitWall =
-			last?.role === "assistant" &&
-			last.stopReason === "error" &&
-			typeof last.errorMessage === "string" &&
-			WALL_RE.test(last.errorMessage);
-		if (!hitWall) {
+		const errorMsg = last?.role === "assistant" && last.stopReason === "error" && typeof last.errorMessage === "string" ? last.errorMessage : undefined;
+		const hitWall = errorMsg !== undefined && WALL_RE.test(errorMsg);
+		const hitCatalog = errorMsg !== undefined && !hitWall && CATALOG_RE.test(errorMsg);
+		if (!hitWall && !hitCatalog) {
 			// Clean end, abort, fallback success or a different error: stand down.
 			wallCancel();
 			wallResumesLeft = WALL_RESUMES_MAX;
 			return;
 		}
-		// cooldown-watch never arms here (its RETRYABLE list has no quota-wall
-		// entry); a multi-hour quota wall is this waiter's case alone.
+		// cooldown-watch never arms here (its RETRYABLE list has neither entry);
+		// these two transient gateway/upstream states are this waiter's cases.
 		if (!wallWatchEnabled || ctx.agent?.kind === "sub") return;
 		if (event.willContinue) return; // omp's retry/fallback saga is driving
 		if (wallTarget !== 0) return; // an episode is already running
+		if (hitCatalog) {
+			// Fast mode: no window waiting — the refusal is a per-request
+			// connection-pick artifact (or a momentary catalog blip on the
+			// picked account), both answered by an immediate re-pick.
+			lastCatalogModel = errorMsg!.match(/The '([^']+)' model/)?.[1];
+			wallCatalog = true;
+			catalogAttemptsLeft = CATALOG_RESUMES_MAX;
+			wallTarget = Date.now() + CATALOG_RETRY_MS;
+			ctx.ui.notify(`codex-quota-gate: catalog blip (${lastCatalogModel ?? "model"} refused on the picked codex account) — retrying through a fresh connection pick in ${CATALOG_RETRY_MS / 1000}s, up to ${CATALOG_RESUMES_MAX}x`, "warning");
+			wallArm(ctx);
+			return;
+		}
 		wallResumesLeft = WALL_RESUMES_MAX;
 		wallStartedAt = Date.now();
 		void (async () => {

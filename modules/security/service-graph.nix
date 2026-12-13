@@ -825,6 +825,17 @@ in {
         ];
       })
 
+      # EVE already goes through Alloy. Coroot's text severity scanner also
+      # matches error fields in stats JSON, even with JSON parsing disabled.
+      (mkIf (cfg.enable && config.MODULES.services.loki.enable) {
+        systemd.services.suricata.environment = mkIf cfg.suricata.enable {
+          COROOT_LOG_MONITORING = "disabled";
+        };
+        systemd.services.suricata-edge.environment = mkIf cfg.suricata.edge.enable {
+          COROOT_LOG_MONITORING = "disabled";
+        };
+      })
+
       (
         mkIf (cfg.enable && cfg.suricata.enable) {
           # The structured shipping itself only exists while the Alloy fleet writer does

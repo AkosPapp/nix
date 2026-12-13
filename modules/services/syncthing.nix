@@ -77,6 +77,17 @@
         description = "Absolute path of the directory to sync.";
       };
 
+      type = mkOption {
+        type = types.enum ["sendreceive" "sendonly" "receiveonly"];
+        default = "sendreceive";
+        description = "Synchronization direction for this device's copy.";
+      };
+      ignorePerms = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Use receiver-side permissions instead of mirroring source mode bits.";
+      };
+
       extra_devices = mkOption {
         type = types.listOf extraDeviceType;
         default = [];
@@ -184,7 +195,7 @@
         devices =
           (builtins.filter (host: builtins.elem share.path (map (s: s.path) (hostSyncthing host).shares)) peerHosts)
           ++ (map (d: extraDeviceName d.id) share.extra_devices);
-        inherit (share) copyOwnershipFromParent ignorePatterns;
+        inherit (share) copyOwnershipFromParent ignorePatterns type ignorePerms;
       };
     })
     cfg.shares);

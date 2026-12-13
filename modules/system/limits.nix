@@ -253,10 +253,30 @@
       # runaway cannot pile onto the gateway container.
       installerMint = boring "installer-mint" (c: (c.MODULES.services.installerMint.enable or false));
       mcpPerplexity = boring "mcp-perplexity" (c: (c.MODULES.services.mcpPerplexity.enable or false));
+      gymlog = tiny "gymlog" (c: c.MODULES.services.gymlog.enable);
+      zoteroExport = boring "zotero-library-export" (c: c.MODULES.services.vaultSearch.zotero.export);
+      # The vault-search pair (modules/services/vault-search.nix): ONE row for
+      # the daemon + its indexer oneshot - both exist exactly when the module
+      # is enabled (the row's same-lifetime rule), and the budget counts the
+      # 512M throttle line once while capping both units. The daemon's working
+      # set is the in-memory f32 vector matrix (measured ceiling ~600 notes x
+      # ~10 chunks x ~3KB = ~18MB + numpy headroom) and the indexer's spike is
+      # a gateway round trip's JSON - the boring tier's floor is ample, same
+      # reasoning as the thin ASGI daemons above.
+      vaultSearch = {
+        when = c: (c.MODULES.services.vaultSearch.enable or false);
+        units = ["vault-search" "vault-search-index"];
+        tasks = 128;
+        cpu = "100%";
+        memHigh = "512M";
+        memMax = "768M";
+      };
       grafana = {
         when = c: (c.services.grafana.enable or false);
         units = ["grafana"];
-        tasks = 128;
+        # Grafana 13's Go plugin subprocesses exhausted this cgroup's 128 tasks
+        # on 2026-12-12 (pids.events max=682, Go newosproc, Traefik 502s).
+        tasks = 256;
         cpu = "100%";
         memHigh = "384M";
         memMax = "512M";
@@ -520,6 +540,10 @@
         memMax = "1536M";
         note = "LLM-directed executors; the existing hermes sandbox is the wall's inner face.";
       };
+      # The notes-vault permission repair oneshot (hermes-agent.nix): a find+chmod+chown
+      # over the vault tree every 5 min - the whole vault is a few thousand small files,
+      # so the tiny tier's floor is generous; it just must never eat the ARC's day.
+      hermesNotesPerms = tiny "hermes-notes-perms" (c: (c.MODULES.services.hermes-agent.notes.enable or false));
       paseo = {
         when = c: (c.MODULES.services.paseo.enable or false);
         units = ["paseo-daemon"];

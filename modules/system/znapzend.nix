@@ -22,6 +22,7 @@
 {
   config,
   lib,
+  nixosConfigurations,
   pkgs,
   ...
 }: let
@@ -156,6 +157,7 @@
   # Destination hostnames (user@ stripped) across all jobs - the ssh-alias blocks below
   # are generated from them.
   hostnameOf = h: lib.last (lib.splitString "@" h);
+  destinationAddress = h: nixosConfigurations.${h}.config.MODULES.networking.tailscale.hostIP or h;
   destHosts = lib.unique (
     lib.concatMap (j: lib.mapAttrsToList (_: d: hostnameOf d.host) j.destinations)
     cfg.jobs
@@ -292,10 +294,9 @@ in {
         pure = true;
         autoCreation = true;
         logLevel = "warning";
-        # /dev/stderr, not a logfile: the daemon's output then lands in journald, rides the
-        # existing Alloy->Loki spine, and a silent backup daemon is a visible absence there
-        # (§4.6's "freshness is the only signal that matters").
-        logTo = "/dev/stderr";
+        # Mojo reopens a file path; /dev/stderr is a journal socket under systemd
+        # and reopening it fails with ENXIO. Use ZnapZend's native syslog backend.
+        logTo = "syslog::daemon";
         features.lowmemRecurse = true;
         zetup = listToAttrs (
           map (j: {
@@ -330,8 +331,7 @@ in {
           cfg.jobs
         );
       };
-      # (no log file to tail: logTo=/dev/stderr above; the unit's own journal stream is the
-      # freshness signal, queryable in Loki as {unit="znapzend"}).
+      # The daemon logs to syslog; startup and import messages use the unit journal.
     })
 
     # ---- §4.1 L3: the logical dump rides the physical replication ----------------------
@@ -437,7 +437,7 @@ in {
       MODULES.networking.sshClient.blocks =
         map (h: ''
           Host znap-${h}
-            HostName ${h}
+            HostName ${destinationAddress h}
             StrictHostKeyChecking accept-new
 
           Match originalhost znap-${h} exec "test \"$(id -u)\" = 0"

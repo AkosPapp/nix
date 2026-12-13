@@ -216,6 +216,7 @@ in {
 
         extraFlags = [
           "--web.external-url=${config.MODULES.networking.traefik.urlOf "prometheus"}"
+          "--web.enable-admin-api"
         ];
 
         exporters = {
@@ -320,9 +321,15 @@ in {
         pathConfig.PathChanged = cfg.rulesDir;
       };
 
-      systemd.services.prometheus-rules-reload.serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${pkgs.systemd}/bin/systemctl reload prometheus.service";
+      systemd.services.prometheus-rules-reload = {
+        after = ["prometheus.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          # Startup reads the rules itself. For a live server, signal it
+          # directly instead of blocking the switch on a journal follower.
+          ExecCondition = "${pkgs.systemd}/bin/systemctl --quiet is-active prometheus.service";
+          ExecStart = "${pkgs.systemd}/bin/systemctl kill --kill-whom=main --signal=HUP prometheus.service";
+        };
       };
 
       # Sync this machine's rules with every other machine that also enables Prometheus

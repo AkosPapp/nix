@@ -7,6 +7,7 @@ with lib; let
   cfg = config.MODULES.networking.dns;
   traefik = config.MODULES.networking.traefik;
   ip = config.MODULES.networking.tailscale.hostIP;
+  names = attrNames traefik.services ++ cfg.aliases;
 in {
   options.MODULES.networking.dns = {
     enable = mkOption {
@@ -57,15 +58,12 @@ in {
         bind-dynamic = true;
         no-resolv = true;
         no-hosts = true;
-        # Authoritative for the zone: unknown names are NXDOMAIN, never forwarded.
-        local = ["/${traefik.domain}/"];
+        # Match each address= rule at the same specificity, so an IPv4-only
+        # service returns NOERROR with no answer for AAAA, not NXDOMAIN.
+        local = ["/${traefik.domain}/"] ++ map (name: "/${traefik.hostOf name}/") names;
         # The bare zone name too (exact match only, so unknown names under it stay NXDOMAIN).
         host-record = ["${traefik.domain},${ip}"];
-        address =
-          map (name: "/${traefik.hostOf name}/${ip}") (attrNames traefik.services)
-          # Name-only aliases (see the option docs): same whole-subtree answer as the
-          # service records, just without a Traefik router behind them.
-          ++ map (name: "/${traefik.hostOf name}/${ip}") cfg.aliases;
+        address = map (name: "/${traefik.hostOf name}/${ip}") names;
       };
     };
 

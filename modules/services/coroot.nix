@@ -345,33 +345,16 @@ in {
           RestartSec = "5s";
           # The only writable state is the WAL spool for push retries.
           StateDirectory = "coroot-node-agent";
-          ExecStart = lib.concatStringsSep " " ([
-              "${pkgs-unstable.coroot-node-agent}/bin/coroot-node-agent"
-              # Loopback: nothing connects TO the agent (it pushes), and the port serves plain
-              # /metrics. The package default is 0.0.0.0:80 - always override it.
-              "--listen=127.0.0.1:${toString config.PORTS.corootNodeAgent}"
-              "--collector-endpoint=${collectorUrl}"
-              # cgroup v2, this machine's own tree (the docker variant needed /host).
-              "--cgroupfs-root=/sys/fs/cgroup"
-              "--wal-dir=/var/lib/coroot-node-agent"
-            ]
-            # 2026-11-14 (coroot incidents i-h9skdlc6-adjacent, suricata "new error in the
-            # logs" x2): the agent tails whatever a unit's process holds open, and suricata
-            # keeps eve.json WRITE-open, so the whole EVE stream - including the every-10s
-            # `event_type:"stats"` telemetry lines - flows into coroot as suricata.service
-            # "logs". The agent's JSON severity extractor sees keys like
-            # stats.app_layer.error.* inside those lines and stamps them ERROR (verified
-            # live: 440-880 "error" messages/h on hp, pattern.hash = md5("") because no
-            # message field could be lifted) -> Log-errors alerts on every tap host. The
-            # designed pipeline for EVE is Alloy -> Loki + suricata_* Prometheus gauges
-            # (modules/security/service-graph.nix's evePipeline) and does not involve the
-            # agent at all - so on hosts where that pipeline is live, JSON parsing in the
-            # agent contributes nothing but the mislabel, and turning it off here keeps
-            # plain-text journald severities (the fleet's other logs) intact. Metrics and
-            # Loki streams are untouched: Alloy reads the file directly.
-            ++ lib.optionals
-            (config.MODULES.security.serviceGraph.suricata.enable
-              && config.MODULES.services.loki.enable) ["--disable-json-log-parsing"]);
+          ExecStart = lib.concatStringsSep " " [
+            "${pkgs-unstable.coroot-node-agent}/bin/coroot-node-agent"
+            # Loopback: nothing connects TO the agent (it pushes), and the port serves plain
+            # /metrics. The package default is 0.0.0.0:80 - always override it.
+            "--listen=127.0.0.1:${toString config.PORTS.corootNodeAgent}"
+            "--collector-endpoint=${collectorUrl}"
+            # cgroup v2, this machine's own tree (the docker variant needed /host).
+            "--cgroupfs-root=/sys/fs/cgroup"
+            "--wal-dir=/var/lib/coroot-node-agent"
+          ];
         };
       };
     })

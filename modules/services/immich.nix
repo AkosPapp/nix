@@ -36,7 +36,8 @@
   hostConfig = host: nixosConfigurations.${host}.config;
   hostImmich = host: (hostConfig host).MODULES.services.immich;
 
-  localMlUrl = "http://localhost:${toString config.PORTS.immichMachineLearning}";
+  # The worker listens on IPv4; localhost also tries ::1 and logs refusals.
+  localMlUrl = "http://127.0.0.1:${toString config.PORTS.immichMachineLearning}";
 
   # other hosts in the flake that run an immich-machine-learning worker, reachable over Tailscale.
   # Immich tries `machineLearning.urls` in order and sticks with the first one that responds -

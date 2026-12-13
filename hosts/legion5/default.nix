@@ -120,6 +120,16 @@ in {
   MODULES.nix.substituters.airlab-attic.enable = true;
   MODULES.system.printing.enable = true;
   MODULES.hardware.nvidia.enable = true;
+  # Legion GPU mux by BOOT ENTRY (modules/hardware/legion-gpu-mode.nix; owner
+  # call 2026-12-12 superseded the first Fn+Q-driven version - the mux must be
+  # independent of Fn+Q, which stays pure fan/power-budget): the plain entry
+  # arms the EC igpumode to 0 (RTX drives the panel, today's behavior); the
+  # labelled "GPU hybrid" entry arms mode 2 (Radeon iGPU drives the panel, the
+  # RTX runtime-suspends and wakes for CUDA - ollama/blender keep GPU, niri/
+  # noctalia/kitty ride the iGPU). The EC latches the setting at POST, so each
+  # entry re-arms its own mode at boot and one extra reboot lands a change.
+  MODULES.hardware.legionGpuMode.enable = true;
+  MODULES.hardware.legionGpuMode.notifyUser = "akos";
   # gpu-unlock: lifts NVIDIA's GeForce half-rate cap on FP16/BF16/TF32 tensor math, applied from
   # the initrd before nvidia binds (modules/hardware/nvidia-gpu-unlock.nix has the measured
   # numbers and every incident below). Set up 2026-10-28, measured 2026-10-29: bf16 24.0 -> 35.6
@@ -176,6 +186,22 @@ in {
   # X-Mcp-Token read from the sops mount so it never hits the store/attic). The URL
   # derives through nixosConfigurations to hp's funnel /install/mcp.
   MODULES.services.mcpPerplexity.client.users = ["akos"];
+  # The fleet vault semantic search (modules/services/vault-search.nix's client
+  # injector, same doctrine as the perplexity row above): akos's omp dials
+  # hp's https://vault-search.hp/mcp over the tailnet, X-Vault-Token from the
+  # sops mount (one shared token - hp's daemon gate).
+  MODULES.services.vaultSearch = {
+    client.users = ["akos"];
+    zotero = {
+      export = true;
+      libraryDir = "/home/akos/Zotero";
+    };
+    # The laptop's OWN vault gets the Obsidian plugin too (the module's
+    # obsidian branch is client-safe: installer + token seed, no daemon).
+    # .obsidian is syncthing-ignored here, so this copy stays local to legion5;
+    # the phone/hp-side copies ride hp's share install.
+    obsidianVaults = ["/home/akos/notes"];
+  };
   # Fleet monitoring membership (owner ask 2026-11-29, "akos01 does the entire
   # monitoring"): the laptop scraped NOTHING and pushed NOTHING before - its node
   # metrics and journald spine never reached the hub. Same shape as hp's block

@@ -95,6 +95,13 @@
     scrot # whole-desktop screenshots (the browser side has its own)
     imagemagick # convert for post-processing captures
     pkgs.novnc
+    # The Chromium the AGENT's own browser tool launches (browser.executable_path
+    # below). The playwright unit never uses it (it keeps its own bundled
+    # chromium-1248); this is for the fork's CDP launcher inside the gateway,
+    # whose auto-install path (playwright install-deps) cannot exist on NixOS.
+    # 400 MB substituted, one generation, and hp already carries a second
+    # chromium via playwright-mcp's closure.
+    pkgs.chromium
   ];
 
   # websockify + noVNC web files need python3 from the closure the novnc
@@ -773,10 +780,21 @@ in {
           #  - AF_NETLINK: the network-change notifier (NETLINK_ROUTE).
           #  - ProcSubset=all + ProtectProc=default: Chromium reads /proc
           #    (memory maps, process stats); the sandbox default hides it.
-          #  - @ptrace: the crashpad handler ptraces the browser processes.
-          #    A headless desktop that OOM-killed one renderer and silently
-          #    lost every tab is worse than one more local syscall group in
-          #    a unit that already runs full Chrome.
+          #  - ptrace + @pkey: the crashpad handler ptraces the browser
+          #    processes, and Chromium >=140 aborts at startup (NOTREACHED /
+          #    status=6/ABRT) when its allocator's pkey_alloc is seccomp-killed.
+          #    A headless desktop that lost a renderer and silently killed
+          #    every tab is worse than these local syscalls in a unit that
+          #    already runs full Chrome. LITERAL `ptrace`, not the group:
+          #    systemd 262's group table (measured on hp 2026-12-12:
+          #    `systemd-analyze syscall-filter` lists no @ptrace) dropped it -
+          #    the old spelling was silently ignored ("Unknown system call
+          #    group, ignoring" in the unit's journal). @pkey DOES exist on
+          #    262 (pkey_alloc/free/mprotect). Note @system-service already
+          #    resolved to include ptrace on this systemd, so the crashpad
+          #    widening is belt-and-braces; @pkey is the line that actually
+          #    un-bricked the browser (verified: transient hermes-unit with
+          #    the exact final filter set dumps DOM with rc=0).
           BindPaths =
             sandbox.BindPaths
             ++ [
@@ -792,7 +810,7 @@ in {
           RestrictAddressFamilies = sandbox.RestrictAddressFamilies ++ ["AF_NETLINK"];
           ProcSubset = "all";
           ProtectProc = "default";
-          SystemCallFilter = sandbox.SystemCallFilter ++ ["@ptrace"];
+          SystemCallFilter = sandbox.SystemCallFilter ++ ["ptrace" "@pkey"];
         };
     };
 
@@ -809,6 +827,26 @@ in {
     # agent starts through its own terminal() inherits it too (see the
     # hermes-openbox unit for why Electron cannot keep its sandbox here).
     services.hermes-agent.environment.ELECTRON_DISABLE_SANDBOX = "1";
+    # The fork's browser_* tool (gateway process, NOT the playwright MCP)
+    # resolves its Chromium from settings.browser.executable_path; without it
+    # the tool tries playwright's auto-install and dies on NixOS. STABLE path,
+    # not a store path (office-python doctrine): config.yaml is not a restart
+    # trigger for the gateway, so the path the running gateway re-reads per
+    # call must be generation-invariant - /run/current-system/sw/bin/chromium
+    # is environment.systemPackages (cfg.apps above) and a gcroot by definition.
+    # The args mirror what the unit's sandbox forces: RestrictNamespaces means
+    # Chromium's own user-ns SUID sandbox cannot work (--no-sandbox, the same
+    # opt-out obsidian takes via ELECTRON_DISABLE_SANDBOX), PrivateDevices/
+    # PrivateIPC leave no usable /dev/shm (--disable-dev-shm-usage), and there
+    # is no GPU under Xvfb for the headless tool path (--disable-gpu).
+    services.hermes-agent.settings.browser = {
+      executable_path = "/run/current-system/sw/bin/chromium";
+      chromium_args = [
+        "--no-sandbox"
+        "--disable-dev-shm-usage"
+        "--disable-gpu"
+      ];
+    };
 
     # Attach order mirrors matrix-reader (wants/after, not requires: the
     # gateway must boot even if a desktop unit is wedged).

@@ -275,7 +275,6 @@
       pkgs-unstable.foxglove-studio
       pkgs-unstable.rerun
       pkgs-unstable.vscode
-      pkgs-unstable.jetbrains.idea
       pkgs-unstable.zed-editor
       pkgs-unstable.github-copilot-cli
       # claude-code itself stays OUT of this list: while MODULES.services.
