@@ -215,8 +215,6 @@ in {
 
     environment.systemPackages = [claudeWrapper];
 
-    # Seed onboarding for users who have never run claude (f = create-if-
-    # missing, never overwrite - see the module header).
     systemd.tmpfiles.rules =
       map (
         u: "f ${config.users.users.${u}.home}/.claude.json 0600 ${u} ${config.users.users.${u}.group} - ${onboardingSeed}"

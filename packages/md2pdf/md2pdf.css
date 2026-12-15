@@ -51,8 +51,7 @@ h2 {
   break-after: avoid;
 }
 
-/* h3/h4: same blue-bar look as h2, stepped down so the outline depth stays
-   visible (h2 4px/#2563eb -> h3 3px/#60a5fa -> h4 2px/#93c5fd). */
+/* h3/h4: same blue-bar look as h2, stepped down so the outline depth stays visible. */
 h3 {
   font-family: "Noto Sans", sans-serif;
   font-size: 1.05em;
@@ -191,5 +190,4 @@ header#title-block-header {
   display: none;
 }
 
-/* keep the first block tight under h1 */
 h1 + p { margin-top: 0.8em; }

@@ -182,18 +182,17 @@ in {
 
     # The tunnel route + the record dns-sync derives from it. Requests arrive from
     # Cloudflare's edge as plain HTTP on loopback, exactly like every other
-    # cloudflare.services backend; Prosody decides endpoints by Host (measured: the
-    # websocket path answers under ANY Host, which is what makes this one route serve
-    # both the wss endpoint and the file-share uploads).
+    # cloudflare.services backend; Prosody decides endpoints by Host (the header's
+    # measurement), which is what makes this one route serve both the wss endpoint and
+    # the file-share uploads.
     MODULES.networking.traefik.cloudflare.services.${cfg.route} = "127.0.0.1:${toString config.PORTS.prosodyHttp}";
 
     # XEP-0156 discovery lives on the APEX (clients fetch akosp.app/.well-known/...,
     # not the subdomain), and the apex Host is already routed to Synapse by
     # MODULES.services.matrix - so claim exactly the two host-meta paths here, the way
     # bootstrap-installers.nix claims its apex paths. Prosody serves host-meta ONLY
-    # when Host matches a configured vhost (measured 2026-11-15: 404 under any other
-    # Host), hence passHostHeader stays at its default (true) and the rule pins the
-    # apex Host itself.
+    # under a configured-vhost Host (measured 2026-11-15: 404 otherwise), hence
+    # passHostHeader stays at its default (true) and the rule pins the apex Host itself.
     services.traefik.dynamicConfigOptions = lib.mkIf traefik.enable {
       http = {
         routers."${cfg.route}-apex-hostmeta" = {
@@ -223,10 +222,9 @@ in {
       authentication = "internal_hashed";
       allowRegistration = false;
 
-      # WebSocket framing over the tunnel is THE public client transport (see header);
-      # BOSH would ride the same tunnel path and just doubles the parser surface. The
-      # core mod_http_altconnect answers /.well-known/host-meta{,.json} advertising it
-      # (XEP-0156) - no community-module fetch: the pinned nixpkgs communityModules
+      # WebSocket framing over the tunnel is THE public client transport (see header).
+      # The core mod_http_altconnect answers /.well-known/host-meta{,.json} advertising
+      # it (XEP-0156) - no community-module fetch: the pinned nixpkgs communityModules
       # archive ships no mod_host_meta (measured: the withCommunityModules build of it
       # fails on a missing directory, and upstream prosody-modules@15a7749c7acb has no
       # such path either).
@@ -239,8 +237,8 @@ in {
       extraModules = ["http_altconnect"];
 
       # HTTP face: loopback only, on PORTS.prosodyHttp - the tunnel via Traefik is its
-      # sole client. The old direct-HTTPS 5281 is gone (never reachable, see header);
-      # the ACME cert now serves c2s/s2s STARTTLS only.
+      # sole client; no direct-HTTPS listener (see header). The ACME cert now serves
+      # c2s/s2s STARTTLS only.
       httpPorts = [config.PORTS.prosodyHttp];
       httpInterfaces = ["127.0.0.1"];
       httpsPorts = [];
@@ -259,15 +257,15 @@ in {
         consider_websocket_secure = true
         consider_bosh_secure = true
         -- All advertised HTTP URLs (websocket, file-share slots) carry this public base;
-        -- keep the path empty: a path prefix here desynchronizes the advertised slot URL
-        -- from the component's real mount (measured 2026-11-15 - see header).
+        -- keep the path empty: a path prefix desynchronizes the advertised slot URL
+        -- from the component's real mount (see header).
         http_external_url = "https://${connectHost}/"
       '';
 
       # Serve the upload endpoint (XEP-0363 file-share, also required by the module's
       # XEP-0423 compliance assertions) on the SAME tunnel name: JID component
-      # uploads.akosp.app, real URL https://xmpp.akosp.app/file_share/ (measured mount
-      # and advertised URL match with the path-less external URL above).
+      # uploads.akosp.app, real URL https://xmpp.akosp.app/file_share/ (the header's
+      # mount/advertise contract).
       httpFileShare = {
         domain = "uploads.${cfg.domain}";
         http_host = connectHost;

@@ -10,7 +10,7 @@
 #                      RENDERED into the hermes HOME - not symlinked, because
 #                      the omniroute provider must dial LOOPBACK there (the jail
 #                      paragraph below; render-config.py's header has the
-#                      measurement) - plus mnemopi injected so the account gets
+#                      proofs) - plus mnemopi injected so the account gets
 #                      the same memory SETUP as the laptop profile (a per-HOME
 #                      store: same brain-shape, not the same memories). models.yml
 #                      resolves its apiKey entries as env-var NAMES; a root-side
@@ -201,13 +201,12 @@
     mv -f ${ompHome}/mcp.json.tmp ${ompHome}/mcp.json
 
     # --- models.yml + config.yml: RENDERED, not symlinked --------------------
-    # The hermes uid's egress jail REJECTs the tailnet IP that omniroute.hp
-    # resolves to on this host (measured 2026-12-12: `sudo -u hermes curl
-    # https://omniroute.hp/v1/models` -> 000), and the shared config.yml carries
-    # no mnemopi block on hp (omnirouteMemory is enabled per-profile). The
-    # renderer rewrites the gateway to the loopback port the jail DOES RETURN
-    # (same process Traefik fronts) and injects the memory block; see the
-    # script's header for both proofs.
+    # The shared files cannot be symlinks: the hermes uid's egress jail REJECTs
+    # the tailnet IP omniroute.hp resolves to on this host, and the shared
+    # config.yml carries no mnemopi block on hp (omnirouteMemory is enabled
+    # per-profile). The renderer rewrites the gateway to the loopback port the
+    # jail DOES RETURN (same process Traefik fronts) and injects the memory
+    # block; see the script's header for both proofs.
     ${hermes.package.passthru.hermesVenv}/bin/python3 ${./hermes-omp/render-config.py} \
       /etc/omp/models.yml /etc/omp/config.yml \
       ${ompHome}/models.yml.tmp ${ompHome}/config.yml.tmp \

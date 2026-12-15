@@ -11,12 +11,10 @@
   hermesModule = config.MODULES.services.hermes-agent;
   traefik = config.MODULES.networking.traefik;
 
-  # One-file HTTP server: answers exactly `<publicPath>/<token>/<ics file name>` with the current
-  # bytes of the ICS file and nothing else, so the token in the path is the only thing standing
-  # between the internet and the calendar (which is the whole design: Google fetches the feed
-  # unauthenticated, so an unguessable URL is the auth). It re-reads both files per request, so
-  # regenerating the feed needs no restart and a rotated token only needs one (the secret's
-  # restartUnits below).
+  # One-file HTTP server: answers exactly `<publicPath>/<token>/<ics file name>` with the ICS
+  # bytes and nothing else - the token in the path is the only auth (Google fetches the feed
+  # unauthenticated, so an unguessable URL IS the auth). Both files are re-read per request:
+  # feed regeneration needs no restart; a rotated token needs only the secret's restartUnits.
   server = pkgs.writeTextFile {
     name = "hermes-ics-server";
     destination = "/bin/hermes-ics-server";

@@ -28,9 +28,8 @@
 #      is a one-time owner step (`sops edit` after minting one at ampcode.com),
 #      same manual-key lineage as omniroute's (hosts/hp/default.nix note).
 #
-# The gateway is OmniRoute (the other harnesses' pick; it was LiteLLM until
-# litellm.nix's phase-3 deletion on 2026-11-09): its connections cover every
-# model set through ONE HTTPS URL, which is what a single Amp custom-url
+# The gateway is OmniRoute (the other harnesses' pick): its connections cover
+# every model set through ONE HTTPS URL, which is what a single Amp custom-url
 # connection can speak (one api-format each; chat-completions here, which every
 # connection serves). And the URL must be one AMP'S CLOUD CAN REACH - the
 # tailnet names (omniroute.hp) resolve nowhere from ampcode.com, so the default
@@ -45,8 +44,7 @@
 # knows the model's limits; for custom-url connections it reads them from the
 # endpoint's /models (OmniRoute reports context_length per model) or models.dev.
 # What it cannot read, the web Model Metadata Overrides dialog fixes per
-# connection (the CLI cannot set those) - a one-time dashboard step for any
-# exotic id, documented at cfg.modelMapping.
+# connection - a one-time dashboard step, documented at cfg.modelMapping.
 {
   config,
   lib,
@@ -68,9 +66,7 @@
   # The fleet's public gateway base (hosts with omniroute.public.enable), found
   # through the flake's own configs - the service-graph.nix cross-host doctrine
   # (reading another host's option value is eval-only; the Funnel URL is a
-  # readOnly derivation of hp's funnel config). Was litellm.public until that
-  # gateway's phase-3 deletion (2026-11-09); omniroute.nix carries the public
-  # options verbatim.
+  # readOnly derivation of hp's funnel config).
   publicGatewayHosts =
     lib.filterAttrs (
       _: hc: (hc.config.MODULES.services.omniroute.public.enable or false) && (hc.config.MODULES.networking.traefik.funnel.enable or false)
@@ -377,8 +373,7 @@ in {
 
     environment.systemPackages = [ampWrapper];
 
-    # The keyless settings fragment (names paths and env-var names, never
-    # secrets); merged per user below.
+    # The keyless settings fragment (names paths and env-var names, never secrets).
     environment.etc."amp/settings-managed.json".text = builtins.toJSON settingsFragment;
 
     # settings.json is app-written (`amp config edit`), so pi.nix's merge

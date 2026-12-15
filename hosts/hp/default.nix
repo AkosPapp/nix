@@ -1,6 +1,5 @@
 {
   config,
-  pkgs,
   lib,
   ...
 }: {
@@ -33,11 +32,12 @@
       strictEgress = true;
       # The complete list of server->device dials the fleet actually runs (from the
       # 2026-12-08 exposure audit's flow table - each entry has a live consumer):
-      #   tcp:22     hp -> legion5 znapzend replica push (hosts/legion5:339)
+      #   tcp:22     hp -> legion5 znapzend replica push (hosts/legion5 znapzend jobs)
       #   tcp/udp:22000  hp/akos01 -> legion5,phone syncthing BEP (notes vault; the phone
-      #                  is a direct peer so notes arrive with legion5 off, hosts/hp:278)
-      #   tcp:3003   akos01 -> legion5 immich machine-learning dispatch (immich.nix:60)
-      #   tcp:11434  hp -> legion5 ollama provider (omniroute.nix:50, hosts/hp:367)
+      #                  is a direct peer so notes arrive with legion5 off)
+      #   tcp:3003   akos01 -> legion5 immich machine-learning dispatch (immich.nix's
+      #                  priority-sorted machineLearning.urls)
+      #   tcp:11434  hp -> legion5 ollama provider (omniroute.nix's seeded connections)
       # Anything else a server dials toward a personal device is denied AND pinned
       # denied by the generated tests.
       opsPorts = ["tcp:22" "tcp:22000" "udp:22000" "tcp:3003" "tcp:11434"];
@@ -212,9 +212,8 @@
   # (/etc/herdr/known-hosts) - a host-key rotation that skips this list means the tunnel
   # toggle and all hub connections fail closed with a clear error, never silently.
   # Regenerate with `ssh-keyscan 100.92.36.52` if /etc/ssh/ssh_host_* ever change.
-  # (Moved 2026-11-09 from MODULES.networking.tuvpn.server.hostKeys to the fleet's
-  # single-owner table, modules/networking/ssh-client.nix - the herdr module reads the
-  # same fact and must not depend on tuvpn.)
+  # This is the fleet's single-owner host-key table (modules/networking/ssh-client.nix):
+  # the herdr module reads the same fact and must not depend on tuvpn.
   MODULES.networking.sshClient.hostKeys = [
     "100.92.36.52 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILHoBUmI+TbSwChT7XI8JAHTiHrELZTuSiNKrAnELMhT"
     "100.92.36.52 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDD0c6to6DpnSsrVvYihDzwDKarnQ5wvJkq+OrVTr6eVFGtU8N8QrDgO4+UcB990rYA19E0Kjsg7gjhutWj/2Y5zGPxW+t2rTm99jDPXfa/8iP9gUHNM8pQh7EQwV3UkIKkvJVzckBrzdUTPXwBNBAASyK2kB4yDcKl7T9XVJnLyW5911dyMIAJ8SFYbtAciFtsrsfJM2iNK0FLy7fi8c/Z9rVoAgWvu4jrG49i3vZEe7DGBQ7D+gRjGKab//FfUtOEpG8yWvMij0w36DkEarTEujWTX5GZPqN4edOkoxO93wR3Dp6UFpYxFFRPk5RhN7rZGLdF5Rm8drRfBk0hBkdQuL15RY7C+spdNDkSpHFIx3VKuB5VInj/KBdsU0CzjRx9jX5z8CX6h/7+n0SP3UeN0sE+ap3BLDtSpIL3mBmKMq2umo4CcZRfgqAHp/ivJ3IyKg7iDDdJOn+KMTR124tFNUy5n5Algh2wR0n6m33xWHbbNnIuAPbqORjtzXyPhhDE8zJioUV1bXvdBCtDiYfIJ4Dzgh7C9aVLubYXxYTbqmBoNs7sCZ2qCto/f+UxcBoK8hrd1EPYe34ACyl0P12WyrJvH9E9aQ22wqsWA6Xvc9+fBpXJyYCadQYShLXPXcx750f748JTp9++K7vKEEEMxCUh74rINBEOTYBUWP4tUw=="
@@ -223,16 +222,14 @@
   MODULES.virtualisation.docker-images-update.enable = true;
   # herdr (herdr.dev): binaries only, no desktop app. hp has no normal user account (the
   # akos module is opt-in and off here), so there is nothing to launch a GUI at - but the
-  # hermes service account DOES get laid out per-user state (2026-11-10, users.hermes
-  # below). What hp still needs is hc on
-  # PATH in the non-login shell SSH gives an incoming client - that is what makes this box
-  # an `hc machine add hp` / `herdr --remote hp` target whose agents keep running after the
-  # SSH session ends, and hc is the whole reason to want herdr on a box you never sit at.
-  # installApp stays false: the GUI needs a display server and pulls the vulkan/mesa set
-  # into a headless host's closure for no benefit. The three install* options default to
-  # "whatever the nixpkgs-unstable pin carries", so once the pin moves past
-  # 1c89083e451e the herdr-core package this host is missing appears here by itself - no
-  # second edit.
+  # hermes/datalab service accounts DO get laid out per-user state (users.* below).
+  # What hp needs is hc on PATH in the non-login shell SSH gives an incoming client:
+  # that makes this box an `hc machine add hp` / `herdr --remote hp` target whose agents
+  # survive the SSH session. installApp stays false: the GUI needs a display server and
+  # pulls the vulkan/mesa set into a headless host's closure for no benefit. The three
+  # install* options default to "whatever the nixpkgs-unstable pin carries", so once the
+  # pin moves past 1c89083e451e the herdr-core package this host is missing appears here
+  # by itself - no second edit.
   #
   # hp is also the fleet's herdr HUB (2026-11-09): the phone (Termius over the
   # tailnet) connects to hp's sshd - the one host with a public tailnet name, the tailscale
@@ -263,12 +260,9 @@
     machines.legion5.user = "akos";
     # The agent's OWN terminal, 2026-11-10: the hermes account gets a herdr TUI
     # server + catalog row next to root's, so the phone (and the laptop, whose key
-    # also trusts the account) reach the agent in a hub-dialed session. cli.service
-    # because the account must never linger (hermes-agent.nix: a user manager would
-    # move the gateway's cron workers out of the sandbox) and the hub's own remote
-    # bootstrap spawns no server for a linger-less account (measured same day) -
-    # the fleet unit starts it and every client just attaches; the unit's PATH/TERM
-    # env (see herdr.nix) is what puts `hermes` in the panes.
+    # also trusts the account) reach the agent in a hub-dialed session. The
+    # fleet unit keeps the legacy TUI available at boot. SSH linger below
+    # separately keeps Herdr Core terminals alive across logouts.
     users.hermes = {
       enable = true;
       cli = {
@@ -313,37 +307,20 @@
     # alias at render) absorb that exactly like the laptop's ~/.ssh/config does. Host keys
     # are the laptop's TOFU'd pins, cross-checked against a fresh keyscan 2026-11-11 (both
     # ed25519 lines match). Off-flake hosts: hostname + user + knownHosts are the minimum.
-    # Direct phone logins (Termius): users/herdr-mobile.pub was appended to
-    # apapp@r4uai00:~/.ssh/authorized_keys 2026-11-11 by hand (same key hp/akos01 trust);
-    # r4uai01 already carried it (mtime 10:32). The robots are Ubuntu, outside this flake -
-    # THIS comment is the registry for that line; revocation = delete it there.
-    # Dated incident (2026-11-19): BOTH robots stopped accepting the hub key from ~Nov 18
-    # 02:06 (robot-side cause unknown - the units kept crash-looping on "Permission denied
-    # (publickey)", and lab-web-ultra-trainer-r4uai01's failed state then rolled back hp's
-    # deploy-rs activation). Fixed by hand through akos@legion5 (whose herdr-* aliases still
-    # authenticate): the hub line from users/herdr-hub.pub re-appended to
-    # apapp@r4uai00:~/.ssh/authorized_keys; r4uai01's copy was already there and its dial
-    # came back without a change. If it recurs, check the robots' sshd (StrictModes / a
-    # rewritten ~/.ssh) BEFORE suspecting hp.
-    # RECURRED 2026-11-23/24 (owner's omp-deploy session): authorized_keys on BOTH
-    # robots carried mtime Nov 20 16:38 with exactly akos's rsa+ed25519 lines - the hub
-    # AND mobile entries were gone (something rewrote the file robot-side on the 20th,
-    # same signature as the 19th). Re-appended users/herdr-hub.pub +
-    # users/herdr-mobile.pub to both boxes through apapp@legion5's still-working
-    # authorized_keys 2026-11-24 (grep-guarded, chmod 600); hp's tunnel + lab-web
-    # units came back. The robot-side rewriter is still unidentified - if this keeps
-    # recurring, find it (cron? an auto-improver on the robot? the
-    # authorized_keys.pre-autoimprover.bak in ~apapp/.ssh hints at a robot-side
-    # tool that edits this file).
-    # RECURRED 2026-12-12 (THIRD time): vault-search's own first hp deploy
-    # rolled back on r4uai01's failed tunnel; ~apapp/.ssh/authorized_keys on
-    # BOTH robots carried mtime Dec 9 12:36 with the hub line gone (same
-    # rewrite signature as Nov 20). Re-appended users/herdr-hub.pub to both
-    # through akos@legion5's herdr-r4uai0{0,1} aliases (grep-guarded, chmod
-    # 600), reset-failed both tunnels - hp's dials verified OK both ways the
-    # same minute. The rewriter remains unidentified; the Nov hint (a
-    # robot-side auto-improver editing authorized_keys) matches the mtimes
-    # clustering on operator-action days.
+    # Direct phone logins (Termius): users/herdr-mobile.pub lives in
+    # apapp@r4uai0{0,1}:~/.ssh/authorized_keys (appended by hand 2026-11-11, same key
+    # hp/akos01 trust). The robots are Ubuntu, outside this flake - THIS comment is
+    # that line's registry; revocation = delete it there.
+    # RECURRED 3x (2026-11-19, 2026-11-24, 2026-12-12): something robot-side rewrites
+    # both robots' authorized_keys down to akos's own lines, dropping the hub/mobile
+    # entries (file mtimes cluster on operator-action days;
+    # ~apapp/.ssh/authorized_keys.pre-autoimprover.bak hints at a robot-side
+    # auto-improver tool - still unidentified). Symptoms: the tunnels crash-loop on
+    # "Permission denied (publickey)" and a failed lab-web unit rolls back hp's
+    # deploy-rs activation. Fix: re-append users/herdr-hub.pub (+ users/herdr-mobile.pub)
+    # to both through akos@legion5's herdr-r4uai0{0,1} aliases (grep-guarded, chmod 600),
+    # reset-failed the tunnels. Check the robots' sshd (StrictModes / rewritten ~/.ssh)
+    # BEFORE suspecting hp.
     machines.r4uai00 = {
       hostname = "10.210.0.10";
       user = "apapp";
@@ -379,6 +356,7 @@
   # above (users.hermes + machines.hp-hermes).
   MODULES.services.hermes-agent.sshAccess = {
     enable = true;
+    linger = true;
     authorizedKeys = [
       (lib.removeSuffix "\n" (builtins.readFile ../../users/akos-laptop.pub))
       (lib.removeSuffix "\n" (builtins.readFile ../../users/herdr-hub.pub))
@@ -452,12 +430,9 @@
   PROFILES.zroot.enable = true;
   # 2026-11-11 user request: hardened kernel on the ZFS servers. nixpkgs 26.05 removed
   # linuxPackages_hardened ("lack of maintenance"), so modules/system/hardened-kernel.nix
-  # rebuilds the pinned 6.18.59 with the grafix linux-hardened patchset (v6.18.59-hardened1)
-  # + the vendored hardened defconfig, keeping the eBPF/kprobe floor coroot/docker/tailscale
-  # need. Takes effect on the NEXT boot; the current generation stays selectable.
-  # 2026-11-12: owner chose hardened 6.18.60 while all flake dependencies
-  # update independently. The source and patch are pinned together in the module.
-  # Activation installs a boot generation; it does not reboot this host.
+  # rebuilds the pinned kernel with the grafix linux-hardened patchset + the vendored
+  # hardened defconfig, keeping the eBPF/kprobe floor coroot/docker/tailscale need.
+  # Takes effect on the NEXT boot; the current generation stays selectable.
   MODULES.system.hardenedKernel.enable = true;
   PROFILES.server.enable = true;
   MODULES.security.sops.enable = true;
@@ -465,14 +440,6 @@
   # forwarded agent is every key it holds. The laptop (legion5) keeps both.
   MODULES.networking.sshd.x11Forwarding = false;
   MODULES.networking.sshd.agentAuth = false;
-  # MODULES.system.printing.enable = true;
-  # services.printing.openFirewall = true;
-  # services.printing.listenAddresses = [
-  #   "127.0.0.1:${toString config.PORTS.cups}"
-  #   "${config.MODULES.networking.tailscale.hostIP}:${toString config.PORTS.cups}"
-  # ];
-  # services.printing.allowFrom = ["all"];
-  # MODULES.networking.traefik.services.cups = "127.0.0.1:${toString config.PORTS.cups}";
 
   MODULES.networking.traefik.enable = true;
   # The public face on akosp.app: a Cloudflare Tunnel whose single wildcard ingress lands on
@@ -499,16 +466,6 @@
   # (every host-scoped scrape job runs where the services are) and its local Loki spine.
   MODULES.services.grafana.enable = false;
   MODULES.services.loki.enable = true;
-  # hp is the CPU worker as well as the gateway: it serves catalogue names legion5 also serves, so
-  # a request still answers - slowly, on four Zen+ cores - while the laptop is shut. OmniRoute
-  # seeds the two hosts as separate Ollama connections (same ids, different connection), so which
-  # one a client gets is the client's pick; the replica-weighting litellm.nix did died with it
-  # (phase 3, 2026-11-09).
-  #
-  # GGUF quants rather than full-precision weights: small-text is a ~2.5 GB Q4_K_M whose q8_0 cache
-  # is sized to the configured context, which is what makes 8192 tokens affordable beside Immich
-  # ML, Prometheus, Loki, Grafana and Traefik on this 21 GiB machine. One model resident at a time
-  # (maxLoadedModels default), two parallel slots each.
   # Ollama retired on hp (owner ask 2026-12-01, with the open-webui shutdown): hp's
   # whole role shifted to gateway+observability and the model's own 2.5 GB GGUF +
   # q8 cache was competing with the omniroute wedge fixes for the same 21 GiB. The
@@ -552,10 +509,7 @@
   # /var/lib/omniroute/keys, root-only, znapzend'd with the gateway dataset; a wiped DB or
   # file dir re-mints and logs "*** KEY VALUE CHANGED ***" - restart the consumer). The
   # shared omniroute_api_key in sops now serves ONLY the off-gateway-host harnesses.
-  # One entry per CONSUMER THAT RUNS HERE: trilium (gateway disabled) gets its key when
-  # it returns - keys.trilium should then be scoped (models = the one route it needs) so
-  # a re-enabled note-db leak costs one model, plus gateway.apiTokenFile = the raw
-  # filePath (and a cleared document.db llmProviders row so the seed-once re-seeds).
+  # One entry per CONSUMER THAT RUNS HERE.
   # No ompBootstrap row (owner ruling 2026-11-15): the installer has no baked key -
   # every box mints its own omp-<hostname> credential, and the install DIES when the
   # mint endpoint is unreachable (a box that can't mint can't reach the gateway
@@ -631,50 +585,11 @@
   # repo (the i2pd precedent - a remote logo URL). NOT the maintainer's GitHub avatar:
   # that is a person's face on a service tile (owner: "a random guy", 2026-11-15).
   MODULES.services.homepage.services.install-omp = {
-    href = "https://${config.MODULES.networking.traefik.domain}/omp";
+    href = "https://${config.MODULES.networking.traefik.domain}${config.MODULES.services.omp.bootstrap.pagePath}";
     icon = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/assets/icon.svg";
     description = "curl|sh installer for omp";
   };
-  MODULES.services.bootstrapInstallers.pages.omp = {
-    path = "/omp";
-    source = pkgs.writeText "omp-page.html" ''
-          <!doctype html>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>Install omp</title>
-          <style>
-            body { font: 15px/1.6 system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem;
-                   background: #101418; color: #d8dee6; }
-            h1 { font-size: 1.3rem; }
-            p.lead { color: #8b97a8; }
-            pre { background: #1a2027; border: 1px solid #2a3340; border-radius: 8px;
-                  padding: .7rem .9rem; overflow-x: auto; white-space: pre-wrap; }
-            code { color: #9ecbff; }
-            small { color: #6b7686; }
-          </style>
-          <h1>omp - the fleet coding agent</h1>
-          <p class="lead">Installs the pinned omp CLI and the fleet gateway config (the
-          public OmniRoute funnel). Runs on <strong>any Linux/macOS box, with or without
-          Tailscale, with or without curl</strong> (it self-fetches the binary via python3
-          when curl is missing), mints <strong>its own gateway API key named after the
-          machine</strong> (<code>omp-&lt;hostname&gt;</code>, revocable per device on the
-          OmniRoute dashboard), and wires <strong>live web search</strong> (a self-hosted,
-          free search MCP server behind the same funnel). Refuses NixOS hosts (declare
-          <code>MODULES.services.omp</code> there instead).</p>
-          <p>Copy-paste, works anywhere (the token rides a HEADER, never a URL anyone logs):</p>
-          <pre>curl -fsSL -H "X-Install-Token: $BOOTSTRAP_INSTALL_TOKEN" \
-      https://hp.tail546fb.ts.net:8443/install/omp.sh | sh</pre>
-          <p>On the tailnet, the same install without the header:</p>
-          <pre>curl https://hp/install-omp.sh | sh</pre>
-          <p>From a fleet box that can ssh the target (installs it there, same per-device
-          key mint):</p>
-          <pre>omp-deploy [-J root@hp] user@host</pre>
-          <small>Generated by the fleet hub (modules/services/bootstrap-installers.nix);
-          re-rendered at every activation and secret rotation. This box mints its own
-          gateway key (<code>omp-&lt;hostname&gt;</code>) at install time; if the hub's
-          mint endpoint is unreachable the install aborts (no shared fallback key).</small>
-    '';
-  };
+  MODULES.services.omp.bootstrap.pagePath = "/omp";
   MODULES.services.prometheus.enable = true;
   # 2026-11-26 (owner ask): akos01 is the fleet's metrics hub. hp keeps scraping ITS OWN
   # services locally (immich/matrix/firefly/cloudflared/omniroute-side exporters exist only
@@ -698,20 +613,17 @@
   # fleet's store; a week comfortably covers a reboot + reconnect gap, hub retention wins.
   services.prometheus.retentionTime = "7d";
   # 21 GiB box; eval fails if the LIMITS table's MemoryHigh lines stop fitting (PLAN.md §1.2).
-  # 19G since 2026-10-30, the day the paperless row landed and broke the old 18G sum: owner
-  # measured the box idle at ~60% RAM with most of that ZFS ARC (reclaimable under pressure),
-  # so the throttle-line cap - not the hardware - is the binding limit here, and it moved to
-  # keep every row's memHigh honest instead of squeezing a new one below its working set.
+  # 19G since 2026-10-30 (the paperless row landed and broke the old 18G sum; owner measured
+  # the box idle at ~60% RAM with most of that reclaimable ZFS ARC, so the throttle-line cap -
+  # not the hardware - is the binding limit).
   # 2026-11-11: 19G -> 23G with the tiny/boring tier raises (below-the-working-set
   # throttles were causing real stalls - see the tier comments in limits.nix) and the
-  # immich-server bump. Sum of memHigh overcomitting the 21G box is now the deliberate
+  # immich-server bump. Sum of memHigh overcommitting the 21G box is the deliberate
   # owner call: the fleet's services don't all peak at once, MemoryHigh only throttles
   # (each row's memMax is still the hard wall), and hp has no swap so the wall is the
-  # real boundary anyway. Old note: sized so the gateway + immich ML + the monitoring
-  # stack could all throttle at once; that premise (plan for simultaneous high) is what
-  # the owner retired. 2026-12-04: 23G -> 26G for the agentGhidra row (GhidraMCP
-  # headless JVM, modules/dev/agentSandbox) - same doctrine: MemoryHigh throttles,
-  # memMax walls, and the fleet's services never all peak at once.
+  # real boundary anyway.
+  # 2026-12-04: 23G -> 26G for the agentGhidra row (GhidraMCP headless JVM,
+  # modules/dev/agentSandbox) - same doctrine.
   MODULES.system.limits.memoryBudget = "26G";
   # 2026-11-26: the §1.7 PSI-pressure alert rules are authored on akos01 now (the hub);
   # Syncthing still ships the file into THIS rulesDir, and the hub evaluates them over
@@ -784,9 +696,6 @@
 
   # Phone SSH (keeps working after audit #9): Termius authenticates with the key in
   # users/herdr-mobile.pub, provisioned declaratively above and on akos01/hermes/datalab.
-  # The Moshi/Herdr mobile pairing pages are retired 2026-11-14 (audit #9): the modules,
-  # their ports (8470/8471) and their Traefik routes are deleted from the tree - enabling
-  # them is no longer expressible here.
 
   # PLAN §7: east-west service graph in ENFORCE on this host (2026-11-13 audit flipped
   # `enforce` deliberately; the stale "observe mode, flip after a week of sg-seen" gate
@@ -906,13 +815,13 @@
   MODULES.services.corootAlerts.diagnoseOn = [];
 
   # n8n, the n8n-sandbox runner and LibreChat were removed from the fleet on 2026-10-24
-  # (PLAN.md §1.5) - the chat UIs that remain are Open WebUI and Omniroute's own.
+  # (PLAN.md §1.5).
 
   # Paseo (hub + relay + paseo-hermes, formerly enabled here - RUNBOOK-paseo.md) and
   # litellm were retired fleet-wide on 2026-11-11: herdr (modules/services/herdr.nix)
   # replaced the Paseo hub/machine control plane, OmniRoute replaced litellm as the
   # gateway. The enable flips are gone; the modules stay for their pass-through parts
-  # (see the ports note below) until the runbook/secret cleanup lands.
+  # until the runbook/secret cleanup lands.
 
   # omp (the terminal coding agent) on this host, for root's shell - replacing the
   # opencode install (owner ask 2026-11-27; the laptop user consolidated onto omp alone
@@ -1114,25 +1023,13 @@
   # the how-it-was-built record, same as joplin; re-enabling mints everything fresh.
   MODULES.services.trilium.enable = false;
 
-  # Joplin (https://joplinapp.org), side by side with Trilium for the same job - https://joplin.hp
-  # on the tailnet: the Joplin DESKTOP streamed from lscr.io/linuxserver/joplin. The Hermes
-  # comparison is API vs FILES: Trilium goes through ETAPI (above), while Joplin syncs its notes
-  # as plain markdown into /var/lib/hermes/joplin, which Hermes reads and writes directly - the
-  # container writes with the hermes uid, so both sides own every file (joplin.nix). First-boot
-  # steps are in the syncDir option's text: sync target "File system", path /joplin-sync,
-  # auto-sync on. No browser login (webUser = null, 2026-10-27: every tailnet peer is akos' own
-  # device, so the nginx basic auth guards nothing a determined-enough local isn't already
-  # trusted with; see the option's caveat about Joplin plugins before widening the tail).
-  # AI chat is not seeded the way Trilium's gateway provider is - if wanted, Options -> AI with
-  # http://127.0.0.1:<PORTS.omniroute>/v1 and an inference key minted on the dashboard.
+  # Joplin (https://joplinapp.org), the Trilium alternative (API vs FILES: Hermes read/wrote
+  # its markdown sync tree directly).
   # 2026-11-26 (owner ask): fully retired - the streamed desktop is OFF, the sftpgo /joplin
-  # WebDAV sync target was removed from the daemon's DB (vfolder + the disabled `joplin`
-  # account), and the sync tree /var/lib/hermes/joplin, the container state /var/lib/joplin
-  # and the stray files/joplin-stray-20261029 dir were deleted on the host. The notes job
-  # lives in the Obsidian vault synced by Syncthing (modules/services/syncthing.nix shares);
-  # the migration's final pass ran the same day (its '- ##'/tab fixes verified by the empty
-  # `grep -rlE '^\s*-+ +#{1,6}\s' pages journals` sweep). The module file stays as the
-  # how-it-was-built record, same as trilium (paperless was deleted outright, see below).
+  # WebDAV sync target was removed from the daemon's DB, and the sync tree, container state
+  # and stray dirs were deleted on the host. The notes job lives in the Obsidian vault
+  # synced by Syncthing (modules/services/syncthing.nix shares). The module file stays as
+  # the how-it-was-built record, same as trilium (paperless was deleted outright, see below).
   MODULES.services.joplin.enable = false;
 
   # paperless-ngx was fully deleted 2026-12-09 (owner ask "i am not using paperless, you can
@@ -1160,13 +1057,9 @@
   MODULES.security.idp.enable = true;
 
   # WebDAV (Zotero's sync target, served by the EXISTING sftpgo users; accounts are managed
-  # in the WebAdmin UI at https://sftpgo.hp, never declaratively - see sftpgo.nix). The /joplin
-  # virtual folder this block used to document (2026-10-29: sqlite-inserted akos->/joplin vfolder
-  # mapped to /var/lib/hermes/joplin, plus the stray files/joplin-stray-20261029 dir and a
-  # disabled `joplin` DB account) was REMOVED with the whole Joplin retirement on 2026-11-26:
-  # vfolder, mapping row and the `joplin` user are gone from the daemon's DB (pre-edit backup
-  # kept on hp at /root/sftpgo.db.bak-20261126), so https://webdav.hp/joplin is dead and the
-  # old sharedPaths = ["/var/lib/hermes/joplin"] entry is gone (option default []).
+  # in the WebAdmin UI at https://sftpgo.hp, never declaratively - see sftpgo.nix). The old
+  # /joplin vfolder was removed with the Joplin retirement 2026-11-26 (pre-edit DB backup
+  # on hp at /root/sftpgo.db.bak-20261126).
   # runAsUser = hermes STAYS: Zotero's storage and sqlite DB
   # under the hermes-owned state tree depend on the same uid story (idempotent ExecStartPre in
   # sftpgo.nix), and https://webdav.hp/zotero keeps working unchanged.
@@ -1198,20 +1091,15 @@
     ps.vectorchord
   ];
   MODULES.services.postgres.preloadLibraries = ["vchord.so"];
-  # MODULES.services.transmission.enable = true;
   MODULES.services.searx.enable = true;
   MODULES.nix.substituters.airlab-attic.enable = true;
   MODULES.nix.substituters.airlab-attic.push.enable = true;
 
-  # Networking: NetworkManager owns DHCP (its own profiles are connected and
-  # already hold the leases + the resolvconf records; measured 2026-11-15: NM had
-  # .232 on the WAN NIC while a legacy dhcpcd held a SECOND concurrent lease .235
-  # on the same interface plus one on wlo1 - profiles/global pulled NM in for the
-  # TU campus, dhcpcd's mkForce from before that was never retired). The microvm
-  # bridge keeps systemd.network enabled, and NixOS warns (correctly) when dhcpcd
-  # is also switched on with a networkd-configured stack: with dhcpcd gone the
-  # duplicate-managed-interface warning is gone because there is no second client.
-  # dhcpcd's bridge/tap deny-list (microvm-host.nix) stays as a no-op safety net.
+  # Networking: NetworkManager owns DHCP. Measured 2026-11-15: NM held .232 on the
+  # WAN NIC while a legacy dhcpcd held a SECOND concurrent lease .235 on the same
+  # interface plus one on wlo1 (profiles/global pulled NM in for the TU campus;
+  # dhcpcd's mkForce from before that was never retired). dhcpcd's bridge/tap
+  # deny-list (microvm-host.nix) stays as a no-op safety net.
 
   services.logind.settings.Login = {
     # lid closed = keep working, on battery AND external power AND docked
@@ -1223,17 +1111,6 @@
     HandlePowerKey = "ignore";
   };
 
-  # services.cron = {
-  #   enable = true;
-  #   systemCronJobs = [
-  #     "0 5 * * * root ${config.boot.kernelPackages.cpupower}/bin/cpupower frequency-set -g performance"
-  #     "0 5 * * * root ${pkgs.ryzenadj}/bin/ryzenadj --stapm-limit=20000 --fast-limit=30000 --slow-limit=15000 --tctl-temp=90"
-
-  #     "30 20 * * * root ${config.boot.kernelPackages.cpupower}/bin/cpupower frequency-set -g powersave -d 100 -u 100"
-  #     "30 20 * * * root ${pkgs.ryzenadj}/bin/ryzenadj --stapm-limit=500 --fast-limit=1000 --slow-limit=100 --tctl-temp=30"
-  #   ];
-  # };
-
   networking = {
     networkmanager.enable = lib.mkForce true;
   };
@@ -1243,24 +1120,17 @@
   boot.kernel.sysctl = {
     "net.ipv6.conf.all.disable_ipv6" = 1;
   };
-  # RE-ENABLED 2026-11-11. The 2026-11-09 teardown blamed unreachability, but that was
-  # never the problem: r4unb02.airlab (172.18.2.21) rides akos01's tailscale transit /32
-  # route (table 52) and answers TCP 22 today, and the shared nix-builder key authenticates
-  # from akos01 fine. What actually failed ssh-ng was hp having NO host-key pin for the box
-  # ("Host key verification failed" is what the daemon logs as "failed to start SSH
-  # connection") plus the dangling identity symlink the disabled state left behind. Both
-  # fixed in modules/nix/builders/airlab.nix (pinned identity + ssh/airlab-known-hosts,
-  # keys cross-checked against akos01's and the laptop's pins and a fresh hp keyscan).
-  # (The user's hunch said netbird; netbird is up here but not in the path - the route is
-  # the tailnet's.)
-  # 2026-12-12: the warning is BACK for two new, unrelated reasons. (a) A dead docker
-  # bridge network "mcp-agents" (172.18.0.0/16, created 2026-09-16, 0 containers, linkdown)
-  # SHADOWED the 172.18 route table-wide: ip route get 172.18.2.21 -> ENOROUTE via the
-  # linkdown br interface, ssh-ng "failed to start SSH connection" - the bridge has now
-  # been `docker network rm`'d and the route correctly resolves via the lab router
-  # (10.50.0.1) again; nothing nix owns recreated it since. (b) r4unb02 itself is simply
-  # OFF (no ARP/ICMP answer from either hp or akos01 on the lab LAN).
-  # Disable it on hp so the daemon stops attempting the failing SSH connection.
+  # 2026-11-09 teardown wrongly blamed unreachability; the 2026-11-11 re-enable's real
+  # blockers were hp having no host-key pin for r4unb02 ("Host key verification
+  # failed" logged as "failed to start SSH connection") plus a dangling identity
+  # symlink - both fixed in modules/nix/builders/airlab.nix (pinned identity +
+  # ssh/airlab-known-hosts, keys cross-checked against akos01's, the laptop's and a
+  # fresh hp keyscan). The route is the tailnet's (table 52), not netbird's.
+  # 2026-12-12: disabled again for two unrelated reasons. (a) A dead docker bridge
+  # "mcp-agents" (172.18.0.0/16, created 2026-09-16, linkdown) shadowed the 172.18
+  # route table-wide (ip route get -> ENOROUTE); it has been `docker network rm`'d
+  # and the route resolves via the lab router (10.50.0.1) again - nothing nix owns
+  # recreated it. (b) r4unb02 itself is OFF (no ARP/ICMP answer from hp or akos01).
   MODULES.nix.builders.airlab = false;
 
   # datalab agent sessions, 2026-11-11: hp hosts the ssh into the TU cluster inside tmux

@@ -9,24 +9,16 @@
 
   cfg = config.MODULES.services.syncthing;
 
-  # Devices not managed by this flake (e.g. phones), known by a short name so shares can
-  # reference them as e.g. `extra_devices = [ "phone" ];` instead of repeating the raw ID
-  # everywhere. Every host registers all of these as known devices regardless of whether it
-  # actually shares a folder with them - which folders they can access is still controlled by
-  # each share's own `extra_devices` list.
+  # Devices not managed by this flake, known by a short name so shares can write
+  # `extra_devices = [ "phone" ];` instead of repeating the raw ID.
   knownExtraDevices = {
     phone = {
       id = "FFN5JPO-A6HOB7Z-YHKKFVG-YOVO5QD-HLXXIBQ-743QUQI-53REPOE-LGLFWQQ";
       name = "Phone";
-      # Pinned to the phone's tailnet IP (owner's call 2026-11-26, superseding the
-      # morning's "dynamic"): a bare IP beats both earlier spellings. The old
-      # `tcp://phone.<tailnetDnsName>` form made every host depend on MagicDNS
-      # resolving (hp only managed it through tailscale's own resolver; the short
-      # `phone.hp` answer was hp's wildcard record, never the phone's), and
-      # "dynamic" cannot work alone either - fleet-wide global/local discovery and
-      # relays are off, so a host that has never seen the phone has no address to
-      # dial. Tailscale keeps a device's IP stable, so this is the reliable pin;
-      # if the phone ever gets a new tailnet IP, update the literal here.
+      # Pinned to the phone's tailnet IP (owner's call 2026-11-26): a MagicDNS
+      # name made every host depend on the resolver, and "dynamic" cannot work
+      # with fleet-wide discovery/relays off. Tailscale keeps IPs stable; update
+      # this literal if the phone ever gets a new tailnet IP.
       addresses = ["tcp://100.113.16.42:${toString config.PORTS.syncthingSync}"];
     };
   };
@@ -169,9 +161,8 @@
 
   extraDeviceName = id: "extra-${builtins.substring 0 7 id}";
 
-  # every host registers all knownExtraDevices regardless of whether any of its own shares
-  # reference them, so e.g. the phone is a reachable/connectable device everywhere - actual
-  # folder access is still only granted via a share's own extra_devices list.
+  # knownExtraDevices are registered everywhere (connectable) - folder access
+  # still comes only from a share's own extra_devices list.
   allExtraDevices = lib.unique (lib.flatten (map (share: share.extra_devices) cfg.shares) ++ builtins.attrValues knownExtraDevices);
 
   extraDevices = builtins.listToAttrs (map (d: {
@@ -211,8 +202,7 @@ in {
       defaultText = lib.literalExpression "config.MODULES.services.syncthing.shares != []";
       description = ''
         Whether to enable Syncthing folder sync. Defaults to on as soon as any `shares` are
-        defined, so you only need to set `shares` - set this to `false` explicitly to define
-        shares without actually running the service.
+        defined; set `false` explicitly to define shares without running the service.
       '';
     };
 
@@ -220,11 +210,9 @@ in {
       type = types.str;
       default = "";
       description = ''
-        This machine's Syncthing device ID, used by other machines in the flake to add it as a
-        peer. Unknown before the first deploy: leave empty, deploy (enabled automatically once
-        `shares` is non-empty), then read the ID from the GUI (Actions -> Show ID on
-        https://syncthing.<host>) and set it here. Redeploy (this machine and any peers) once
-        it's filled in.
+        This machine's Syncthing device ID, used by peers in the flake to wire folders.
+        Unknown before the first deploy: leave empty, deploy, read the ID from the GUI
+        (Actions -> Show ID on https://syncthing.<host>), set it, redeploy this host and peers.
       '';
     };
 
@@ -251,17 +239,13 @@ in {
       type = types.nullOr types.str;
       default = null;
       description = ''
-        Unix user to run the Syncthing service as, when it needs to read/write shares owned by
-        someone other than the default `syncthing` system user (e.g. a share under a real user's
-        home directory). Leave null to use Syncthing's own default ("syncthing").
+        Unix user to run the Syncthing service as, when the shares belong to someone other
+        than the default `syncthing` system user (e.g. a real user's home directory).
 
-        Note this is a single setting for the whole Syncthing instance, not per-share: Syncthing
-        is one process with one uid, and NixOS's syncthing module hardens it with
-        `PrivateUsers = true`, which maps *only* uid 0 and this configured user to themselves -
-        every other uid (including root's own "root" identity, if this isn't set to "root")
-        becomes inaccessible regardless of file permissions. Running as "root" does **not** grant
-        access to arbitrary other users' files under this hardening; set this to the actual owner
-        of the shares instead.
+        One uid for the whole instance, and NixOS hardens it with `PrivateUsers = true`,
+        which maps *only* uid 0 and this configured user to themselves: every other uid is
+        inaccessible regardless of file permissions, so running as "root" does NOT grant
+        access to other users' files - set this to the actual owner of the shares.
       '';
     };
 
@@ -292,14 +276,11 @@ in {
       }
     ];
 
-    # The device's identity (cert.pem/key.pem, from which Syncthing derives its device ID) is
-    # generated ahead of time with `syncthing generate` and stored in sops rather than left for
-    # Syncthing to create on first run - this is what lets every host's deviceID be known and
-    # wired up (see peerDevices above) before any of them have actually started. The device ID
-    # itself is *not* sensitive (it's a public hash of the cert, meant to be shared with peers),
-    # but it's only available at eval time as the plain MODULES.services.syncthing.deviceID
-    # option below - sops secrets only decrypt at activation on the target host, so a cross-host
-    # value like deviceID can't be sourced from sops without breaking that eval-time wiring.
+    # The device identity (cert.pem/key.pem, source of the device ID) is generated ahead of
+    # time with `syncthing generate` and stored in sops rather than created on first run -
+    # that is what lets every host's deviceID be known and wired (peerDevices above) before
+    # any of them start. The ID is *not* sensitive (public hash of the cert), but it must be
+    # a plain eval-time option: sops decrypts only at activation, so it cannot be the source.
     sops.secrets."syncthing/${configName}/cert" = {
       owner = config.services.syncthing.user;
       group = config.services.syncthing.group;
@@ -347,10 +328,10 @@ in {
       (mkIf (cfg.group != null) {group = cfg.group;})
     ];
 
-    # Files Syncthing finalizes into the setgid share dirs (e.g. /var/lib/notes on hp, 2026-11-26)
-    # must land 0664 so the sharing group (hermes) can edit them via setgid inheritance without a
-    # recurring root chmod pass; systemd's default UMask=0022 made pulls 0644 instead. syncthing
-    # itself must never join that group - least privilege - so the process umask is the lever.
+    # Files finalized into the setgid share dirs (e.g. /var/lib/notes on hp, 2026-11-26) must
+    # land 0664 so the sharing group (hermes) can edit via setgid inheritance; systemd's
+    # default UMask=0022 made pulls 0644. syncthing itself must never join that group
+    # (least privilege), so the process umask is the lever.
     systemd.services.syncthing.serviceConfig.UMask = "0002";
 
     networking.firewall.interfaces.tailscale0.allowedTCPPorts = [config.PORTS.syncthingSync];

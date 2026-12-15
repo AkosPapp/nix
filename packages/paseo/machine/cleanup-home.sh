@@ -39,7 +39,7 @@ if pgrep -u "$(id -u)" -f 'bin/paseo daemon run' >/dev/null 2>&1; then
   sleep 1
 fi
 
-# --- 2. keep what the NixOS service reuses: identity + password --------------------------------
+# --- 2. keep what the NixOS service reuses ------------------------------------------------------
 if [ "$FULL" -eq 0 ] && [ -s "$HOME/.paseo/daemon-password" ]; then
   mkdir -p "$HOME/.config/paseo/credentials"
   chmod 700 "$HOME/.config/paseo/credentials"
@@ -53,7 +53,7 @@ if [ "$FULL" -eq 0 ] && [ -s "$HOME/.paseo/daemon-password" ]; then
   fi
 fi
 
-# --- 3. everything the installers created, path by path ---------------------------------------
+# --- 3. everything the installers created ------------------------------------------------------
 remove() {
   [ -e "$1" ] || return 0
   log "removing $1"
@@ -61,7 +61,7 @@ remove() {
 }
 
 # Installer-written paseo artifacts (config.json/env would carry the old listen port and
-# compete with the service's env; logs and scratch are theirs too).
+# compete with the service's env).
 remove "$HOME/.paseo/config.json"
 remove "$HOME/.paseo/env"
 remove "$HOME/.paseo/daemon.log"
@@ -73,8 +73,8 @@ remove "$HOME/.local/state/paseo"
 # pi: config, auth, sessions (the service re-writes ~/.pi/agent/models.json from NixOS).
 remove "$HOME/.pi"
 
-# opencode: the installer's config + the CLI's own data. The declarative setup needs nothing
-# here: MODULES.services.opencode configures via /etc/opencode.json + $OPENCODE_CONFIG.
+# opencode: the installer's config + the CLI's own data (the declarative stack's
+# opencode twin was deleted fleet-wide 2026-11-27; nothing needs these paths).
 remove "$HOME/.config/opencode"
 remove "$HOME/.local/share/opencode"
 remove "$HOME/.local/state/opencode"

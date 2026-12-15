@@ -5,32 +5,26 @@
   fetchurl,
   unzip,
 }: let
-  # mcp is the bridge's ONLY runtime dep (wheel METADATA of 7.1.0). Its pin is
-  # mcp>=1.28.1,<2; the 26.11 bump moved the top-level mcp to 2.3.0, which REMOVED
-  # mcp.server.fastmcp, so the env rides python3Packages.mcp_1 (1.29, the v1 ABI
-  # sibling). One interpreter, one mcp, no split-path surprises - re-verified at
-  # the bump: `mcp.server.fastmcp`, `mcp.server.transport_security`, `mcp.types`
-  # all resolve at 1.29.
+  # mcp is the bridge's ONLY runtime dep (wheel METADATA of 7.1.0), pinned
+  # mcp>=1.28.1,<2: top-level mcp 2.x (26.11) REMOVED mcp.server.fastmcp, so the
+  # env rides python3Packages.mcp_1 (1.29, the v1 ABI sibling; its fastmcp,
+  # transport_security and types all verified to resolve at the bump).
   pyEnv = python3.withPackages (ps: [
     ps.mcp_1
   ]);
 in
   # ghidra-mcp-bridge (github.com/bethington/ghidra-mcp, release 7.1.0): the stdio
-  # MCP end of the most-maintained Ghidra MCP project (220 tools, Ghidra
-  # debugger + headless server included). The wheel is NOT on PyPI - it is a
-  # GitHub release ASSET, vendored here by URL + fixed sha256. Architecture: the
-  # bridge is a plain HTTP multiplexer to the companion GhidraMCP EXTENSION
-  # (loaded inside the headless Ghidra server - see
+  # MCP end of the project - a plain HTTP multiplexer to the companion GhidraMCP
+  # EXTENSION (loaded inside the headless Ghidra server - see
   # MODULES.services.agentSandbox's agent-ghidra unit, which runs the SAME jar
-  # from the SAME release via upstream's classpath entrypoint). No Ghidra, no
-  # Java, no port of its own; reads GHIDRA_MCP_URL (default
-  # http://127.0.0.1:8089) and refuses non-loopback URLs unless
-  # GHIDRA_MCP_AUTH_TOKEN is set.
+  # from the SAME release). No Ghidra, no Java, no port of its own; reads
+  # GHIDRA_MCP_URL (default http://127.0.0.1:8089) and refuses non-loopback URLs
+  # unless GHIDRA_MCP_AUTH_TOKEN is set. The wheel is NOT on PyPI - a GitHub
+  # release asset, vendored by URL + fixed sha256.
   #
-  # The extension jar is built against Ghidra 12.2 exactly ("extension only
-  # loads in the exact Ghidra version it was built for") - which pins the ghidra
-  # trio (server jar + ghidra + the image's ghidra) to the unstable set's
-  # ghidra 12.2; see MODULES.services.agentSandbox.
+  # The extension jar loads only in the exact Ghidra it was built for (12.2),
+  # which pins the ghidra trio (server jar + ghidra + the image's ghidra) to the
+  # unstable set's ghidra 12.2; see MODULES.services.agentSandbox.
   #
   # Bump: version + the wheel sha256 from
   # https://github.com/bethington/ghidra-mcp/releases/latest (the .whl asset; the

@@ -309,9 +309,7 @@ in {
   };
 
   config = mkMerge [
-    # Shared declarations that must exist on every host for the merge to work (both halves
-    # read the shared webhook token; per-branch declaration would double-define it on a
-    # combined single-box setup - the "attribute already defined" trap).
+    # Shared on every host running either half so the cross-host merge can see them.
     (mkIf (receiverOn || serverOn) {
       assertions = [
         {

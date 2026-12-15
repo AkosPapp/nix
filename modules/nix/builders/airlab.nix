@@ -20,15 +20,11 @@
       path = "/root/.ssh/id_ed25519";
     };
 
-    # remote build
     nix.buildMachines = [
       {
         sshUser = "builder";
         hostName = "r4unb02.airlab";
-        #system = "x86_64-linux";
         protocol = "ssh-ng";
-        # if the builder supports building for multiple architectures,
-        # replace the previous line by, e.g.
         systems = ["x86_64-linux" "aarch64-linux"];
         maxJobs = 60;
         speedFactor = 2;
@@ -38,7 +34,7 @@
       }
     ];
     nix.distributedBuilds = true;
-    # optional, useful when the builder has a faster internet connection than yours
+    # the builder has a faster internet connection than ours
     nix.extraOptions = ''
       builders-use-substitutes = true
     '';
@@ -46,19 +42,15 @@
     # The daemon dials ssh-ng with sshKey but takes its pin/host options from ssh's own
     # config, and neither nix nor the daemon has a pin for r4unb02 by default (this box
     # never had one: 2026-11-11 "Host key verification failed" during the re-enable). Same
-    # doctrine as the herdr/znapzend blocks: dedicated alias-free Host stanza (the hostname
-    # IS the builder name here; no admin path collides with IdentitiesOnly, because no
-    # human dials builder@r4unb02), pins supplied here, and BatchMode so an auth/hostkey
-    # problem fails loud into the nix log instead of hanging on a prompt.
-    # Key material: users' TOFU pins, cross-checked 2026-11-11 between legion5's
-    # known_hosts, akos01's pin and a fresh hp keyscan over the transit - all three match;
-    # the lab owns the box, so a re-key WILL surface as a loud pin failure, which is the
-    # intended behaviour for a machine we do not administer.
-    # 2026-11-14 (audit #5 close-out): the audit measured the deployed pins NOT matching
-    # the builder's live keys, so offload failed closed (pinning working as designed - loud
-    # failure, no TOFU). Re-verified from a trusted position today: r4unb02 is invisible
-    # from the r4uai00 netbird VLAN (NXDOMAIN + no ICMP), so the keys were scanned as
-    # 172.18.2.21 from akos01 - the same transit /32 the daemon path rides. Pinned ==
+    # doctrine as the herdr/znapzend blocks: dedicated alias-free Host stanza (no human
+    # dials builder@r4unb02, so no admin path collides with IdentitiesOnly), pins supplied
+    # here, and BatchMode so an auth/hostkey problem fails loud into the nix log instead of
+    # hanging on a prompt.
+    # Key material: 2026-11-14 (audit #5 close-out) - the audit measured the then-deployed
+    # pins NOT matching the builder's live keys, so offload failed closed (pinning working
+    # as designed - loud failure, no TOFU). Re-verified from a trusted position: r4unb02 is
+    # invisible from the r4uai00 netbird VLAN (NXDOMAIN + no ICMP), so the keys were scanned
+    # as 172.18.2.21 from akos01 - the same transit /32 the daemon path rides. Pinned ==
     # scanned byte-for-byte for both keys (ed25519
     # SHA256:KckGa8FSlCMoG6vQwWX2xXy/rV+qHhu04xhOJgoHfoc, rsa
     # SHA256:MrA1+092DkIY6wYedH2Afdlh2jU0000ezRY8udyj8N0), the deployed /etc/ssh/

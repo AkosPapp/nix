@@ -152,8 +152,7 @@ in {
     # Traefik/Cloudflare like Synapse; its OAuth/compat endpoints are served through PORTS.matrixCompat.
     matrixAuth = 8089;
     # Splitter vhost in front of Synapse + MAS: legacy /_matrix/client/*/login|logout|refresh go
-    # to MAS, everything else to Synapse (modules/services/matrix.nix). This is what bridges,
-    # Hermes and Traefik/Cloudflare point at when MAS is on.
+    # to MAS, everything else to Synapse (modules/services/matrix.nix).
     matrixCompat = 8096;
     # mautrix bridges' appservice listeners - only Synapse on the same host connects to these.
     mautrixWhatsapp = 29318;

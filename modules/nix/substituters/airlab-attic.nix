@@ -35,8 +35,8 @@ in {
       };
 
       # attic.airlab.at/akos is a private cache; the nix daemon authenticates its
-      # own fetches (pulls) the same way `attic use` would set it up - via a
-      # netrc file referenced from nix.conf.
+      # own fetches the way `attic use` would - via a netrc file referenced from
+      # nix.conf.
       sops.templates."attic-netrc".content = ''
         machine attic.airlab.at
         password ${config.sops.placeholder."attic/akos/token"}

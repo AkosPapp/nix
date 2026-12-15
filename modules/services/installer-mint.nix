@@ -183,12 +183,10 @@
                 body["modelAccessMode"] = "restricted"
                 body["allowedModels"] = MODELS
             if SCOPES is not None:
-                # The create honors `scopes` (measured on the live gateway
-                # 2026-12-07: the create RESPONSE masks the field but the row
-                # keeps it). Re-adopts never rescope - same doctrine as MODELS;
-                # existing device rows get the scope from the hub's seed-unit
-                # grants instead (MODULES.services.omniroute.keyScopeGrants names
-                # them, or a one-off omniroute-mint-key <name> - - '<scopes-json>').
+                # Create honors `scopes` (measured 2026-12-07: the create
+                # RESPONSE masks the field but the row keeps it). Re-adopts never
+                # rescope - see the keyScopes option for how pre-existing device
+                # rows get their grants.
                 body["scopes"] = SCOPES
             created = mgmt("/api/keys", method="POST", body=body)
             key = created.get("key") or ""

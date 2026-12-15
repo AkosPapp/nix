@@ -63,7 +63,6 @@ PSI_PI_VERSION="$(psi_token "$PSI_PI_VERSION" "1.2.0")"
 PSI_CLI_VERSION="$(psi_token "$PSI_CLI_VERSION" "0.11.4")"
 PSI_OPENCODE_VERSION="$(psi_token "$PSI_OPENCODE_VERSION" "latest")"
 
-# Colors only when stdout is a tty and NO_COLOR is unset.
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   PSI_C_RESET=$'\033[0m'; PSI_C_INFO=$'\033[1;36m'; PSI_C_WARN=$'\033[1;33m'
   PSI_C_ERR=$'\033[1;31m'; PSI_C_OK=$'\033[1;32m'; PSI_C_DIM=$'\033[2m'
@@ -293,24 +292,21 @@ psi_lock_acquire() {
     psi_warn "flock not available - cannot serialise installs (continuing, single-run only)"
     return 0
   fi
-  # CLOEXEC, and closed on every child we spawn. Without this the daemon started at the end
-  # of the transaction *inherits fd 9* and keeps holding the lock for its whole lifetime, so
-  # every later install dies with "another paseo install is running" - a self-inflicted
-  # version of exactly the un-re-runnable-machine bug this installer exists to fix.
+  # Closed on every child we spawn (psi_run also does 9>&-): a daemon started at the end of
+  # the transaction would otherwise *inherit fd 9* and hold the lock for its whole lifetime,
+  # so every later install dies with "another paseo install is running".
   eval "exec 9>\"\$PSI_LOCK\"" || psi_die "cannot open lock file $PSI_LOCK"
   if flock -n 9; then
     PSI_LOCKED=1
     # Heartbeat for psi_lock_holder_names: the pid + phase of whoever holds the lock.
-    # No truncation first: exec 9> above already opened it at offset 0, and the old
-    # `: >"&9"` on this line was not a truncation of that fd - quoting the & makes it a
-    # *filename*, so every install silently dropped an empty file named "&9" in whatever
-    # directory it happened to be run from.
+    # No truncation first: exec 9> above already opened the file at offset 0 (and a
+    # `: >"&9"` here would not be a truncation anyway - quoting the & makes it a
+    # *filename*).
     printf '%s %s\n' "$$" "${PSI_PHASE:-start}" >&9 2>/dev/null || true
     return 0
   fi
-  # Name the real holder. `cat` is useless here: the writer holds its own offset, and a
-  # second reader sees nothing after the first line, which is why this message used to
-  # print an empty pid. Ask the kernel who has the file open instead.
+  # Name the real holder. `cat` is useless here: the writer holds its own offset, so a
+  # second reader sees nothing after the first line. Ask the kernel who has the file open.
   local holders="" p
   for p in /proc/[0-9]*; do
     if [ -e "$p/fd/9" ] && [ "$(readlink "$p/fd/9" 2>/dev/null)" = "$PSI_LOCK" ]; then
@@ -343,10 +339,9 @@ psi_lock_holder_names() {
 # an ancestry walk to any paseo/supervisor/daemon pid (exact).
 # ---------------------------------------------------------------------------
 # PPid from /proc/<pid>/stat. The naive `$4` is wrong because comm is parenthesised and
-# may itself contain spaces or ')': field 4 only counts if you skip to the LAST ')'.
-# My first version took the field *after* the first ')' and returned the comm string,
-# which silently truncated every ancestor walk to one step - so "am I inside the daemon?"
-# answered from /proc/self/cgroup alone, and "is this pid mine?" never checked parents.
+# may itself contain spaces or ')': field 4 only counts if you skip to the LAST ')' -
+# counting from the first one returns comm tail fields and silently truncates every
+# ancestor walk to one step.
 psi_ppid_of() { # psi_ppid_of <stat-file>
   awk '{
     s = $0
@@ -428,7 +423,6 @@ psi_self_inside_daemon() {
     case "$comm" in
       *"Paseo Supervisor"*|*"Paseo Daemon"*|paseo|*"terminal-worker"*|*"pi-coding-agent"*) return 0 ;;
     esac
-    # ppid lives in /proc/<pid>/stat field 4 (comm may contain spaces+parens).
     ppid="$(psi_ppid_of "/proc/$pid/stat" 2>/dev/null)"
     [ -z "$ppid" ] && break
     [ "$ppid" = "$pid" ] && break
@@ -575,9 +569,8 @@ psi_stop_daemon() {
 # someone else's agents with it. A process belongs to us when its PASEO_HOME (from
 # /proc/pid/environ, or its --home argument) or its executable path matches ours.
 #
-# Ancestors of this installer are always skipped: when the agent running this script
-# is itself a child of the daemon, the daemon's process is $PSI_SELF_PARENT and
-# killing it mid-install is exactly the bug this whole file exists to prevent.
+# Ancestors of this installer are always skipped: when the agent running this script is
+# itself a child of the daemon, killing the daemon mid-install SIGKILLs the installer.
 psi_kill_paseo_procs() {
   local sig="${1:-TERM}" p own cmd env_home skipped="" killed=""
   for p in $(psi_paseo_pids); do
@@ -642,8 +635,6 @@ psi_paseo_pids() {
       *paseo*|*"Paseo Supervisor"*|*"Paseo Daemon"*|*"terminal-worker-process.js"*) ;;
       *) continue ;;
     esac
-    # Never kill the process that hosts this script or its ancestors - that is
-    # the "installer kills itself" bug in another shape.
     if psi_is_self_or_ancestor "$pid"; then continue; fi
     out="$out $pid"
   done
@@ -886,13 +877,9 @@ psi_npm_env() {
   export npm_config_audit=false
   export HOME="${HOME:?HOME must be set}"
   psi_write_npmrc
-  # Run npm from a neutral directory. npm treats an .npmrc in the *current directory*
-  # as project config, and project config outranks --prefix for the `prefix` key. If
-  # the installer happens to run from $HOME (the normal case: `curl ... | bash` lands
-  # in ~) and ~/.npmrc has `prefix=...`, npm prints
-  #   "prefix cannot be changed from project config"
-  # and installs into THAT prefix - the live one - while the script believes it is
-  # writing a staging tree. See psi_npm_run.
+  # Run npm from a neutral directory: an .npmrc in the *current directory* is project
+  # config, and project config outranks --prefix for the `prefix` key - the incident
+  # behind psi_write_npmrc.
   PSI_NPM_CWD="$PSI_DATA/work"
   psi_mkdir_p "$PSI_NPM_CWD"
 }
@@ -969,12 +956,10 @@ psi_npm_run() {
 # user's working install into a hard failure of the transaction.
 # ---------------------------------------------------------------------------
 PSI_CANARY_DIRS=""
-# Which prefixes should NOT move while we install? Only real npm prefixes - a
-# directory that has lib/node_modules under it. Watching $HOME (which is what a naive
-# `npm prefix -g` gave us once, because with prefix unpinned npm reports the cwd) means
-# hashing a whole home directory that legitimately churns, and a canary that cries wolf
-# gets disabled. So: candidate must be absolute, not $HOME, not /, and must contain
-# lib/node_modules.
+# Watch only real npm prefixes: absolute, not $HOME, not /, and containing
+# lib/node_modules. With prefix unpinned `npm prefix -g` reports the cwd, so watching
+# $HOME means hashing a home directory that legitimately churns - and a canary that
+# cries wolf gets disabled.
 psi_canary_watch() {
   local d cand
   PSI_CANARY_DIRS=""
@@ -1053,16 +1038,13 @@ psi_canary_check() {
 psi_err_trap() {
   local line="${1:-?}" cmd="${2:-?}" rc="${3:-0}"
   [ "$rc" = 0 ] && return 0
-  # ${PSI_LOG_NEW:-...} everywhere in here, never bare: this trap runs before psi_init_log
-  # when an early command fails, and an unguarded $PSI_LOG_NEW made the trap itself die on
-  # "unbound variable" under set -u - so the diagnostic about a lost diagnostic was itself
-  # lost, mid-sentence, which is precisely the failure mode this function exists to prevent.
+  # ${PSI_LOG_NEW:-...} everywhere in here, never bare: the trap can run before
+  # psi_init_log, and under set -u an unbound write would kill the trap itself - losing
+  # the very diagnostic it exists to print.
   printf '%s\n' "--- last 25 lines of ${PSI_LOG_NEW:-no log opened yet} ---" >&2
   tail -25 "${PSI_LOG_NEW:-/dev/null}" 2>/dev/null | sed 's/^/  /' >&2 || true
   psi_die "aborted at line $line: '$cmd' exited $rc (full log: ${PSI_LOG:-${PSI_LOG_NEW:-none}})"
 }
-
-# psi_install_packages <prefix> - fresh tree, never in-place on the live one.
 
 # Does this distro's npm actually run lifecycle scripts? If a build was needed
 # and the toolchain is missing, say so per-distro instead of sudo'ing.
@@ -1160,9 +1142,9 @@ psi_is_npm_leftover() {
 psi_flip() {
   local target="$1" staging="${2:-}" tmp prev
   psi_mkdir_p "$PSI_VERSIONS"
-  # $PSI_STATE is normally created by psi_npm_env, but the --offline-bundle path never
-  # runs npm, and a failed redirect here would leak "No such file or directory" on stderr
-  # and silently drop the previous-release record rollback depends on.
+  # Created here too, not just by psi_npm_env: the --offline-bundle path never runs npm,
+  # and a failed redirect would silently drop the previous-release record rollback
+  # depends on.
   psi_mkdir_p "$PSI_STATE" 2>/dev/null || true
   if [ -n "$staging" ] && [ "$staging" != "$PSI_VERSIONS/$target" ]; then
     mv -T "$staging" "$PSI_VERSIONS/$target" 2>/dev/null || mv "$staging" "$PSI_VERSIONS/$target" || return 1

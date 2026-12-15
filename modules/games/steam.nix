@@ -4,7 +4,6 @@
   lib,
   ...
 }: {
-  # steam
   options = {
     MODULES.games.steam.enable = lib.mkOption {
       type = lib.types.bool;

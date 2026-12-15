@@ -73,10 +73,8 @@ in {
       ];
     };
 
-    # Roundcube talks TCP to localhost with its passwordFile - the one client here whose path
-    # §2.1 changes under it: nixpkgs' default pg_hba says md5 on the host lines, and the hardened
-    # module says scram-sha-256. An md5-stored role hash would simply stop authenticating, so
-    # the role is re-hashed from the same sops secret on every boot (idempotent; with
+    # §2.1's scram-sha-256 host lines would lock out an md5-stored role hash, so the
+    # role is re-hashed from the same sops secret on every boot (idempotent; with
     # password_encryption=scram-sha-256 the ALTER stores a scram verifier from then on).
     MODULES.services.postgres.enable = true;
     systemd.services.roundcube-db-password = {

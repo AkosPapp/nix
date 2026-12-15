@@ -17,8 +17,7 @@
   # When MAS handles authentication (mas.enable), every client - bridges, Hermes, Traefik, the
   # Cloudflare tunnel - points at the compat splitter below instead of Synapse directly: Synapse
   # unregisters its whole legacy /login servlet when MAS is on, so password/token logins must
-  # reach MAS while everything else still reaches Synapse. Loopback clients hit the splitter on
-  # its own port and nobody can tell the difference.
+  # reach MAS while everything else still reaches Synapse.
   synapseUrl = "http://127.0.0.1:${toString config.PORTS.synapse}";
   clientUrl =
     if cfg.mas.enable
@@ -54,7 +53,7 @@
     };
   };
 
-  # Users created by matrix-provision-users. The admin is the human, the bot is Hermes.
+  # Users created by matrix-provision-users (and matrix-mas-provision under MAS).
   provisionedUsers =
     [
       {
@@ -350,8 +349,8 @@ in {
           # Unpin once the fork stops overriding the creator's power level.
           # NOTE the exact key name: Synapse 1.162 reads top-level `default_room_version`
           # (config/server.py:612, handlers/room.py:1140). A `room_version:` *mapping* with a
-          # `default:` subkey - which looks natural and is what we wrote first - is silently
-          # parsed as nothing at all: no warning, no restart, v12 rooms anyway. Only this key works.
+          # `default:` subkey (which looks natural) is silently parsed as nothing at all:
+          # no warning, no restart, v12 rooms anyway. Only this key works.
           default_room_version = "11";
 
           # Client API on loopback, behind Traefik. The "federation" resource is what other
@@ -740,9 +739,9 @@ in {
     # Users live in MAS now; register_new_matrix_user stays unused (its endpoint still exists in
     # 1.162, but a Synapse-local user without a MAS side is a login-less ghost). register-user is
     # creation-only (fails on an existing name - || true), set-password runs unconditionally so
-    # the sops secret stays authoritative, mirroring the old matrix-password-sync contract.
+    # the sops secret stays authoritative, mirroring matrix-password-sync's contract.
     # Passwords ride in via LoadCredential and move to the CLI as argv inside this root-only
-    # process - the old bcrypt unit had the same exposure window.
+    # process - the bcrypt unit had the same exposure window.
     systemd.services.matrix-mas-provision = mkIf masOn {
       description = "Create the MAS accounts for the provisioned Matrix users";
       # register-user asks the homeserver whether the name is reserved/available, so Synapse
@@ -785,9 +784,9 @@ in {
       requires = ["matrix-mas.service"];
     };
 
-    # The compat splitter: MAS's documented nginx split, on loopback. Bridges, Hermes, Traefik
-    # (matrix.hp) and the Cloudflare tunnel all point here; only login/logout/refresh deviate
-    # to MAS, and everything else - including the /.well-known fallback - stays Synapse.
+    # The compat splitter: MAS's documented nginx split, on loopback (clients listed at
+    # clientUrl above); only login/logout/refresh deviate to MAS, and everything else -
+    # including the /.well-known fallback - stays Synapse.
     services.nginx.virtualHosts."matrix-compat" = mkIf masOn {
       listen = [
         {

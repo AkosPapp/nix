@@ -13,7 +13,6 @@ in {
     enable = mkEnableOption "Homepage dashboard";
 
     services = mkOption {
-      # freeform attrset of service definitions (user-supplied entries override defaults)
       type = lib.types.attrsOf lib.types.anything;
       default = {};
       description = "Additional services to show on the homepage dashboard";
@@ -97,8 +96,8 @@ in {
             "Services" = (
               mapAttrsToList
               (name: config: {
-                # Add default href/icon if not set by user. `enabled` is this module's
-                # control key, not homepage-dashboard's - strip it from the entry.
+                # `enabled` is this module's control key, not homepage-dashboard's -
+                # strip it from the entry.
                 ${name} =
                   if lib.isAttrs config
                   then builtins.removeAttrs config ["enabled"]
@@ -287,8 +286,7 @@ in {
       # models the gateway currently routes. That count is the gateway's whole
       # connected inventory, not anything host-local. Same pattern as grafana above:
       # a second declaration of the shared sops value, readable by the
-      # homepage-dashboard uid alone (2026-10-24 audit #5 doctrine). (Was litellm's
-      # master-key pair of blocks until phase 3, 2026-11-09.)
+      # homepage-dashboard uid alone (2026-10-24 audit #5 doctrine).
       sops.secrets."homepage/omniroute_api_key" = mkIf (!minted) {
         key = "omniroute_api_key";
         owner = "homepage-dashboard";
@@ -310,9 +308,7 @@ in {
           type = "customapi";
           url = "http://127.0.0.1:${toString config.PORTS.omniroute}/v1/models";
           headers = {
-            # The placeholder names whichever env channel feeds the key (see above):
-            # minted -> substituted from the unit environment the dotenv populated;
-            # sops -> substituted from the 0400 mount homepage reads itself.
+            # The placeholder names whichever env channel feeds the key (see above).
             Authorization = "Bearer {{${
               if minted
               then "HOMEPAGE_VAR"
@@ -373,7 +369,7 @@ in {
       # Outline is a <service>.<host> entry (traefik.services), so the catch-all block at the
       # bottom already gives it a tile with the tailnet URL as href - override both once it's
       # also on its own Funnel port (outline.nix: no path-prefix support, so it isn't a path on
-      # traefik.funnel like mdbook below).
+      # traefik.funnel like mdbook above).
       MODULES.services.homepage.services.outline = {
         href = "${config.MODULES.services.outline.url}/";
         icon = "outline.png";

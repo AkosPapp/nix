@@ -113,11 +113,9 @@ print(json.dumps(ok))
 
     for port in [22, 443, 11434]:
         check("100.126.232.60", port, True)
-    # 2026-11-14, audit #6: loki-ingest tightened to the declared pushers.
-    # 2026-11-26, hub move: hp gave up the aggregator role - akos01's fleetPushTargets
-    # now point AT akos01 itself (the hub), so hp has NO declared pushers: 8031 is closed
-    # to the whole tailnet, akos01 (a pusher elsewhere, not here) and a reader-only peer
-    # (legion5) alike.
+    # 8031 is closed to the whole tailnet: since the 2026-11-26 hub move hp has NO
+    # declared pushers (akos01's fleetPushTargets point AT akos01 itself), so both a
+    # pusher-elsewhere peer (akos01) and a reader-only peer (legion5) are rejected.
     check("100.83.255.5", 8031, False)
     check("100.126.232.60", 8031, False)
     for port in [3003, 8132]:
@@ -131,12 +129,9 @@ print(json.dumps(ok))
     check("fd7a:115c:a1e0::2", 22, True)
     check("fd7a:115c:a1e0::2", 8132, False)
     run("ip", "link", "set", "tailscale0", "name", "wt0")
-    # hp's tap set is {tailscale0, wt0} (netbird guard tap, audit 2026-11-13), so a
-    # rename to wt0 does NOT escape the policy - it stays inside the same tailnet
-    # chain: declared traffic (22 from the tailnet sshd edge) still flows, and the
-    # newly-tightened non-pushers (legion5 -> 8031, audit #6) are STILL rejected
-    # under the new name. iifname sets are evaluated per packet, so tailscale's
-    # interface juggling can't reorder its way past the jump.
+    # wt0 is in hp's tap set (audit 2026-11-13), so a rename does NOT escape the
+    # policy - same chain, same verdicts. iifname sets evaluate per packet, so
+    # interface juggling can't reorder past the jump.
     check("100.126.232.60", 22, True)
     check("100.126.232.60", 8031, False)
     print("PASS: policy is name-set evaluated per packet; VPN renames/reordering cannot bypass it")

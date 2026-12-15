@@ -16,7 +16,6 @@
     };
   };
 
-  #imports = [nixpkgs.nixosModules.readOnlyPkgs];
   config = lib.mkIf config.PROFILES.global.enable {
     MODULES = {
       networking.sshd.enable = true;
@@ -74,7 +73,6 @@
 
         PROFILE=/nix/var/nix/profiles/system
 
-        # List generations and format them nicely for fzf
         selected=$(${pkgs.nix}/bin/nix-env --list-generations --profile "$PROFILE" \
           | ${pkgs.fzf}/bin/fzf \
               --header="Select a NixOS generation to switch to" \
@@ -87,7 +85,6 @@
           exit 1
         fi
 
-        # Extract the generation number (first whitespace-separated field)
         gen_number=$(echo "$selected" | awk '{print $1}')
 
         gen_link="$PROFILE-$gen_number-link"
@@ -109,7 +106,6 @@
 
     powerManagement.cpuFreqGovernor = "performance";
 
-    # Ensure QEMU is available for emulation
     boot.binfmt.emulatedSystems = [
       "aarch64-linux"
     ];

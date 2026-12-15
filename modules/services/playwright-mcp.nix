@@ -1,28 +1,16 @@
 # Playwright MCP ("@playwright/mcp", the official Playwright MCP server; the
 # nixpkgs `playwright-mcp` package): registers a stdio server with the
-# configured browser-capable harness (omp) so a session can drive
-# a real Chromium-family browser - navigate, click, type, screenshot - in its
-# own persistent automation profile, never attached to the user's daily-driver
-# profile (logins made there survive restarts but stay out of the daily one).
-#
-# This block lived inside modules/services/opencode.nix as `mcp.playwright`
-# until 2026-11-19, when the harnesses were consolidated (omp became the only
-# interactive agent for akos) and it became a blender-mcp-style FEED: the
-# module writes the `playwright` entry through each harness module's generic
-# `mcp.servers` option, in that harness's own config dialect:
-#   omp       {type="stdio"; command; args; env;}          (omp expands ${VAR}
-#             placeholders in mcp.json at discovery - measured 2026-11-19 with
-#             a probe stdio server echoing its argv: ${HOME} arrived expanded)
-# The omp feed names the server through the STABLE /run/current-system/sw/bin
+# configured browser-capable harness (omp, via its generic mcp.servers option)
+# so a session can drive a real Chromium-family browser - navigate, click,
+# type, screenshot - in its own persistent automation profile, never attached
+# to the user's daily-driver profile (logins made there survive restarts but
+# stay out of the daily one).
+# The feed names the server through the STABLE /run/current-system/sw/bin
 # profile (the package lands there via environment.systemPackages below), NOT
 # an inline store path: mcp.json is user-writable and survives a GC'd
-# generation, so a baked store path is a time bomb (2026-11-28). The other
-# dialects (pi/codex/amp/etc, disabled fleet-wide since the 2026-11-19
-# consolidation) still carry the inline store path from the original opencode
-# implementation - a NixOS-rewritten config, never user-written, so the
-# expiry risk is one switch away at worst there.
+# generation, so a baked store path is a time bomb (measured 2026-11-28).
 #
-# The omp feed has a load-order precondition, and this module enforces it:
+# The feed has a load-order precondition, and this module enforces it:
 # while omp's native browser prelude is callable (browser.enabled, the
 # default), omp QUIETLY DROPS any recognized browser-automation MCP server at
 # config load - name `playwright`, the @playwright/mcp package pattern
@@ -52,21 +40,17 @@
   # The active system profile's bin dir: a STABLE path (survives switches and
   # GC, readable by ordinary user processes; herdr's units already ship this
   # PATH spelling). The server binary and the browser both live behind it, so
-  # nothing in the rendered mcp.json names a /nix/store path - a literal store
-  # path baked into a user-writable config file silently breaks when the
-  # generation that rooted it is collected (measured 2026-11-28: the brave +
-  # playwright-mcp store paths in legion5's mcp.json outlived their gen only
-  # by luck of retention; an update GC would kill the server exactly like the
-  # 2026-11-26 office_mcp.py GC incident in agent-documents.nix).
+  # nothing in the rendered mcp.json names a /nix/store path (the time-bomb
+  # rationale is in the header; cf. the 2026-11-26 office_mcp.py GC incident
+  # in agent-documents.nix).
   systemBin = "/run/current-system/sw/bin";
 
   # Shared playwright-mcp CLI flags; only the --user-data-dir value differs
-  # per dialect (each harness's HOME-substitution spelling). --browser
-  # chromium is the engine for ANY Chromium-based binary handed to
-  # --executable-path (Brave here). --caps vision,pdf (0.0.83+): coordinates
-  # on screenshots for vision-based clicking, and browser_pdf_save - the
-  # capabilities that close the gap to ChatGPT's browser use (added with the
-  # version bump 2026-11-20; the flags did not exist at 0.0.69).
+  # (each harness's HOME-substitution spelling). --browser chromium is the
+  # engine for ANY Chromium-based binary handed to --executable-path (Brave
+  # here). --caps vision,pdf (0.0.83+): coordinates on screenshots for
+  # vision-based clicking, and browser_pdf_save (the flags did not exist at
+  # 0.0.69).
   commonArgs = [
     "--browser"
     "chromium"
@@ -136,7 +120,7 @@ in {
         "--headless"
         "--isolated"
       ];
-      description = "Extra playwright-mcp CLI flags, appended verbatim to the rendered command in every dialect.";
+      description = "Extra playwright-mcp CLI flags, appended verbatim to the rendered command.";
     };
 
     requestTimeoutMs = mkOption {

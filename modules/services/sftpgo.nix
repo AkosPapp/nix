@@ -79,13 +79,11 @@ in {
       enable = true;
 
       settings = {
-        # Data directory
         data_provider = {
           driver = "sqlite";
           name = "${config.services.sftpgo.dataDir}/sftpgo.db";
         };
 
-        # WebDAV configuration
         webdavd = {
           bindings =
             [
@@ -105,7 +103,6 @@ in {
             ];
         };
 
-        # Admin UI (optional but useful)
         httpd = {
           bindings = [
             {
@@ -115,7 +112,6 @@ in {
           ];
         };
 
-        # Optional: Disable other protocols if you only want WebDAV
         sftpd.bindings = [];
         ftpd.bindings = [];
       };

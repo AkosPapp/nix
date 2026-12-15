@@ -32,8 +32,7 @@
         add)
           [ "$#" -eq 5 ] || usage
           sleep 1
-          # Stale attach (if any) under this id, then a fresh claim. If the device is
-          # already attached under a different id, device_add just fails harmlessly.
+          # Already attached under a different id? device_add just fails harmlessly.
           MON_CMD="device_del $id
       device_add usb-host,id=$id,vendorid=0x$4,productid=0x$5"
           ;;

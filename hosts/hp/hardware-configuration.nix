@@ -28,7 +28,6 @@
   hardware.cpu.amd.updateMicrocode =
     lib.mkDefault config.hardware.enableRedistributableFirmware;
 
-  # Ryzen SMU driver for fan control and temperature monitoring
   boot.extraModulePackages = with config.boot.kernelPackages; [ryzen-smu];
   boot.kernelModules = ["ryzen_smu"];
 

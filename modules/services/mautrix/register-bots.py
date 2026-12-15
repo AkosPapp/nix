@@ -43,7 +43,7 @@ def fix_dm_flags(token, bot_id):
 
     The bridge only treats a room as its management DM when the bot's own m.room.member event
     carries is_direct (a real invite carries it; an AS-forced join does not). Without it the
-    bot sits in the room and silently drops every command. Rewriting the bot's join event with
+    bot sits in the room and silently drops every command; rewriting the bot's join event with
     the flag through the appservice token makes the bridge adopt the room on the spot.
     """
     for room_id in api("GET", "/_matrix/client/v3/joined_rooms", token, {"user_id": bot_id}).get("joined_rooms", []):

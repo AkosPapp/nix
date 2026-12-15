@@ -29,7 +29,7 @@
  *
  * Session hold on/off: `/codex-usage on|off` toggles whether THIS session
  * waits; `off` also cancels a wait that is currently held. The colored usage
- * bar keeps working either way (and keeps working on non-codex models).
+ * bar keeps working either way.
  *
  * Data source preference (both need the omniroute key to carry the
  * `self:account-quota` scope — the fleet grants it nix-side via
@@ -275,10 +275,9 @@ async function fetchQuota(ep: Endpoint, preferConnectionId?: string): Promise<Qu
 	}
 
 	/**
-	 * Every codex account's 5h window from one live snapshot (the pacing path
+	 * Every codex account's 5h window from one live snapshot: the pacing path
 	 * keeps only the pinned/most-used account; the wall needs ALL of them to
-	 * find the soonest real reset — the gateway's own retryAfter is computed
-	 * from its CACHED quota state and lags window rotation).
+	 * find the soonest real reset (Quota-WALL paragraph in the header).
 	 */
 	async function fetchCodexWindows(ep: Endpoint | null): Promise<{ soonest: number; anyHeadroom: boolean } | null> {
 		if (!ep) return null;
@@ -312,14 +311,12 @@ async function fetchQuota(ep: Endpoint, preferConnectionId?: string): Promise<Qu
 				}
 				if (!windows.length) continue;
 				const now = Date.now();
-				// Only future windows are usable signals. A closed window (e.g.
-				// a free account whose upstream fetch stopped rotating) is
-				// stale data: quotaFromEntry rejects it on the pacing path and
-				// the wall path must not claim headroom from it either.
-				// Headroom means used < 50% — clearly usable under ANY
-				// plausible gateway threshold config, so "wall + headroom"
-				// really means the router's cache lags (its own noQuotaFloor
-				// is 50%); a 73% account may be perfectly walled per policy.
+				// Only future windows count: a closed window is stale data the
+				// pacing path already rejects, and must not fake headroom here.
+				// Headroom means used < 50% — clearly usable under ANY plausible
+				// gateway threshold config, so "wall + headroom" means the
+				// router's cache lags (its noQuotaFloor is 50%); a 73% account
+				// may be perfectly walled per policy.
 				const future = windows.filter(w => w.resetAt > now);
 				return {
 					soonest: future.length ? Math.min(...future.map(w => w.resetAt)) : Infinity,
@@ -416,28 +413,23 @@ export default function (pi: ExtensionAPI) {
 	let routedForModel: string | undefined;
 	let samples: { t: number; used: number }[] = [];
 	let pacedMsTotal = 0;
-	// Session hold on/off (`/codex-usage on|off`). Module-scope state: the
-	// factory re-runs for every (sub)session of the process but the module
-	// itself is evaluated once, so the operator's toggle is inherited by
-	// subagents spawned after it, and `off` also cancels a live hold via the
-	// pending-resolve below. CODEX_GATE_HOLD=off starts a process off.
+	// Module-scope state: the factory re-runs for every (sub)session of the
+	// process but the module itself is evaluated once, so the operator's
+	// `/codex-usage off` toggle is inherited by subagents spawned after it.
+	// CODEX_GATE_HOLD=off starts a process off.
 	let holdEnabled = process.env.CODEX_GATE_HOLD !== "off";
 	let cancelHold: (() => void) | undefined;
 	// Recent per-tool wall times, so a slow tool is not paced twice.
 	const durations = new Map<string, number>();
 	const running = new Map<string, number>();
 	const statusKey = "codex-gate";
-	// Quota-wall recovery state (see header): when a turn ENDS on OmniRoute's
-	// "all accounts reached configured quota threshold" 429 (omp's retry
-	// refuses waits past retry.maxDelayMs, so the saga gives up at the banner),
-	// this timer waits out the SOONEST live per-account reset and resumes.
+	// Quota-wall recovery state (see header): this timer waits out the SOONEST
+	// live per-account reset when a turn ENDS on OmniRoute's threshold 429.
 	let wallTarget = 0;
 	let wallResumesLeft = WALL_RESUMES_MAX;
 	let wallTimer: object | number | undefined;
-	// Episode bookkeeping for the cache-beat policy: a live-headroom wall is a
-	// disagreement with the router's cache, so retries ride one cache TTL from
-	// the last signal that could have refreshed it (episode start, or the last
-	// resume attempt).
+	// Cache-beat policy (see the wallArm poll): an episode's retries ride one
+	// cache TTL from the last signal that could have refreshed it.
 	let wallStartedAt = 0;
 	let lastResumeAt = 0;
 	// Catalog-blip fast mode (see header): fixed short beat, small attempt
@@ -547,12 +539,11 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/**
-	 * TUI hold for a wait longer than the inline ceiling. Dialog time is exempt
-	 * from the handler budget, so this is effectively unbounded; the operator
-	 * sees a countdown, the model sees only a slow step. "s" = the operator
-	 * asked to skip (sets a skip window); "off" = /codex-usage off released it
-	 * (no skip window — the hold stays off by the toggle itself); undefined =
-	 * the budget line was reached.
+	 * TUI hold for a wait longer than the inline ceiling (header: dialog time is
+	 * exempt from the handler budget, so it is effectively unbounded). Outcome
+	 * "skipped" = the operator pressed "s" (sets a skip window); "released" =
+	 * /codex-usage off released it (no skip window — the hold stays off by the
+	 * toggle itself); "elapsed" = the budget line was reached.
 	 */
 	async function holdOverlay(
 		ctx: ExtensionContext,
@@ -590,8 +581,8 @@ export default function (pi: ExtensionAPI) {
 					overlay: true,
 					onHandle: handle => {
 						cancelHold = () => {
-							// A close asked for while the toggle is off (the /codex-usage
-							// off handler) is a release, not a completed wait.
+							// A close asked for while the toggle is off is a
+							// release, not a completed wait.
 							if (!holdEnabled) outcome = "released";
 							handle.close();
 						};
@@ -605,18 +596,15 @@ export default function (pi: ExtensionAPI) {
 		return outcome;
 	}
 
-	/**
-	 * The whole pacing seam: idle before the tool runs, then let it run
-	 * normally. Returns nothing — no block, no context, no result edit — so the
-	 * model cannot tell a paced step from a slow one.
-	 */
+	/** Idle before the tool runs, then let it run normally; returns nothing —
+	 * no block, no context, no result edit — so the seam stays invisible. */
 	async function pace(ctx: ExtensionContext, toolName: string, modelId: string | undefined, signal?: AbortSignal): Promise<void> {
 		if (!holdEnabled) return;
 		const q = await quota(false, pinnedConnection(modelId));
 		if (!q || Date.now() - q.fetchedAt > MAX_SNAPSHOT_AGE_MS) return;
 		const p = project(q);
-		// This tool is about to consume wall time on its own; only the excess
-		// still has to be idle. The absolute target self-corrects the residue.
+		// The absolute target self-corrects the residue (header: slow tools are
+		// not slowed twice).
 		const outstanding = p.waitMs - predictedMs(toolName);
 		if (outstanding <= PAD_MS) return;
 		if (ctx.agent?.kind !== "sub" && Date.now() < skipUntil) return;
@@ -713,13 +701,10 @@ export default function (pi: ExtensionAPI) {
 			}
 			const gen = wallGen;
 			if (!wallCatalog) {
-				// The gateway's answer lags reality two ways: its 429 quotes the
-				// MIN of its CACHED resetAt (lagging window rotation), and the
-				// preflight check keeps answering from a cache that expires on a
-				// ~5min beat. So every poll re-asks the LIVE per-account windows:
-				// two accounts resetting 1h35 / 3h55 out is answered with 1h35,
-				// not the gateway's 3h55; and a wall that contradicts a live
-				// snapshot with headroom is cache-only — ride one cache beat.
+				// Re-ask the LIVE per-account windows every poll (header
+				// Quota-WALL for the two cache lags): accounts resetting
+				// 1h35/3h55 out are answered 1h35, and a wall contradicting a
+				// live snapshot with headroom is cache-only — ride one beat.
 				const w = await fetchCodexWindows(ep);
 				if (gen !== wallGen) return; // canceled (clean end / Esc) while fetching
 				if (w) {
@@ -784,9 +769,8 @@ export default function (pi: ExtensionAPI) {
 		if (event.willContinue) return; // omp's retry/fallback saga is driving
 		if (wallTarget !== 0) return; // an episode is already running
 		if (hitCatalog) {
-			// Fast mode: no window waiting — the refusal is a per-request
-			// connection-pick artifact (or a momentary catalog blip on the
-			// picked account), both answered by an immediate re-pick.
+			// Fast mode (header CATALOG-BLIP): no window waiting, an immediate
+			// re-pick answers both causes.
 			lastCatalogModel = errorMsg!.match(/The '([^']+)' model/)?.[1];
 			wallCatalog = true;
 			catalogAttemptsLeft = CATALOG_RESUMES_MAX;

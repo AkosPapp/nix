@@ -1,15 +1,11 @@
-# Token-gated curl|bash installers on the public Funnel: the endpoint formerly riding
-# the Paseo cockpit (/install/<token>/<name>.sh), kept as its own module because the
-# Paseo hub was retired fleet-wide on 2026-11-11 while the installers' doctrine was not
-# - an off-tailnet Linux/macOS box gets the fleet's config for a tool by running one
-# command whose URL secret is the auth, and no key ever enters the Nix store: the
-# stored templates carry $VAR placeholders that envsubst fills from sops at render
-# time (the retired implementation's mechanism, kept verbatim).
-#
-# What the Paseo version ALSO did - the cockpit page, the pairing-link registry, the
-# relay - belonged to Paseo, not to this endpoint; consumers here register plain
-# scripts and the runbook documents the commands. The first consumer is the omp
-# bootstrap (MODULES.services.omp.bootstrap).
+# Token-gated curl|bash installers on the public Funnel (/install/<token>/<name>.sh).
+# Standalone module since the Paseo hub that hosted them was retired fleet-wide
+# 2026-11-11; the endpoint's doctrine survives: an off-tailnet Linux/macOS box gets the
+# fleet's config for a tool by running one command whose URL secret is the auth, and no
+# key ever enters the Nix store - the stored templates carry $VAR placeholders that
+# envsubst fills from sops at render time. Consumers register plain scripts and the
+# runbook documents the commands; the first consumer is the omp bootstrap
+# (MODULES.services.omp.bootstrap).
 #
 # Serving shape: a tiny nginx vhost on loopback serves ${webDir}/install/ with
 # autoindex off, so a wrong or missing token never names an existing directory (404);
@@ -45,9 +41,9 @@
   );
 
   # writeShellScript (not a wrapper the unit sources): the SECRETS arrive via the unit's
-  # own `set -a; . env` (sops-nix restartUnits gives the boot ordering), matching the
-  # retired render unit, because a pre-253 PID1 right after activation silently ignores
-  # EnvironmentFile= (measured 2026-10-26).
+  # own `set -a; . env` (sops-nix restartUnits gives the boot ordering), because a
+  # pre-253 PID1 right after activation silently ignores EnvironmentFile=
+  # (measured 2026-10-26).
   render = pkgs.writeShellScript "bootstrap-installers-render" ''
     set -euo pipefail
     umask 027
@@ -114,10 +110,9 @@
             name = n;
             header = builtins.replaceStrings ["-"] ["_"] p.header;
             # "$" + name, NOT "$$..." or a brace form: the nix indented-string lexer
-            # turns any of those into a literal, and the FIRST deploy rendered
-            # `2133167{cfg.mintProxy.tokenVar}` into the ACL - bash $$ (the render's
-            # PID!) + braces. Measured on hp 2026-11-15; the installer's
-            # mintTokenDefault had to be built the same way.
+            # turns those into literals - the first deploy rendered the render's PID
+            # plus a literal brace reference into the ACL (measured on hp 2026-11-15).
+            # The installer's mintTokenDefault had to be built the same way.
             var = "$" + p.tokenVar;
           })
           cfg.proxies))}
@@ -144,7 +139,7 @@ in {
       on the Traefik Funnel origin (nginx on loopback, autoindex off - a wrong token
       never names an existing directory). Consumers register scripts via `scripts`;
       secrets arrive via `apiKeys` and are envsubst'd from sops at render time, so no
-      key enters the Nix store (the retired Paseo cockpit's doctrine, kept verbatim).
+      key enters the Nix store.
     '';
 
     tokenSecret = mkOption {
@@ -373,11 +368,10 @@ in {
     ];
 
     # No bespoke group: the tree is served to nginx's PRIMARY group, so the worker's
-    # cached credentials always fit. (The first shape here used an installers-web group
-    # + users.users.nginx.extraGroups - dead in practice: the nginx unit's worker caches
-    # its supplementary groups at unit START, and an nginx.conf-unchanged switch never
-    # restarts nginx, so the worker kept serving 404 on a correctly-chowned tree while
-    # `id nginx` cheerfully listed the group. Measured on hp 2026-11-13.)
+    # cached credentials always fit. (An installers-web group + extraGroups failed in
+    # practice: the worker caches supplementary groups at unit START, an
+    # nginx.conf-unchanged switch never restarts nginx, so it served 404 on a
+    # correctly-chowned tree while `id nginx` listed the group. Measured hp 2026-11-13.)
     # mdbook.nix enables services.nginx itself; this flip is idempotent and the vhost
     # below is namespaced, so the two coexist on one nginx instance.
     services.nginx.enable = true;
@@ -461,13 +455,12 @@ in {
               # $VAR would envsubst into a keyless installer that only 401s on the target box.
               # Retry for ~60s (measured on hp 2026-11-14, first switch): sops-nix's template
               # rotation RESTARTS this unit mid-activation, before omniroute-seed-providers
-              # has finished booting the gateway container and minted the key - an After=
-              # orders the boot-time start, not a restart, and the failed restart rolled the
-              # whole switch back. Still loud if the file never appears. (No bash-variable
-              # names may be built by ${v} interpolation here: in a nix indented string a
-              # bare `$v` interpolates v AND `''${v}` emits literal `${v}`, so an em-dash-
-              # free "test $''${v}_ok" silently tests the WRONG name - measured on hp the
-              # same day, where such a retry script died instantly. Literal names only.)
+              # has minted the key - an After= orders the boot-time start, not a restart,
+              # and the failed restart rolled the whole switch back. Still loud if the file
+              # never appears. (No bash-variable names may be built by ${v} interpolation:
+              # in a nix indented string `''${v}` emits literal `${v}`, so "test $''${v}_ok"
+              # silently tests the WRONG name and dies instantly (same host, same day).
+              # Literal names only.)
               OMPI_FILE_KEY=""
               for _ in $(seq 1 30); do
                 OMPI_FILE_KEY="$(cat '${cfg.fileApiKeys.${v}}' 2>/dev/null || true)"

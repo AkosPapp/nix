@@ -10,9 +10,8 @@
 # derivation with the hardened structuredExtraConfig + the grafix patch, and
 # hand the result to `pkgs.linuxPackagesFor`.
 #
-# Boot semantics (deliberate): a deploy switch activates the new
-# configuration but does NOT reboot - deploy-rs/`make switch` only swaps the
-# generation, and the hardened kernel takes effect on the NEXT boot. The old
+# Boot semantics (deliberate): a switch only swaps the generation, never
+# reboots (the enable option's description is the contract). The old
 # systemd-boot generation stays selectable, so a failed hardened boot is
 # recoverable from the bootloader menu without touching ZFS pools.
 {
@@ -63,10 +62,9 @@
   # only correct opt-in is therefore build-time: this revert undoes exactly
   # that one hunk and rides in kernelPatches AFTER the grafix patch,
   # restoring vanilla semantics (default 0 = enabled, runtime sysctl tunable
-  # 0/1/2 again). Grafix's rationale for the latch is exploit-mitigation
-  # depth (io_uring is a chronic LPE playground); the 2026-11-14 owner
-  # decision accepts that trade for fleet performance - everything else in
-  # the hardened patchset stays untouched.
+  # 0/1/2 again). Grafix's rationale is exploit-mitigation depth (io_uring is
+  # a chronic LPE playground); the owner decision accepts that trade -
+  # everything else in the hardened patchset stays untouched.
   #
   # The hunks below were machine-derived, NOT hand-written: `patch -p1 -F0` of
   # the grafix io_uring hunk onto pristine v6.18.60 io_uring.c, then

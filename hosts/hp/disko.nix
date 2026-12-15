@@ -29,7 +29,6 @@
       };
     };
 
-    # additional zpool definition for the sftpgo dataset
     zpool = {
       zroot = {
         type = "zpool";
@@ -68,7 +67,6 @@
             mountpoint = "/var/lib/pgdump";
             mountOptions = ["defaults" "nofail"];
           };
-          # create a nested dataset named persist/hp/sftpgo
           "persist/hp/sftpgo" = {
             type = "zfs_fs";
             mountpoint = "/var/lib/sftpgo";

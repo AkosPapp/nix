@@ -17,12 +17,6 @@
 # edge: the Suricata taps watch tailscale0 and the public loopback entry points, not the
 # netbird wire (same scoping as the tuvpn/datalab tunnels, which dial TU over tun0).
 #
-# DNS/cert: a traefik.services entry whose KEY contains a dot (e.g.
-# "ultra-trainer.r4uai01") already emits the dnsmasq address= for the full name and the
-# Host() router - the zone is authoritative for everything under .hp, so no
-# dns.aliases entry is needed. step-ca wildcards are label-perfect, so the module adds
-# the one-level-deeper wildcard ("*.r4uai01.hp") to the CA allow-list itself.
-#
 # Robot-side manual step (unmanaged hosts; this comment + the tunnel entry are the
 # registry, same doctrine as users/herdr-mobile.pub on apapp's authorized_keys;
 # APPLIED on r4uai01 2026-11-13):
@@ -149,8 +143,9 @@ in {
       )
       cfg.tunnels;
 
-    # hostOf on a dotted service key yields the deep name directly (dns.nix address= and
-    # the router Host() both derive from it) - the whole publication is this one map.
+    # A dotted service key is the whole publication: dns.nix's address= and the
+    # router Host() both derive from hostOf, and the zone is authoritative for
+    # everything under .hp, so no dns.aliases entry is needed.
     MODULES.networking.traefik.services =
       lib.mapAttrs' (
         _: t: lib.nameValuePair t.subdomain "127.0.0.1:${toString t.port}"

@@ -1,4 +1,3 @@
-;; defsrc is still necessary
 (defcfg
   process-unmapped-keys yes
 )
@@ -15,14 +14,13 @@
 
 (defalias
   escctrl (tap-hold 100 100 esc lctl)
-  ;; Ctrl+Caps toggles the home row mods (either physical Ctrl). The switch runs at
-  ;; press: with Ctrl held it persistently layer-switches between base and hrm-off,
-  ;; keyed on the active layer; otherwise caps keeps its tap=esc / hold=ctrl
-  ;; behaviour untouched. (input real ...) reads physical defsrc inputs, so caps' own
-  ;; ctrl OUTPUT never counts as the combo.
-  ;; Pitfall (legion5 2026-11-05): do NOT use layer-toggle here - in kanata it is
-  ;; merely an alias for layer-while-held (momentary), so the "toggle" reverted the
-  ;; instant caps was released and nothing appeared to happen.
+  ;; Ctrl+Caps toggles the home row mods (either physical Ctrl): with Ctrl held it
+  ;; persistently layer-switches between base and hrm-off; otherwise caps keeps its
+  ;; tap=esc / hold=ctrl behaviour. (input real ...) reads physical defsrc inputs, so
+  ;; caps' own ctrl OUTPUT never counts as the combo.
+  ;; Pitfall (legion5 2026-11-05): do NOT use layer-toggle here - it is merely an alias
+  ;; for layer-while-held (momentary), so the "toggle" reverted the instant caps was
+  ;; released.
   hrm-toggle (switch
     ((and (layer hrm-off) (or (input real lctl) (input real rctl)))) (layer-switch base) break
     ((and (layer base) (or (input real lctl) (input real rctl)))) (layer-switch hrm-off) break

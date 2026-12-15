@@ -4,19 +4,17 @@
 // CommonJS from .obsidian/plugins/<id>/main.js directly, and `obsidian` + `electron`
 // are provided by the app at runtime (never bundled).
 //
-// Why a thin remote client and not local embeddings: the vault IS the syncthing
-// share, hp embeds each note ONCE through the fleet gateway, and every device
-// queries that one index. No per-device model, no per-device index, no re-embed
-// storm from the laptop and phone each maintaining their own (the exact failure
-// mode the plugin-route was chosen over). Only the query text leaves the device,
-// to your own FutureLab GPUs via OmniRoute - the same boundary mnemopi draws.
+// Why a thin remote client and not local embeddings: hp embeds each note ONCE through
+// the fleet gateway and every device queries that one index - no per-device model, no
+// re-embed storm from laptop and phone each maintaining their own. Only the query text
+// leaves the device, to your own FutureLab GPUs via OmniRoute.
 //
-// Auth: the server's /search gate accepts a token-free call from loopback but
-// requires X-Vault-Token for anything arriving through Traefik. Obsidian dials
-// https://vault-search.hp over the tailnet, so the token IS sent. It is stored in
-// this plugin's data.json INSIDE <vault>/.obsidian/ - which the Syncthing share
-// excludes (hosts/legion5 ignorePatterns ["/.obsidian"]), so it never syncs to
-// another device, and it is not the gateway key (a separate revocable gate).
+// Auth: the server's /search gate is token-free from loopback but requires
+// X-Vault-Token for anything arriving through Traefik, so Obsidian (dialing
+// https://vault-search.hp over the tailnet) always sends it. The token lives in this
+// plugin's data.json INSIDE <vault>/.obsidian/ - which the Syncthing share excludes
+// (hosts/legion5 ignorePatterns ["/.obsidian"]) - and is a revocable gate, not the
+// gateway key.
 "use strict";
 
 const obsidian = require("obsidian");
@@ -111,12 +109,11 @@ module.exports = class VaultSearchPlugin extends Plugin {
     class SearchModal extends SuggestModal {
       getSuggestions(query) {
         if (!query || query.trim().length < 2) return [];
-        // ONE in-flight query per modal, debounced: SuggestModal re-fires this
-        // on every keystroke, and a gateway embedding round trip per character
-        // both spams the fleet endpoint and (with cancellation) churns window
-        // frames - the 1.15.1 main-process webRequest gate crashes on detached
-        // frames (uncaught "reading 'origin'", Obsidian forum 2026-12-06). The
-        // newest keystroke wins; stale answers are dropped by sequence number.
+        // Debounced, one in-flight query: a gateway embedding round trip per keystroke
+        // spams the fleet endpoint and churns window frames - the 1.15.1 main-process
+        // webRequest gate crashes on detached frames (uncaught "reading 'origin'",
+        // Obsidian forum 2026-12-06). Newest keystroke wins; stale answers are dropped
+        // by sequence number.
         if (this._pending && this._pending.query === query) return this._pending.promise;
         const seq = (this._seq = (this._seq || 0) + 1);
         const promise = new Promise((resolve) => {
@@ -254,7 +251,7 @@ class VaultSearchSettingTab extends PluginSettingTab {
       );
     new Setting(containerEl)
       .setName("Gate token")
-      .setDesc("X-Vault-Token (sops: vault-search/token). Kept in this device's vault config, which Syncthing does not sync.")
+      .setDesc("X-Vault-Token (sops: vault-search/token). Lives in this device's data.json, which Syncthing does not sync.")
       .addText((t) => {
         t.setPlaceholder("token").setValue(this.plugin.settings.token).onChange(async (v) => {
           this.plugin.settings.token = v;

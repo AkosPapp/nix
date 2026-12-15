@@ -3,9 +3,9 @@
 #   client   (cfg.enable)              - the interactive wofi helper + sudo rules. Lives on the
 #                                        desktop (legion5) and stays the fastest path while
 #                                        physically on/near campus. With viaHost set, the
-#                                        SINGLE "TU VPN" wofi entry is tuvpn-menu: it offers
-#                                        both paths, and every selection tears down BOTH
-#                                        (local openconnect + the remote unit + accept-routes)
+#                                        SINGLE "TU VPN" wofi entry is tuvpn-menu: every
+#                                        selection tears down BOTH paths (local
+#                                        openconnect + the remote unit + accept-routes)
 #                                        before connecting the chosen one, so exactly one
 #                                        path is ever live.
 #   server   (server.enable)           - openconnect as a root systemd unit + the transit
@@ -25,10 +25,10 @@
 # (account's) VPN address. hp's OWN traffic never enters the tunnel: profile 1_TU_getunnelt is
 # split (no default route), and only the TU prefixes are advertised to the tailnet.
 #
-# Lifecycle was born ON-DEMAND (the toggle drives the service; server.startAtBoot=false
-# by default): the tunnel exists only while someone is using it, so the account's fixed VPN
-# address is not held 24/7. That makes two ordering rules load-bearing, and the toggle
-# implements both: start hp's unit BEFORE accepting routes (never advertise dead routes ->
+# The tunnel is ON-DEMAND (the toggle drives the service; server.startAtBoot=false by
+# default): it exists only while someone uses it, so the account's fixed VPN address is
+# not held 24/7. Two ordering rules are therefore load-bearing, and the toggle has both:
+# start hp's unit BEFORE accepting routes (never advertise dead routes ->
 # blackhole), and drop routes BEFORE stopping it. The unit's ExecStartPost gates `systemctl
 # start`'s return on "tunnel up AND routes advertised", and ExecStopPost always retracts the
 # advertisement, so the script can stay sequential.
@@ -58,7 +58,7 @@
   # ------------------------------------------------------------------ client --------------
   # The profile may be passed as $1 (tuvpn-menu's non-interactive path: then openconnect
   # --backgrounds and the script returns with the dial's exit code, so the menu can notify
-  # and close instead of owning a foreground VPN forever). No argument keeps the original
+  # and close instead of owning a foreground VPN forever). No argument keeps the
   # interactive wofi picker for terminal/desktop use.
   tuvpn-connect = pkgs.writeShellScriptBin "tuvpn-connect" ''
     set -euo pipefail
@@ -123,13 +123,11 @@
   '';
 
   # ------------------------------------------------------------------ icon ----------------
-  # TU VPN neon logo, background removed at the source (modules/networking/tuvpn.png):
-  # the white corners and the dark square around the disc are flood-keyed transparent,
-  # the disc's own dark interior stays (it is part of the logo). makeDesktopItem's `icon` is just the Icon= string,
-  # so it gets an ABSOLUTE store path - a themed name would need a desktop-file-utils
-  # cache refresh nothing guarantees, a path always resolves. Multi-size hicolor tree
-  # because the master is 512px and shrinking it per size keeps small menus crisp;
-  # no .ico - freedesktop menus never read it (user request 2026-11-06).
+  # TU VPN neon logo (background pre-removed at the source, modules/networking/tuvpn.png).
+  # makeDesktopItem's `icon` is just the Icon= string, so it gets an ABSOLUTE store path -
+  # a themed name would need a desktop-file-utils cache refresh nothing guarantees, a path
+  # always resolves. Multi-size hicolor tree because the master is 512px and shrinking it
+  # per size keeps small menus crisp; no .ico - freedesktop menus never read it.
   tuvpn-icon =
     pkgs.runCommand "tuvpn-icon" {
       src = ./tuvpn.png;
@@ -162,9 +160,8 @@
     nixosConfigurations.${cfg.viaHost} or {}
   );
   viaIP = viaTarget.config.MODULES.networking.tailscale.hostIP or null;
-  # (host keys live in the fleet's neutral owner, MODULES.networking.sshClient.hostKeys -
-  # modules/networking/ssh-client.nix - since 2026-11-09, so the herdr machine catalog reads
-  # the same fact without importing tuvpn.)
+  # (Host keys live in the fleet's neutral owner, modules/networking/ssh-client.nix, so the
+  # herdr machine catalog reads the same fact without importing tuvpn.)
   viaHostKeys = viaTarget.config.MODULES.networking.sshClient.hostKeys or [];
   # Same cross-flake read as viaIP/viaHostKeys: the toggle script must bake from the
   # target's config WHICH prefixes to look for in the local routing table (see ENABLED)
@@ -177,9 +174,10 @@
     set -uo pipefail
 
     TS="${tsBin}/bin/tailscale"
-    # The host key comes from the declaratively-pinned /etc file (server.hostKeys on the
-    # target), NOT from any user's known_hosts - the toggle runs from the desktop menu on a
-    # box where nobody has ever interactively ssh'd to the tailnet IP, and BatchMode answers
+    # The host key comes from the declaratively-pinned /etc file (the target's
+    # MODULES.networking.sshClient.hostKeys), NOT from any user's known_hosts - the
+    # toggle runs from the desktop menu on a box where nobody has ever interactively
+    # ssh'd to the tailnet IP, and BatchMode answers
     # "are you sure you want to continue connecting?" with exactly one "Host key
     # verification failed". GlobalKnownHostsFile is neutralised for the same reason:
     # deterministic auth or a clear error, never a per-host-state surprise.
@@ -301,30 +299,25 @@
     esac
   '';
 
-  # (The old tuvpn-via-<host>-menu and its desktop entry were replaced 2026-11-06 by the
-  # single tuvpn-menu below, which owns both paths; tuvpn-connect lost its own desktop
-  # entry for the same reason - one "TU VPN" launcher, not three that fight each other.)
-
   # ------------------------------------------------------------- combined menu -------------
-  # One wofi entry holding BOTH paths (direct openconnect and via-<host> transit), added
-  # 2026-11-06 because juggling two desktop entries kept leaving the other mode half-live:
-  # a direct tunnel running while accept-routes pointed at hp blackholed nothing only by
-  # luck (the local tun stole the default-ish TU routes first), and nobody remembered
-  # which knob was up. Contract: EVERY selection tears down BOTH modes first
-  # (killall openconnect + tuvpn-via off), then connects the chosen one - so exactly
-  # one path is ever active, and "Disconnect" is the same teardown with nothing after.
-  # Local connects run openconnect --background (tuvpn-connect's non-interactive $1
-  # mode) so the menu can report the result via notify and exit; a foreground VPN
-  # would pin a phantom terminal forever with terminal=false. tuvpn-menu itself takes
-  # the choice as $1 too, which makes the contract scriptable (and testable).
+  # One wofi entry holding BOTH paths (direct openconnect and via-<host> transit): juggling
+  # two desktop entries kept leaving the other mode half-live, with a direct tunnel and
+  # accept-routes pointing at hp blackholing nothing only by luck - the local tun stole the
+  # default-ish TU routes first (legion5 2026-11-06).
+  # Contract: EVERY selection tears down BOTH modes first (killall openconnect +
+  # tuvpn-via off), then connects the chosen one - so exactly one path is ever active, and
+  # "Disconnect" is the same teardown with nothing after. Local connects run openconnect
+  # --background (tuvpn-connect's non-interactive $1 mode) so the menu can report the
+  # result via notify and exit; a foreground VPN would pin a phantom terminal forever with
+  # terminal=false. The menu takes the choice as $1 too, which makes the contract
+  # scriptable (and testable).
   tuvpn-menu = pkgs.writeShellScriptBin "tuvpn-menu" ''
             set -uo pipefail
 
             CONNECT="${tuvpn-connect}/bin/tuvpn-connect"
             VIA="${tuvpn-via}/bin/tuvpn-via-${cfg.viaHost}"
 
-            # $1 skips wofi with the exact menu label - the same script drives terminal use and
-            # testing, and wofi stays the interactive default.
+            # $1 skips wofi with the exact menu label; wofi stays the interactive default.
             CHOICE="''${1:-}"
             if [ -z "$CHOICE" ]; then
               CHOICE=$(printf "1_TU_getunnelt (direct)\n2_Alles_getunnelt (direct)\nVia ${cfg.viaHost} (tailnet transit)\nStatus\nDisconnect\n" | \
@@ -341,8 +334,7 @@
             # Every branch sets ICON+LINE (and BODY only when there is something left to
             # say). Emoji carry the color: quickshell's notification daemon ignores markup,
             # and \033 codes render as garbage - a colored dot is the only "color" that is
-            # guaranteed to survive to the screen. Body is ONE short line; the old format
-            # stacked status prose three deep for information nobody acts on.
+            # guaranteed to survive to the screen. Body is ONE short line.
             case "$CHOICE" in
               *" (direct)")
                 PROFILE="''${CHOICE% (direct)}"
@@ -708,8 +700,6 @@ in {
             '';
           };
         };
-        # (hostKeys moved here? NO - moved out: peers pin this host's keys via
-        # MODULES.networking.sshClient.hostKeys, modules/networking/ssh-client.nix.)
       };
     };
   };
@@ -798,9 +788,7 @@ in {
 
       # Exact-command rules (the repo's sudo pattern): the tailscaled socket is root-only,
       # so flipping accept-routes goes through sudo; the toggle script calls precisely
-      # these argument spellings. (The old `tailscale status --json` rule died with the
-      # SecondaryRoutes probe - the kernel routing table replaced it and needs no sudo,
-      # 2026-11-06.)
+      # these argument spellings.
       security.sudo.extraRules = [
         {
           users = ["akos"];

@@ -76,7 +76,6 @@ in {
     nixpkgs.overlays = [inputs.microvm.overlays.default];
 
     microvm = {
-      # /var/lib/microvm - per-VM console sockets, taps, disks (state dirs)
       stateDir = "/var/lib/microvm";
       host = {
         enable = true;

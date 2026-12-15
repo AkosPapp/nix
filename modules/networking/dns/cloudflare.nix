@@ -27,8 +27,7 @@
   # CNAME from the account certificate (`cloudflared tunnel login`'s cert.pem), so the whole
   # public-DNS story is driven by the same credential as the tunnel - no separate API token.
   # The cert is staged to a temp file and passed via TUNNEL_ORIGIN_CERT, since cloudflared's
-  # built-in search paths are fixed. Runs as a oneshot on boot and whenever its own
-  # (generated) script changes, so the zone converges on the declared records.
+  # built-in search paths are fixed.
   dnsSync = pkgs.writeShellScript "cloudflare-dns-sync" ''
     set -u
     PATH="${lib.makeBinPath [pkgs.cloudflared pkgs.coreutils]}"
@@ -51,8 +50,7 @@
       # RemainAfterExit, so `systemctl start` waits for it - a single transient WAN/DNS
       # blip ("lookup api.cloudflare.com: no such host", measured hp 2026-11-13 14:17)
       # used to exit 1, fail the unit's job, and ROLL BACK an otherwise healthy switch.
-      # Three tries with a minute between covers the blip; a sustained outage still
-      # fails loudly, which is the point.
+      # A sustained outage still fails loudly after the three tries, which is the point.
       ok=0
       for try in 1 2 3; do
         if TUNNEL_ORIGIN_CERT="$conf/cert.pem" cloudflared tunnel route dns --overwrite-dns \
@@ -248,9 +246,8 @@ in {
         lib.mkForce "${config.services.cloudflared.package}/bin/cloudflared tunnel --config=${
           pkgs.writeText "cloudflared-${cfg.tunnel.name}.yml" tunnelConfig
         } --no-autoupdate run";
-      # The metrics server (Prometheus format, scraped by prometheus.nix) is pinned to
-      # PORTS.cloudflaredMetrics via the config's `metrics` key above - cloudflared's own
-      # default is the different port 20241, so never rely on it.
+      # The metrics server (Prometheus format, scraped by prometheus.nix) is pinned via the
+      # config's `metrics` key above.
     };
 
     systemd.services.cloudflare-dns-sync = {

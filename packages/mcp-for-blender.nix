@@ -40,7 +40,6 @@ python3.pkgs.buildPythonApplication rec {
   ];
 
   dependencies = with python3.pkgs; [
-    # 26.11: top-level mcp is 2.x (fastmcp gone); this server pins mcp<2.
     mcp_1
     httpx
   ];

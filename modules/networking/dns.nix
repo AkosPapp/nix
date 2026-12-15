@@ -32,8 +32,7 @@ in {
         DNS only: no listener, no router, no Traefik entry. The use case is an ssh client
         that keys its saved hosts by hostname and so cannot hold one host twice under one
         name - the phone reaches hp's second terminal account as `datalab.hp`, the same
-        sshd and the same IP as `hp`/`hermes.hp` (2026-11-11; the rationale outlived the
-        pairing pages it was first written for - retired 2026-11-14, audit #9).
+        sshd and the same IP as `hp`/`hermes.hp` (2026-11-11, audit #9).
       '';
     };
   };

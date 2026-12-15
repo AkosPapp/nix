@@ -1,15 +1,12 @@
 # shellcheck shell=bash
-# ===========================================================================
-#  paseo-machine doctor.sh -- the check that catches the failure that actually
-#  happened, instead of reporting "Done."
+# paseo-machine doctor.sh
 #
-#  Sourced (never executed) by install.sh and by the standalone paseo-doctor
-#  entry point; expects lib.sh to be loaded first.
+# Sourced (never executed) by install.sh and by the standalone paseo-doctor
+# entry point; expects lib.sh to be loaded first.
 #
-#  Exit status: 0 everything green, 1 at least one FAIL, 2 usage error.
-#  A FAIL always prints the recovery command, because "prefix looks hollow" is
-#  only fixable if the operator is told where to look.
-# ===========================================================================
+# Exit status: 0 everything green, 1 at least one FAIL, 2 usage error.
+# A FAIL always prints the recovery command: "prefix looks hollow" is only
+# fixable if the operator is told where to look.
 
 PSI_DOC_PREFIX=""
 PSI_DOC_HOME="${PASEO_HOME:-$HOME/.paseo}"
@@ -20,8 +17,8 @@ PSI_DOC_MODE="all"        # all | offline | live-only
 PSI_DOC_JSON=0
 PSI_DOC_QUIET=0
 # Escape hatch for airgapped verification: comma-separated check names to skip
-# (relay, linger, terminal). The installer never sets it - on a machine that is
-# supposed to reach the hub, a skipped check is a lie you tell yourself.
+# (relay, linger, terminal). The installer never sets it; semantics in the
+# usage text below.
 PSI_DOC_SKIP="${PASEO_DOCTOR_SKIP:-}"
 PSI_DOC_GROUPS=""
 PSI_DOC_RESULTS=""
@@ -76,10 +73,9 @@ psi_doc_add() { # psi_doc_add <status> <group> <name> <detail>
       printf '%sFAIL%s %-9s %s\n' "$PSI_C_ERR" "$PSI_C_RESET" "$grp:" "$name" >&2
       [ -n "$detail" ] && printf '          %s\n' "$detail" >&2
       ;;
-    # Human output goes to stderr, JSON to stdout. The installer captures the stdout of
-    # the handoff wrapper to show the log tail on failure - which swallowed 2.5 minutes
-    # of doctor results in exactly the run where they mattered most, because the per-check
-    # lines were printing to the same stream.
+    # Human output goes to stderr, JSON to stdout: the installer captures this
+    # stream's stdout for the failure log tail, so per-check lines on stdout get
+    # swallowed there (measured: 2.5 minutes of results lost that way).
     warn) printf '%swarn%s  %-9s %s%s%s\n' "$PSI_C_WARN" "$PSI_C_RESET" "$grp:" "$name" "$PSI_C_DIM" "${detail:+ - $detail}$PSI_C_RESET" >&2 ;;
     ok)   [ "$PSI_DOC_JSON" = 1 ] || [ "$PSI_DOC_QUIET" = 1 ] || printf 'ok      %-9s %s\n' "$grp:" "$name" >&2 ;;
   esac
@@ -113,8 +109,8 @@ psi_doc_parse() {
       prefix|assets|native|service|terminal|path|secrets)
         PSI_DOC_GROUPS="$PSI_DOC_GROUPS $1"; shift ;;
       all)
-        # "paseo-doctor all" is the natural spelling, and the installer used it - refusing
-        # it failed a complete live run. Empty PSI_DOC_GROUPS already means "everything".
+        # "all" is the natural spelling and the installer uses it. Empty
+        # PSI_DOC_GROUPS already means "everything".
         PSI_DOC_GROUPS=""; shift ;;
       *) printf 'paseo-doctor: unknown argument: %s (checks are: prefix assets native service terminal path secrets, or "all" for everything)\n' "$1" >&2; psi_doc_usage >&2; return 2 ;;
     esac
@@ -151,11 +147,9 @@ psi_pi_root()   { printf '%s/lib/node_modules/%s\n' "$PSI_DOC_PREFIX" "${PSI_PI_
 
 # version of an installed npm package (empty when absent/hollow)
 psi_pkg_version() {
-  # NOTE: these must stay separate statements. `local root="$1" f="$root/package.json"`
-  # looks harmless but bash declares *all* the locals before assigning any of them, so
-  # $root is unset at that point and, under `set -u`, the whole function aborts and
-  # returns empty. That silently made every version comparison in the doctor report
-  # "package.json says none" and fail a perfectly good install.
+  # Must stay separate statements: bash declares all locals before assigning any, so
+  # `local root="$1" f="$root/package.json"` reads an unset $root and aborts the
+  # function under `set -u` - which silently failed every version check once.
   local root="$1"
   local f="$root/package.json"
   [ -r "$f" ] || return 1
@@ -240,7 +234,7 @@ psi_doc_prefix() {
   fi
 
   # Harness client. Reinstall-on-every-run is a product requirement, so a stale
-  # or missing pi is a FAIL, not a shrug.
+  # or missing pi is a FAIL.
   local pir piv
   pir="$(psi_pi_root)"
   if [ -r "$pir/package.json" ]; then
@@ -299,14 +293,12 @@ psi_doc_assets() {
   else
     psi_doc_add fail assets "cli entry" "$(psi_cli_root)/dist/index.js missing"
   fi
-  # Every file above can exist and the daemon can still fail to start. <prefix>/bin/paseo
-  # is a symlink into the package and does `import("../dist/index.js")`, resolved relative
-  # to the *realpath*. Flatten that symlink - `cp -rL`, a Docker COPY without --link, an
-  # rsync with -L, a tarball built with `tar -h` - and the file is still present, still
-  # executable, still passes every static check, and the daemon dies at startup:
-  #   ERR_MODULE_NOT_FOUND <prefix>/dist/index.js
-  # Seen while building an offline bundle for testing, which is exactly the kind of thing
-  # a runbook is for. So: execute it. Nothing else catches this class.
+  # Every file above can exist and the daemon can still fail to start: bin/paseo is a
+  # symlink into the package and does `import("../dist/index.js")` relative to the
+  # *realpath*. Flattening it (cp -rL, Docker COPY without --link, rsync -L, tar -h)
+  # leaves a present, executable file that passes every static check while the daemon
+  # dies at startup with ERR_MODULE_NOT_FOUND <prefix>/dist/index.js (seen building an
+  # offline test bundle). So: execute it. Nothing else catches this class.
   local bin="$PSI_DOC_PREFIX/bin/paseo" tgt resolved ver
   local psi_tmp; psi_tmp="$(mktemp "${TMPDIR:-/tmp}/paseo-doctor-cli.XXXXXX")" || return 0
   trap 'rm -f "\$psi_tmp"' RETURN
@@ -325,11 +317,10 @@ psi_doc_assets() {
            psi_doc_add fail assets "bin/paseo resolves" "dangling symlink -> $tgt"
          fi ;;
     esac
-    # Run it for real. Three things matter and my first attempt got one wrong:
-    # take the EXIT STATUS (a crash prints a stack trace that contains "Node.js v24.21.0",
-    # which a bare version regex happily accepts as "a version" - a false green on the
-    # exact case the check exists for), read only STDOUT, and compare against the version
-    # in package.json so a prefix wired to a different tree is caught too.
+    # Three things matter: take the EXIT STATUS (a crash's stack trace contains
+    # "Node.js v24.21.0", which a bare version regex accepts - false green on the
+    # exact case this check exists for), read only STDOUT, and compare against
+    # package.json's version so a prefix wired to a different tree is caught too.
     local out="$psi_tmp.cli" rc=0 exp
     if timeout 30 "$bin" --version >"$out" 2>&1; then rc=0; else rc=$?; fi
     ver="$(head -1 "$out" 2>/dev/null | tr -d '\r' | sed -n 's/^[[:space:]]*\([0-9][0-9A-Za-z.+-]*\)[[:space:]]*$/\1/p')"
@@ -366,10 +357,9 @@ psi_doc_assets() {
 # ---------------------------------------------------------------------------
 psi_doc_native() {
   local root; root="$(psi_cli_root)"
-  # Nothing was found by psi_doc_resolve_prefix. Without this guard every path below
-  # collapses to the root filesystem ("/lib/node_modules/@getpaseo/cli"), the `cd` fails,
-  # and the operator got a raw "line 1728: cd: ... No such file or directory" per module
-  # instead of one readable FAIL - with an empty "does not load: " detail on top.
+  # Without this guard an empty prefix collapses every path below to
+  # "/lib/node_modules/@getpaseo/cli", the `cd` fails, and each module prints a raw
+  # cd error instead of one readable FAIL.
   if [ -z "$PSI_DOC_PREFIX" ]; then
     psi_doc_add fail native "native bindings" "no install prefix to inspect - fix the prefix check above first"
     return 0
@@ -455,8 +445,8 @@ psi_doc_service() {
     psi_doc_add fail service "GET /api/health" "no 200/ok from http://$host:$port/api/health"
   fi
 
-  # Relay state: the old gate checked only loopback health and then *claimed* the
-  # box was talking to the relay. Assert it from the daemon's own view.
+  # Relay state: loopback health proves nothing about the relay; assert it from
+  # the daemon's own view.
   local st json daemonver relay
   st="$(psi_paseo daemon status --json 2>/dev/null)"
   json="$(printf '%s' "$st" | psi_json_get 'j')"
@@ -601,8 +591,7 @@ psi_doc_terminal() {
 }
 
 # ---------------------------------------------------------------------------
-# group: path - the env file used to carry the invoking shell's whole PATH plus
-# NixOS paths on an Ubuntu box, with duplicates.
+# group: path - duplicates and stale entries in the env file's PATH.
 # ---------------------------------------------------------------------------
 psi_doc_path() {
   local envf="$PSI_DOC_HOME/env"
@@ -652,8 +641,8 @@ psi_doc_secrets() {
   else
     psi_doc_add ok secrets "secret file modes" "no secret-bearing file is group/world readable"
   fi
-  # The generated installer used to ship the model key, the hub enrollment token
-  # and the daemon password in plaintext. Assert none of them are on disk here.
+  # The generated installer once shipped model keys, enrollment tokens and the
+  # daemon password in plaintext; assert none of them sit world-readable on disk.
   local hit="" f2 m2
   # Zero matches is the normal, healthy answer here - and `grep` exits 1 for it. Under
   # `set -Eeuo pipefail` that aborts the doctor mid-check and prints the whole pipeline

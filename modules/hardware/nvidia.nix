@@ -12,7 +12,6 @@
     };
   };
   config = lib.mkIf config.MODULES.hardware.nvidia.enable {
-    # See also https://nixos.wiki/wiki/Nvidia
     boot.initrd.kernelModules = ["nvidia"];
     boot.extraModulePackages = [config.hardware.nvidia.package];
 

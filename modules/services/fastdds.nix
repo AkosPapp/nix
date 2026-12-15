@@ -27,9 +27,8 @@
           "--user=65534:65534"
           "--cap-drop=ALL"
           "--security-opt=no-new-privileges"
-          "--network=host" # Use host networking for discovery
+          "--network=host" # discovery must answer on the host's interfaces
         ];
-        # Start FastDDS discovery server on all interfaces
         cmd = [
           "/opt/ros/humble/bin/fastdds"
           "discovery"

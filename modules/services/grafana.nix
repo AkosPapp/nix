@@ -21,11 +21,10 @@
     ${pkgs.curl}/bin/curl -s -u "$AUTH" "$GRAFANA_URL/api/search?type=dash-db" | \
     ${pkgs.jq}/bin/jq -r '.[] | "\(.uid)\t\(.folderTitle // "")"' | \
     while IFS=$'\t' read -r uid folder; do
-      # dashboards with no real folder come back with an empty folderTitle - they belong at the
-      # provisioner's own root, *not* in a "General" subfolder: "General" is Grafana's reserved
-      # pseudo-folder name for exactly this case, and foldersFromFilesStructure refuses to create
-      # a real folder with that name ("A folder with that name already exists"), which aborts
-      # provisioning for every dashboard, not just this one.
+      # Unfoldered dashboards come back with an empty folderTitle and belong at the
+      # provisioner's root, NOT a "General" subfolder: that name is Grafana's reserved
+      # pseudo-folder, foldersFromFilesStructure refuses to create it ("A folder with that
+      # name already exists"), and that aborts provisioning for EVERY dashboard.
       if [ -n "$folder" ]; then
         mkdir -p "$OUT_DIR/$folder"
         target="$OUT_DIR/$folder/$uid.json"
@@ -46,9 +45,8 @@ in {
       type = types.str;
       default = "/var/lib/grafana-dashboards";
       description = ''
-        Directory Grafana provisions dashboards from. Synced via Syncthing to every other
-        machine that also enables Grafana, so dropping a dashboard JSON file here (or editing
-        one) propagates everywhere automatically.
+        Directory Grafana provisions dashboards from. Syncthing-synced to every other
+        Grafana host, so dropping or editing a dashboard JSON here propagates everywhere.
       '';
     };
 
@@ -57,14 +55,13 @@ in {
       default = {};
       example = literalExpression ''{ "fleet-ids.json" = ../../dashboards/ids.json; }'';
       description = ''
-        Git-provisioned dashboards: name -> store path of a dashboard JSON. Rendered into
-        /etc/grafana-fleet-dashboards and served by a second (read-only) file provider,
-        so fleet dashboards are reviewed and versioned like modules instead of drifting
-        through the Syncthing-synced `dashboardsDir`. Concern-owner modules contribute
-        here (the IDS board from service-graph, the edge board from traefik). NOTE: the
-        JSONs live in the top-level dashboards/ dir, NOT under modules/ - the flake
-        auto-imports EVERY file under modules/ as a NixOS module (module_files glob), so
-        a .json there gets `import`ed as Nix and fails the whole eval.
+        Git-provisioned dashboards: name -> store path of a dashboard JSON, rendered into
+        /etc/grafana-fleet-dashboards and served by a second (read-only) file provider, so
+        fleet boards are reviewed and versioned instead of drifting through the Syncthing
+        `dashboardsDir`. Concern-owner modules contribute here (IDS board from
+        service-graph, edge board from traefik). NOTE: the JSONs live in top-level
+        dashboards/, NOT modules/ - the flake auto-imports EVERY file under modules/ as a
+        NixOS module, so a .json there gets `import`ed as Nix and fails the whole eval.
       '';
     };
 
@@ -73,9 +70,9 @@ in {
       default = "/var/lib/grafana-dashboards/system-overview-v1.json";
       example = "/var/lib/grafana-dashboards/system-overview-v1.json";
       description = ''
-        Absolute path to a dashboard JSON file (e.g. one already provisioned under
-        `dashboardsDir`, from `grafana-export-dashboards`) to use as Grafana's home/default
-        dashboard, instead of the built-in welcome page. Leave null to use Grafana's default.
+        Absolute path to a dashboard JSON (e.g. one provisioned under `dashboardsDir`) to
+        use as Grafana's home dashboard instead of the built-in welcome page. Null keeps
+        Grafana's default.
       '';
     };
   };
@@ -117,11 +114,10 @@ in {
           {
             name = "Prometheus";
             type = "prometheus";
-            # Deliberately NO uid pin: existing rows were provisioned without one, and
-            # changing the uid key would orphan the live row (dashboards break). Fleet
-            # dashboards therefore reference prometheus by TYPE ({"type":"prometheus"}),
-            # which resolves to this isDefault row; loki/loki-fleet are uid-pinned and
-            # referenced by uid.
+            # Deliberately NO uid pin: existing rows were provisioned without one and
+            # changing it would orphan the live row (dashboards break). Fleet dashboards
+            # therefore reference prometheus by TYPE, which resolves to this isDefault
+            # row; loki/loki-fleet are uid-pinned and referenced by uid.
             access = "proxy";
             url = "http://127.0.0.1:${toString config.PORTS.prometheus}";
             isDefault = true;
@@ -162,11 +158,9 @@ in {
       };
     };
 
-    # world-readable so the grafana user can read files regardless of which uid Syncthing writes as.
-    # The .stfolder marker rides along (same fix + reason as prometheus.nix's rulesDir): Syncthing
-    # only creates the marker in dirs it creates itself, so a tmpfiles-pre-created share on a NEW
-    # grafana host would sit "folder marker missing" forever (measured on legion5's rulesDir
-    # 2026-11-30).
+    # World-readable so grafana can read files whatever uid Syncthing writes as. The
+    # .stfolder marker rides along for the same reason as prometheus.nix's rulesDir
+    # (legion5 2026-11-30: a tmpfiles-pre-created share never gets the marker and never syncs).
     systemd.tmpfiles.rules = [
       "d ${cfg.dashboardsDir} 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"
       "d ${cfg.dashboardsDir}/.stfolder 0755 ${config.services.syncthing.user} ${config.services.syncthing.group} - -"
@@ -188,7 +182,6 @@ in {
     # Syncthing. Needs to read the admin_password secret, so run as root (or grafana).
     environment.systemPackages = [exportDashboards];
 
-    # Sync this machine's dashboards with every other machine that also enables Grafana
     MODULES.services.syncthing.enable = true;
     MODULES.services.syncthing.shares = [cfg.dashboardsDir];
 

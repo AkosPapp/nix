@@ -28,7 +28,7 @@
       gatewayName = mkOption {
         type = types.str;
         default = name;
-        description = "The name on the wire for the fleet gateway (OmniRoute) front - by default the catalogue key itself. (Was litellmName until phase 3, 2026-11-09.)";
+        description = "The name on the wire for the fleet gateway (OmniRoute) front - by default the catalogue key itself.";
       };
 
       directName = mkOption {
@@ -123,11 +123,10 @@ in {
       type = types.attrsOf (types.submodule modelSubmodule);
       default = {
         # The fleet's interactive model: FutureLab's Aqueduct gateway (self-hosted at
-        # https://futurelab.robo4you.at), reached either through the fleet gateway's
-        # ("futurelab/..." on OmniRoute, since phase 3 2026-11-09; LiteLLM's wildcard
-        # before that) or at Aqueduct directly (the bare id - the prefix only exists in
-        # the gateway's spelling). vLLM-served, so thinking rides the
-        # chat_template_kwargs dialect both fronts pass through unchanged.
+        # https://futurelab.robo4you.at), reached either through the fleet gateway
+        # ("futurelab/..." on OmniRoute) or at Aqueduct directly (the bare id - the
+        # prefix only exists in the gateway's spelling). vLLM-served, so thinking
+        # rides the chat_template_kwargs dialect both fronts pass through unchanged.
         "futurelab/qwen3.8-flash-next" = {
           directName = "qwen3.8-flash-next";
           contextLength = 524288;
@@ -157,9 +156,8 @@ in {
         # top-level reasoning_effort field (the cx/*-low..max suffixed aliases
         # route off the same rows server-side), NOT the qwen chat-template
         # kwargs - omp would otherwise send effort where the backend ignores it.
-        # Costs are USD/Mtok (input, output, cache_read = the row's cached,
-        # cache_write = cache_creation); the subscription bills zero locally but
-        # the numbers gate omp's model_cost_guard.
+        # The subscription bills zero locally but the cost rows gate omp's
+        # model_cost_guard.
         "codex/gpt-6.2-sol" = {
           directName = null;
           contextLength = 500000;
@@ -332,13 +330,12 @@ in {
         };
         # The fleet's embedding model (omp/mnemopi's memory vectors, the vault
         # search index): vLLM-served behind Aqueduct, reached ONLY through the
-        # gateway ("futurelab/qwen3-embedding-4b" on OmniRoute). directName is
-        # deliberately null even though the same Aqueduct front answers the
-        # bare id: every harness renders the static futurelab provider's model
-        # list from `directName != null` rows, and an embedding model in that
-        # list is a chat picker that dies on the first message. Consumers that
-        # embed (omp.nix's mnemopi block, MODULES.services.vaultSearch) name
-        # the gateway spelling directly.
+        # gateway. directName is deliberately null even though the same Aqueduct
+        # front answers the bare id: every harness renders the static futurelab
+        # provider's model list from `directName != null` rows, and an embedding
+        # model in that list is a chat picker that dies on the first message.
+        # Consumers that embed (omp.nix's mnemopi block,
+        # MODULES.services.vaultSearch) name the gateway spelling directly.
         "futurelab/qwen3-embedding-4b" = {
           directName = null;
           contextLength = 32768;

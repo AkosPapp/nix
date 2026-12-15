@@ -39,7 +39,7 @@ in {
         container is down and Becca (Trilium's in-memory cache) cannot clobber it. It seeds
         once: the row `triliumNixSeeded` marks the instance as handled, so edits made in the
         UI after the first start survive reboots (delete that options row to let it seed
-        again). (Was `litellm` until phase 3, 2026-11-09.)
+        again).
 
         The key goes into document.db in plain text (that is how Trilium stores provider
         keys), so anything that can read the data dir gets it - a dedicated inference key

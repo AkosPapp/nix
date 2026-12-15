@@ -52,8 +52,7 @@
             type = "zfs_fs";
             mountpoint = "/home/akos";
           };
-          # Job scratch, and the point of it is where it ISN'T: a sibling of persist/, not a
-          # child. legion5's snapshot/replication scope (hosts/legion5/default.nix, PLAN §4.1-4.2)
+          # Job scratch: a sibling of persist/, not a child. legion5's snapshot/replication scope (hosts/legion5/default.nix, PLAN §4.1-4.2)
           # is zroot/root + zroot/persist/legion5, so a top-level dataset falls outside both with
           # no exclusion rule to maintain - and multi-GB training/inference scratch stays out of
           # the hourly snaps and off the wire to hp. The other half of the reason: /tmp on this

@@ -1,7 +1,6 @@
-# PLAN.md §4 - ZFS snapshot/backup plan on znapzend (the plan text proposed sanoid+syncoid,
-# but the user decision wins: "no i chose znapzend, i already use it it can be easily
-# configured through nix" - one naming scheme, one daemon; legion5 has run this service
-# productively for a year).
+# PLAN.md §4 - ZFS snapshot/backup on znapzend (the plan text proposed sanoid+syncoid; the
+# decision went to znapzend - one naming scheme, one daemon, configured through nix;
+# legion5 has run this service productively for a year).
 #
 # Three-copy layering (§4.1): L1 = local znap_* snapshots on every host; L2 = hp pushes
 # zroot/persist/hp to akos01 over Tailscale (znapzend daemon lives on the SOURCE and prunes
@@ -449,10 +448,9 @@ in {
     })
 
     # ---- Destination side of a push (§4.1 L2) ------------------------------------------------
-    # The receiving host opts in here; the source stays on plain jobs/sshKeySecret. One-way
-    # replication trust, scoped: the source's public key is pinned to the forced command above
-    # (znapzendShell), so a stolen source key can only run replica-shaped `zfs` verbs under
-    # acceptPush.datasetPrefix - no shell, no forwarding, nothing outside the replica.
+    # The source's public key is pinned to the forced command above (znapzendShell):
+    # one-way replication trust, scoped to the replica (see the acceptPush option docs
+    # for which side configures what).
     (mkIf cfg.acceptPush.enable {
       assertions = [
         {

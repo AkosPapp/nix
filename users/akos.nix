@@ -42,7 +42,6 @@
       icu
       curl
       libunwind
-      # add more here if you see "error loading shared library" for something specific
     ];
 
     users.users.akos = {
@@ -108,56 +107,43 @@
       system.pipewire.enable = true;
       security.sops.enable = true;
       # The coding-agent harness set for this user consolidated onto omp ALONE
-      # (owner ask 2026-11-19): opencode, pi, kilo, cline, codex, claude-code and
-      # amp are retired here. The modules stay (hp has run omp for root since the
-      # 2026-11-27 opencode replacement, and
-      # blender-mcp feeds every still-enabled harness through the generic
-      # mcp.servers options), and herdr gates its per-harness config syncs on each
-      # module's `enable`, so the retired ones drop out there automatically. omp
-      # covers the whole job: same gateway catalogue and sops keys, modelRoles
-      # pin, MCP servers, fallback chains. To bring a harness back, re-add its
-      # enable block (git history carries the exact pins and rationale comments).
+      # (2026-11-19): opencode, pi, kilo, cline, codex, claude-code and amp are
+      # retired here; herdr gates its per-harness config syncs on each module's
+      # `enable`, so the retired ones drop out automatically. To bring a harness
+      # back, re-add its enable block (git history carries the exact pins and
+      # rationale comments).
       # oh-my-pi (pi's fork, `omp`): the same gateway pair through ITS native
       # models.yml - built-in discovery replaces pi's extension (openai-models-list
       # reads omniroute's /v1/models), keys stay out of the store the same way
       # (OMPI_<NAME>_API_KEY env exports by the module's omp wrapper), and the
       # default model is pinned through a PI_CONFIG_FILES settings overlay so
       # omp does not boot on "first model with a valid key" (pi.nix doctrine).
-      # 2026-12-10 (owner ask): the default is the module's gateway-route pin
-      # (omniroute/futurelab/qwen3.8-flash-next) on EVERY host - this box
-      # included - so the 2026-12-01 flip to the direct futurelab provider is
-      # reverted: sessions pay the gateway hop to ride its cap, keys and call
-      # logs uniformly. The direct provider stays configured (the fallback
-      # below names it), and futurelab remains reachable directly for whatever
-      # is not a chat session (mnemopi's embeddings go through the gateway too,
-      # via omnirouteMemory). The 2026-12-01 storm this pin was born from is
-      # what the watchdog + the retry section now ride out.
+      # The default is the module's gateway-route pin (omniroute/futurelab/
+      # qwen3.8-flash-next) on EVERY host (owner call 2026-12-10): sessions pay
+      # the gateway hop to ride its cap, keys and call logs uniformly. The
+      # direct futurelab provider stays configured (the fallback below names
+      # it) and reachable for whatever is not a chat session; mnemopi's
+      # embeddings go through the gateway too, via omnirouteMemory.
       services.omp = {
         enable = true;
         users = ["akos"];
         omnirouteMemory.enable = true;
         # Only the Codex route keeps a net: a codex 429/wall degrades to the
-        # qwen model through the gateway. The qwen3.8 GATEWAY route's direct
-        # fallback was removed 2026-12-10 (owner ask): a stalled gateway should
-        # surface as such, not silently re-route the primary model around the
-        # cap, keys and call logs the gateway hop exists to provide.
+        # qwen model through the gateway. The qwen3.8 GATEWAY route gets NO
+        # direct fallback on purpose (2026-12-10, owner ask): a stalled gateway
+        # should surface as such, not silently re-route the primary model
+        # around the cap, keys and call logs the gateway hop exists to provide.
         fallbackChains."omniroute/codex/gpt-6.1-sol" = ["futurelab/qwen3.8-flash-next"];
       };
       # The document/office capability (modules/services/agent-documents.nix):
-      # the office CLI set + pinned python env (docx/xlsx/pdfdo/md2office/
-      # soffice/doc2md, the `python`+`office-python` shims) system-wide, the
-      # fleet pdf/docx/xlsx/documents skills symlinked into ~/.omp/agent/skills
-      # (omp's native user-skills root - verified against omp 18.18.9), and a
-      # stdio `documents` MCP server in omp's managed mcp.json. This is the
-      # ChatGPT-documents parity layer for omp: create/edit/inspect PDF, Word,
-      # Excel without an Office install.
+      # office CLIs + skills + the `documents` MCP for omp, all wired by the
+      # module - see it for the full surface.
       services.agentDocuments.enable = true;
-      # Blender MCP: registers the mcp-for-blender stdio server with every
-      # enabled harness (the omp one, since the 2026-11-19 consolidation) and keeps the
-      # matching Blender add-on installed + enabled here, where blender is
-      # installed (cad block below). Off on hosts without the akos user, so
-      # the "blender installed" precondition holds by construction.
-      # See modules/services/blender-mcp.nix.
+      # Blender MCP (modules/services/blender-mcp.nix): registers the
+      # mcp-for-blender server with every enabled harness and keeps the add-on
+      # installed here, where blender is installed (cad block below). Off on
+      # hosts without the akos user, so the "blender installed" precondition
+      # holds by construction.
       services.blenderMcp = {
         enable = true;
         users = ["akos"];
@@ -183,9 +169,8 @@
       # symlinks point at GC-able store paths - packages are the fix.
       jq
       sqlite
-      # omp is installed and configured by MODULES.services.omp (the one
-      # interactive harness for this user since 2026-11-19); the retired
-      # harnesses' packages left the profile with their enable blocks.
+      # omp is deliberately absent: MODULES.services.omp installs and
+      # configures it.
       httm
       mpv
       fd
@@ -277,11 +262,10 @@
       pkgs-unstable.vscode
       pkgs-unstable.zed-editor
       pkgs-unstable.github-copilot-cli
-      # claude-code itself stays OUT of this list: while MODULES.services.
-      # claudeCode was enabled (until the 2026-11-19 harness consolidation) it
-      # shipped a bin/claude WRAPPER (gateway env exports) and a plain package
-      # here would have shadowed it (home profile precedes the system one).
-      # The acp adapter/monitor ride on top of whatever claude is on PATH.
+      # claude-code stays OUT of this list: if MODULES.services.claudeCode is
+      # ever re-enabled it ships a bin/claude WRAPPER (gateway env exports) and
+      # a plain package here would shadow it (home profile precedes the system
+      # one). The acp adapter/monitor ride on top of whatever claude is on PATH.
       pkgs-unstable.claude-agent-acp
       pkgs-unstable.claude-monitor
       pkgs-unstable.cursor-cli
@@ -320,10 +304,9 @@
       # works here - point Element straight at it. Same fix applies to any other Electron app
       # that shows the dialog: override with commandLineArgs "--password-store=gnome-libsecret".
       (element-desktop.override {commandLineArgs = "--password-store=gnome-libsecret";})
-      # Joplin retired fleet-wide 2026-11-26 (owner ask): the hp server, its WebDAV /joplin
-      # sync target and this desktop client are all gone; the notes job lives in the Obsidian
-      # vault synced by Syncthing. History (Trilium-vs-Joplin comparison, the WebDAV target
-      # story and the pkgs-unstable pin reason) is in git and in hosts/hp/default.nix.
+      # Do not re-add joplin: retired fleet-wide 2026-11-26 (its sync target too);
+      # the notes job lives in the Obsidian vault synced by Syncthing. History in
+      # git and hosts/hp/default.nix.
       logseq
       obsidian
       onlyoffice-desktopeditors
@@ -361,7 +344,6 @@
       krita
     ];
 
-    # perf
     boot.extraModulePackages = [pkgs.perf];
 
     # qemu

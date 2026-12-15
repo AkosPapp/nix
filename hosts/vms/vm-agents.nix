@@ -43,7 +43,6 @@
     firecracker.driveIoEngine = "Sync";
     mem = 1024; # MB - the §6 budget rows start conservative; LIMITS counts VMs later
     vcpu = 2;
-    # Firecracker is the explicit choice from the review (not qemu):
     hypervisor = "firecracker";
     socket = "/run/microvm/${config.networking.hostName}.sock";
     interfaces = [
@@ -77,7 +76,7 @@
 
   services.tailscale.enable = true;
 
-  # coroot-node-agent, package build. The fleet module's agent is the nixpkgs-unstable package
+  # The fleet module's agent is the nixpkgs-unstable package
   # (paired with the 1.27.x server), but guests never receive pkgs-unstable (flake.nix nulls it),
   # so this inline unit uses the stable package (26.11: 1.38.2); the server accepts older agents
   # and marks the node's version in the UI. Bump by checking it against the server on akos01.

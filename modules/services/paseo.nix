@@ -91,8 +91,8 @@
       };
     }));
 
-  # One-line model entries, matching the compact style of the heredocs below. $MODEL_ID stays a
-  # shell placeholder: the installer learns the model from the hub, it does not hard-code it.
+  # One-line model entries. $MODEL_ID stays a shell placeholder: the installer
+  # learns the model from the hub, it does not hard-code it.
   piModelJson =
     "{"
     + lib.concatStringsSep ", " (
@@ -1401,11 +1401,10 @@ in {
     };
 
     # What the installers bake into the harnesses they configure (pi's models.json, opencode's
-    # opencode.json). Before this, those scripts carried FutureLab's URL and key and every installed
-    # machine was a direct client of that upstream; going through the gateway instead means one
-    # place to mint/revoke keys, meter spend and switch models, and the machines themselves never
-    # change. Defaults match MODULES.services.paseo-machine on legion5, so a scripted machine and a
-    # NixOS-declared one present the same provider id and model to their user.
+    # opencode.json). Model traffic rides the OmniRoute gateway: one place to mint/revoke keys,
+    # meter spend and switch models while the installed machines never change. Defaults match
+    # MODULES.services.paseo-machine on legion5, so a scripted machine and a NixOS-declared one
+    # present the same provider id and model to their user.
     model = {
       baseUrl = mkOption {
         type = types.str;
@@ -1635,11 +1634,9 @@ in {
     ];
 
     # --- Secrets --------------------------------------------------------------------------------
-    # The daemon/relay units read their secret directly from its file (the wrappers run as the
-    # service user, so the file carries that user's group). sops.secrets also handles
-    # restart-on-rotation via restartUnits. (systemd EnvironmentFiles= deliberately avoided: the
-    # PID1 that starts these units after an activation may predate systemd 253 and would
-    # silently ignore the key.)
+    # The daemon/relay units read their secret directly from its file via their wrapper scripts
+    # (rationale, including why not EnvironmentFiles=, at relayStart/daemonStart). sops.secrets
+    # handles restart-on-rotation via restartUnits.
     sops.secrets = {
       "paseo/daemon_password" = {
         path = "/run/secrets/paseo-daemon_password";
@@ -1826,8 +1823,7 @@ in {
       wantedBy = ["multi-user.target"];
       after = ["paseo-pair.service" "paseo-daemon.service"];
       requires = ["paseo-pair.service"];
-      # No RemainAfterExit: the 30s re-render timer needs the unit to go inactive after each
-      # pass (OnUnitInactiveSec).
+      # No RemainAfterExit — see the timer's OnUnitInactiveSec note below.
       serviceConfig = {
         Type = "oneshot";
       };

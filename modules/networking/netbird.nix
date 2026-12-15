@@ -1,7 +1,6 @@
-# Shared NetBird client policy. DNS belongs to split-dns/dnsmasq, never to
-# NetBird's resolver manager (legion5's existing policy, extended to hp
-# 2026-11-10). Enrollment and network selections persist in /var/lib/netbird;
-# identities/setup keys are never put into the Nix store.
+# Shared NetBird client policy. DNS belongs to split-dns/dnsmasq, never to NetBird's
+# resolver manager (fleet rule since 2026-11-10). Enrollment and network selections
+# persist in /var/lib/netbird; identities/setup keys are never put into the Nix store.
 {
   config,
   lib,

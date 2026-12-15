@@ -13,10 +13,9 @@
 # root (kilo, bwrap, seccomp helpers), which fetchzip refuses outright, and
 # a raw-file hash is verifiable against upstream's own
 # https://github.com/Kilo-Org/kilocode/releases/download/v<vers>/kilo-cli-SHA256SUMS
-# (kilo-linux-x64.tar.gz = 4c08aa46...de08 for v7.8.27, verified against upstream's
-# SHA256SUMS 2026-11-09; the previous 7.8.18 asset was 503561fb...c02a, checked
-# 2026-11-05). Bump by swapping the tag + re-hashing the release asset and
-# `kilo --version`-checking the binary still runs (verified 7.8.18 on legion5 2026-11-05).
+# (kilo-linux-x64.tar.gz for v7.8.27 verified against upstream's SHA256SUMS
+# 2026-11-09). Bump by swapping the tag + re-hashing the release asset and
+# `kilo --version`-checking the binary still runs.
 stdenv.mkDerivation (finalAttrs: {
   pname = "kilo-cli";
   version = "7.8.27";

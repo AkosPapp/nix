@@ -535,8 +535,7 @@ async def read_rooms_since(
     except (TypeError, ValueError):
         return json.dumps({"error": "max_pages_per_room and max_body_chars must be integers"})
 
-    # Room -> session with the same priority read_messages uses: admin first (its Element shares
-    # keys with it, so its copies decrypt), the bot only for rooms the admin is not in.
+    # Room -> session with the same priority read_messages uses (admin first; see SESSIONS).
     membership, unavailable = {}, []
     for session in SESSIONS:
         try:
@@ -653,10 +652,10 @@ async def fetch_media(
     """Download a file/image/video/audio upload (an mxc:// URL) into the Hermes workspace.
 
     Pass the `url` exactly as a media message's dict gave it, plus the message's `body` as
-    `filename` and the message's `mimetype` (hints; safe fallbacks apply, the extension is kept). If the message carries a `file` field, pass it
-    through unchanged If the message carries a `file` field, pass it
-    through unchanged — that is the AES-CTR key material this tool uses to decrypt attachments
-    from end-to-end-encrypted rooms; downloads work in unencrypted rooms without it. dest_dir
+    `filename` and the message's `mimetype` (hints; safe fallbacks apply, the extension is kept).
+    If the message carries a `file` field, pass it through unchanged — that is the AES-CTR key
+    material this tool uses to decrypt attachments from end-to-end-encrypted rooms; downloads
+    work in unencrypted rooms without it. dest_dir
     must be inside /var/lib/hermes/workspace/ (created if missing). Returns
     {"path": ..., "filename": ..., "size": ..., "decrypted": bool} on success or {"error": ...}
     (old media may already be purged server-side) — check the error, never assume a file landed.

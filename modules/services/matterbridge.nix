@@ -10,9 +10,8 @@
   matrix = config.MODULES.services.matrix;
   synapseUnit = config.services.matrix-synapse.serviceUnit;
 
-  # Mattermost credentials: either the full user account (Login/Password - bridged posts then
-  # come from that account, what Akos wants: "log into mattermost from the bridge") or a
-  # personal access token if password login gets blocked by MFA/SSO. Exactly one (assertion).
+  # Exactly one (asserted): Login/Password - bridged posts then come from the
+  # account itself, the owner's ask - or a personal access token.
   authMode =
     if cfg.tokenSecret != null
     then "token"
@@ -158,7 +157,7 @@ in {
       configPath = "/var/lib/matterbridge/matterbridge.toml";
     };
 
-    # The nixpkgs unit is bare (user/group/restart only); extend like the mautrix bridges.
+    # The nixpkgs unit is bare (user/group/restart only).
     # StateDirectory gives /var/lib/matterbridge, where the generator below drops the
     # rendered config (contains passwords: 0600 owned by the service user, never the store -
     # services.matterbridge.configFile would put them world-readable into the nix store).

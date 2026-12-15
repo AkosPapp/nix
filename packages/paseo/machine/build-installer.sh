@@ -26,9 +26,8 @@ REL=""
 SECRETS_FILE=""
 declare -a SUBS=()
 
-# Refuse to emit a script that leaks a secret. This is the guard that was missing
-# when the hub used to substitute the model API key into a script it served to
-# anyone holding the URL.
+# Refuse to emit a script that leaks a secret - the guard that was missing when the
+# hub served an installer with the model API key baked in to anyone holding the URL.
 LEAK_RE='(sk-[A-Za-z0-9]{20,}|PASEO_MODEL_API_KEY=[A-Za-z0-9]|PASEO_(HUB_TOKEN|ENROLLMENT_TOKEN|DAEMON_PASSWORD)[[:space:]]*=[[:space:]]*[^@[:space:]])'
 
 die() { printf 'build-installer: %s\n' "$*" >&2; exit 1; }
@@ -69,13 +68,10 @@ done
 # ---------------------------------------------------------------------------
 # --secrets-file: extra build-time substitution values from a KEY=value file.
 #
-# Documented as "read ONLY at build time", which until now it was: the flag was
-# parsed and thrown away, so every offline/bundle build that passed it silently got
-# the DEFAULTED endpoints instead of the values it asked for. A value that reaches
-# this list ends up *inside* the installer the hub serves, so the file is held to the
-# same rules as the command line: mode 0600, only PASEO_* build tokens, and never a
-# credential-shaped key - that is the exact leak the gate at the bottom of this
-# script exists to catch, and it must not have a door of its own.
+# A value that reaches the substitution list ends up *inside* the installer the hub
+# serves, so the file is held to the same rules as the command line: mode 0600, only
+# PASEO_* build tokens, and never a credential-shaped key - the leak gate at the
+# bottom of this script must not have a door of its own.
 # ---------------------------------------------------------------------------
 if [ -n "$SECRETS_FILE" ]; then
   [ -r "$SECRETS_FILE" ] || die "--secrets-file: cannot read $SECRETS_FILE"
@@ -132,13 +128,12 @@ awk -v here="$HERE" '
       if (system("test -r " path) != 0) path = here "/" rest ".in"
       if (system("test -r " path) != 0) { print "MISSING " here "/" rest "[.in]"; exit 1 }
       print "    # ---- template " rest " ----"
-      # The bookkeeping line goes BEFORE the here-doc. Emitting it after the template
-      # body landed it *inside* the file, so the rendered config.json ended with a shell
-      # assignment and was no longer valid JSON - caught only because the daemon refused
-      # to answer the health gate.
+      # The bookkeeping line goes BEFORE the here-doc: after the body it lands *inside*
+      # the file, and the rendered config.json ends with a shell assignment (invalid
+      # JSON, caught only at the health gate of the daemon).
       # Guarded append: psi_embed_templates runs several times per install (dry run,
-      # transaction), and an unconditional append listed every template twice in the
-      # "embedded templates:" line the operator reads while debugging a bad build.
+      # transaction); an unconditional append double-lists every template in the
+      # "embedded templates:" line read while debugging a bad build.
       print "    case \" $PSI_EMBEDDED_TEMPLATES \" in *\" " base " \"*) ;; *) PSI_EMBEDDED_TEMPLATES=\"$PSI_EMBEDDED_TEMPLATES " base "\" ;; esac"
       print "    cat >\"$PSI_SETUP/templates/" base "\" <<\"PSI_TPL_EOF\""
       while ((("cat " path) | getline line) > 0) print line
@@ -152,9 +147,8 @@ awk -v here="$HERE" '
   { print }
 ' "$HERE/install.sh" > "$work/spliced.sh" || die "splicing failed"
 
-# The here-doc above is emitted *inside* a function body: psi_embed_templates.
-# Wrap the raw splice by hoisting those blocks is fragile; instead the marker form
-# in install.sh already sits inside such a function. Verify the result parses.
+# Markers splice inside a function body (psi_embed_templates), so a broken block is a
+# parse error - verify before substituting.
 if ! bash -n "$work/spliced.sh" 2>"$work/err"; then
   log "spliced script does not parse:"
   cat "$work/err" >&2

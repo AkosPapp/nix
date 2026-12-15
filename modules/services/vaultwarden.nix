@@ -29,8 +29,8 @@
       MODULES.security.sops.enable = true;
       # Deliberately NOT under /run/secrets: the vaultwarden jail keeps the blanket
       # /run/secrets mask (ownSecretsMask rows aside, jail.nix convention), so the
-      # EnvironmentFile would be unreadable there - same relocation as firefly-iii.nix's
-      # app-key above; sops-nix creates the parent dirs.
+      # EnvironmentFile would be unreadable there - same relocation as the firefly row
+      # in jail.nix; sops-nix creates the parent dirs.
       sops.secrets."vaultwarden/admin_token_env" = {
         path = "/run/jail-secrets/vaultwarden/admin_token_env";
         owner = config.users.users.vaultwarden.name;

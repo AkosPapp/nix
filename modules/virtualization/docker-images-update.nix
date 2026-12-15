@@ -8,8 +8,7 @@
 
   cfg = config.MODULES.virtualisation.docker-images-update;
 
-  # Whatever backend the oci-containers module is set to - the repo runs docker
-  # everywhere today, but the pull script should follow the setting, not assume it.
+  # Follow the configured oci-containers backend, never assume docker.
   backend = config.virtualisation.oci-containers.backend;
   backendCmd =
     if backend == "docker"

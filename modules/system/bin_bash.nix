@@ -16,13 +16,11 @@
 # unlike a hand-made `ln -s` it cannot dangle after a bash bump. /bin is a real,
 # persistent directory that nothing prunes, which is why the link survives both.
 #
-# The environment.systemPackages entry keeps the link's target rooted. /bin is
-# not itself a GC root, so a bare symlink would leave bashInteractive held only
-# by whatever else happens to reference it. It may well already be in
-# environment.defaultPackages (I could not verify that from here), in which case
-# this is redundant - kept deliberately, since the cost is a store path NixOS
-# almost certainly ships anyway and the failure mode it guards against is a
-# dangling /bin/bash exactly when an agent least expects one.
+# The extra environment.systemPackages entry exists only to GC-root the link's
+# target (/bin is not itself a GC root). Redundant when the package is already
+# in the default set; kept deliberately, since the cost is a store path NixOS
+# almost certainly ships anyway and the failure mode it guards is a dangling
+# /bin/bash exactly when an agent least expects one.
 #
 # Off by default; modules/services/cline.nix turns it on for the hosts that run
 # the agent tool layer, and it is otherwise a one-line enable per host.

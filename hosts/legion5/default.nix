@@ -8,8 +8,8 @@
 }: let
   # Every /var/lib/* share any other host in the flake exposes over Syncthing (e.g. Grafana's
   # dashboardsDir, Prometheus's rulesDir), mirrored here read/write so they're all browsable
-  # under one directory rather than scattered across legion5's own /var/lib. Stored under
-  # ~/servers instead of literally at /var/lib since none of these services actually run here.
+  # under one directory. Stored under ~/servers instead of literally at /var/lib since none
+  # of these services actually run here.
   otherHostNames = builtins.filter (h: h != configName) (builtins.attrNames nixosConfigurations);
 
   varLibSharePaths = lib.unique (
@@ -41,28 +41,26 @@ in {
   imports = [./hardware-configuration.nix];
 
   MODULES.services.immich.machineLearning.enable = true;
-  # legion5 has an nvidia GPU (MODULES.hardware.nvidia.enable below) - prioritize it over hp's
-  # CPU-only worker so it's actually the one doing the work instead of sitting idle behind hp,
-  # which otherwise always wins by sorting first alphabetically in the failover chain.
+  # Prioritize the nvidia GPU worker (MODULES.hardware.nvidia.enable below) over hp's
+  # CPU-only worker, which otherwise always wins by sorting first alphabetically in the
+  # failover chain.
   MODULES.services.immich.machineLearning.priority = 10;
   # Inference runs on the 4060: MODULES.services.immich.machineLearning.acceleration defaults to
   # "cuda" here off MODULES.hardware.accelerator. The earlier from-scratch magma/hwloc build that
   # kept this on the CPU is gone - cache.nixos-cuda.org (MODULES.nix.substituters.cuda, enabled in
   # profiles/global.nix) has the cudaSupport closure prebuilt, so the switch is a download.
-  # Gunicorn worker processes for immich-machine-learning - bumped from the default of 1 to let
-  # it handle more than one request at a time. Each worker loads its own copy of the models into
-  # VRAM now that they run on the card, on top of whatever Ollama is holding - drop back to 1 if
-  # the worker starts failing allocations.
+  # Bumped from the default of 1 to handle more than one request at a time. Each worker loads its
+  # own copy of the models into VRAM now, on top of whatever Ollama is holding - drop back to 1
+  # if the worker starts failing allocations.
   services.immich.machine-learning.environment.MACHINE_LEARNING_WORKERS = lib.mkForce "2";
   MODULES.security.sops.enable = true;
 
   # The GPU worker: an RTX 4060 laptop card, 8 GiB, which also drives the desktop session. Ollama
   # sizes memory to the loaded model plus its configured context and spills whatever does not fit
   # onto the CPU, so a model larger than the card answers slowly rather than refusing to start.
-  # The CUDA build comes prebuilt from the cache.nixos-cuda.org substituter enabled in
-  # profiles/global.nix.
+  # The CUDA build comes prebuilt from the cache.nixos-cuda.org substituter.
   #
-  # Two coding models, split by how much the task is worth waiting for:
+  # Coding/local models, split by how much the task is worth waiting for:
   # - coder: Qwen2.5-Coder-7B, 4.7 GB, dense. The light one - it is the only entry whose weights
   #   nearly fit the ~3.6 GiB the card offers after gpuOverheadMiB, so it is by far the fastest.
   #   Its q8_0 cache costs ~30 KiB per token (28 layers x 4 KV heads x 128), so 64K x 2 parallel
@@ -73,8 +71,7 @@ in {
   #   active share keeps it usable even though most of it sits in RAM. It reasons before
   #   answering, so the first token takes noticeably longer.
   # - heretic: the Q6_K of p-e-w's decensored Qwen3-8B, 6.73 GB. 16384 context.
-  # - small-text: Qwen3-4B-2507 Q4_K_M. 8192, the cheap one (was the side-job
-  #   model for opencode before the 2026-11-19 omp consolidation). receipt-vision
+  # - small-text: Qwen3-4B-2507 Q4_K_M. 8192, the cheap one. receipt-vision
   #   is hp-only again - this host no longer carries a vision model.
   MODULES.services.ollama.enable = true;
   # Keep ~1.5 GiB of the card out of Ollama's layer placement. It sizes a model to the memory free
@@ -203,13 +200,12 @@ in {
     obsidianVaults = ["/home/akos/notes"];
   };
   # Fleet monitoring membership (owner ask 2026-11-29, "akos01 does the entire
-  # monitoring"): the laptop scraped NOTHING and pushed NOTHING before - its node
-  # metrics and journald spine never reached the hub. Same shape as hp's block
-  # (hosts/hp/default.nix): local scrape + local TSDB as transport buffer, whole
-  # thing remote-written to the hub; journalFleetPush rides the journald spine to
-  # the hub's Loki too. The akos01 literals are the audit #6 push DECLARATION -
-  # both sides' firewall rules and service-graph edges derive from exactly these
-  # option lists (prometheus.nix + loki.nix), so no service-graph edit is needed.
+  # monitoring"). Same shape as hp's block (hosts/hp/default.nix): local scrape +
+  # local TSDB as transport buffer, whole thing remote-written to the hub;
+  # journalFleetPush rides the journald spine to the hub's Loki too. The akos01
+  # literals are the audit #6 push DECLARATION - both sides' firewall rules and
+  # service-graph edges derive from exactly these option lists (prometheus.nix +
+  # loki.nix), so no service-graph edit is needed.
   # Battery laptop: the Alloy journal reader persists cursors under /var/lib/alloy,
   # so offline gaps ship in one batch on wake instead of being lost.
   MODULES.services.prometheus = {
@@ -229,7 +225,7 @@ in {
     enable = true;
     enforce = true;
   };
-  # herdr (herdr.dev): the agent multiplexer. Both products, because they are two programs
+  # herdr: the agent multiplexer. Both products, because they are two programs
   # with two separate servers and do NOT share agents - the TUI (`herdr`) runs its own
   # server, the desktop app (`herdr-app`) talks to herdr-core (`hc`) instead. The laptop is
   # the one machine with a desktop session, so it is also the only one that gets the app.
@@ -269,9 +265,8 @@ in {
         };
       };
       # The app + its core backend. notes = false so hc stops typing its own status notes
-      # into a parent agent's input - the fleet's agents chain via MCP/Paseo already and the
-      # extra keystrokes are noise; nu stays out of it (akos's login shell is zsh, which is
-      # what hc gives new terminals by default).
+      # into a parent agent's input - agent chains ride MCP/hc already and the extra
+      # keystrokes are noise.
       app = {
         enable = true;
         coreConfig = {notes = false;};
@@ -287,19 +282,12 @@ in {
   MODULES.services.ompResume.enable = true;
   # Browser control for the agent: a Playwright MCP server driving Brave in
   # its own automation profile (module defaults - see
-  # modules/services/playwright-mcp.nix). legion5-only for now: it opens a
-  # visible Brave, which only makes sense on a host with a desktop session.
-  # Since 2026-11-19 this is its own feed module (omp dialect);
-  # on omp it also ships browser.enabled=false in the settings overlay,
-  # because omp's native browser prelude would otherwise drop the server.
+  # modules/services/playwright-mcp.nix). legion5-only: it opens a visible
+  # Brave, which only makes sense on a host with a desktop session.
   MODULES.services.playwrightMcp.enable = true;
-  # The paseo cockpit machine lived here 2026-10-26..2026-10-29 (this block plus the
-  # installer leftovers in akos's home). Retired by request: its whole purpose was writing
-  # ~/.pi/agent/models.json, ~/.config/opencode/opencode.json and the daemon's
-  # credentials into the home, and those harness configs are now NixOS-declarative
-  # (MODULES.services.omp today - pi/opencode when this note was written; same
-  # gateways, same sops keys, no plaintext keys on disk).
-  # hp keeps its paseo hub + paseo-hermes; only this machine is
+  # The paseo cockpit machine lived here 2026-10-26..2026-10-29; retired by request once
+  # its purpose (writing harness configs + daemon credentials into the home) became
+  # NixOS-declarative. hp keeps its paseo hub + paseo-hermes; only this machine is
   # gone. Leftover state was removed from ~akos after the switch (see
   # packages/paseo/machine/cleanup-home.sh for the canonical list).
   MODULES.networking.tailscale.hostIP = "100.126.232.60";
@@ -324,7 +312,7 @@ in {
       {
         path = "/home/akos/notes";
         copyOwnershipFromParent = true;
-        # notes is now the Obsidian vault for akos (legion5) and hermes (hp), synced through
+        # notes is the Obsidian vault for akos (legion5) and hermes (hp), synced through
         # the same folder by the phone too. Obsidian keeps all its per-device state (plugins,
         # themes, workspace, recent-vault list) in .obsidian/; syncing that would fight
         # device-local settings, so each device's ignorePatterns keep .obsidian - and the
@@ -350,7 +338,6 @@ in {
     lenovo-legion-module
   ];
 
-  # Enable OpenGL
   hardware.graphics = {
     enable = true;
     enable32Bit = true;
@@ -390,7 +377,6 @@ in {
 
   services.power-profiles-daemon.enable = true;
 
-  # Set rtprio limits for real-time priority
   security.pam.loginLimits = [
     {
       domain = "*";
@@ -400,7 +386,6 @@ in {
     }
   ];
 
-  # Increase network buffer sizes
   boot.kernel.sysctl = {
     "net.core.rmem_max" = 20971520;
     "net.core.rmem_default" = 20971520;

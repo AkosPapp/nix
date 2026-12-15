@@ -73,10 +73,7 @@ in
       RESET_ATTACK_MITIGATION = yes;
 
       # restricts loading of line disciplines via TIOCSETD ioctl to
-      # CAP_SYS_MODULE. ADAPTED: the vendored file spelled this
-      # `CONFIG_LDISC_AUTOLOAD = option no;` - a dead key that could never
-      # answer the question (see header); bare name + mandatory n now so the
-      # restriction actually applies.
+      # CAP_SYS_MODULE. ADAPTED: bare name + mandatory n (see header).
       LDISC_AUTOLOAD = no;
 
       # Wipe higher-level memory allocations on free() with page_poison=1
@@ -89,11 +86,10 @@ in
       # Wipe all caller-used registers on exit from a function
       ZERO_CALL_USED_REGS = whenAtLeast "5.15" yes;
 
-      # ADAPTED: the eraser GCC_PLUGIN_STACKLEAK was became KSTACK_ERASE in
-      # 6.13+ (security/Kconfig.hardening); its GCC-plugin implementation is a
-      # def_bool under GCC_PLUGINS, so only the KSTACK_ERASE gate is set here.
-      # The grafix patch already defaults INIT_ON_ALLOC/INIT_ON_FREE on and
-      # adds PAGE_SANITIZE_VERIFY; this keeps the hardened intent explicit.
+      # ADAPTED (see header): the plugin implementation is a def_bool under
+      # GCC_PLUGINS, so only the KSTACK_ERASE gate is set here. The grafix
+      # patch already defaults INIT_ON_ALLOC/INIT_ON_FREE on and adds
+      # PAGE_SANITIZE_VERIFY; this keeps the hardened intent explicit.
       KSTACK_ERASE = whenAtLeast "6.13" yes;
 
       # Enable the SafeSetId LSM

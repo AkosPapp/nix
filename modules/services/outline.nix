@@ -12,13 +12,12 @@
   nginxUrl = "http://127.0.0.1:${toString config.PORTS.outline}";
 
   # Outline bakes this into the page it serves (window.env.URL, the CSP's script-src/connect-src,
-  # the websocket URL, cookie domain, the OIDC callback...) - everything downstream assumes every
-  # visitor reaches it at exactly this one origin. It can't be "whichever host the browser used"
-  # the way a stateless static site could be, so once public.enable claims a second origin
-  # (outline.nix's own Funnel port) that one has to be canonical: it is reachable from the
-  # tailnet too, whereas the tailnet subdomain's step-ca certificate isn't trusted by an
-  # off-tailnet browser, which is what left a public visitor's page silently hanging - loading a
-  # websocket/asset from https://outline.hp that only resolves and is trusted on the tailnet.
+  # the websocket URL, cookie domain, the OIDC callback...) - every visitor must reach it at
+  # exactly this one origin; it can't be "whichever host the browser used" the way a stateless
+  # static site could be. So once public.enable claims a second origin (this host's Funnel port)
+  # that one must be canonical: it is reachable from the tailnet too, whereas the tailnet
+  # subdomain's step-ca certificate isn't trusted by an off-tailnet browser - which silently
+  # hung public visitors' pages while https://outline.hp was canonical.
   publicOrigin = "https://${config.networking.fqdn}:${toString config.PORTS.paseoRelayFunnel}";
   url =
     if cfg.public.enable

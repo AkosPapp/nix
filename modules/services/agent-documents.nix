@@ -3,14 +3,12 @@
 # in ONE place - AGENTS.md Rule 2. Two consumers feed off it:
 #
 #   * omp  - the office CLI set (`docx`, `xlsx`, `pdfdo`, `doc2md`,
-#            `md2office`, `office2docx`, the raw env as `office-python`, the
-#            soffice wrapper) through environment.systemPackages, the fleet
-#            skills pack (pdf/docx/xlsx/documents) symlinked into
-#            ~/.omp/agent/skills/ - the fork's NATIVE user-skills root,
-#            verified against omp 18.18.9 on legion5 2026-11-20 (a dropped
-#            <name>/SKILL.md there lists in `omp skill list`; symlinked dirs
-#            included), and a stdio `documents` MCP server (office_mcp.py -
-#            the sandboxed structured ops: page surgery, AcroForm fill,
+#            `md2office`, `office2docx`, `office-python`, `soffice`) through
+#            environment.systemPackages, the fleet skills pack (pdf/docx/
+#            xlsx/documents) symlinked into ~/.omp/agent/skills/ - the fork's
+#            NATIVE user-skills root (verified against omp 18.18.9 on legion5
+#            2026-11-20) - and a stdio `documents` MCP server (office_mcp.py:
+#            the sandboxed structured ops - page surgery, AcroForm fill,
 #            LibreOffice conversion, markdown extraction).
 #   * Hermes (hp) - the same CLIs through hermes-agent's extraPackages feed
 #            (unit PATH + systemPackages), the documents MCP through
@@ -35,9 +33,7 @@
 # already a flake-wide specialArg (omp.nix pins its package from it) - carries
 # libreoffice-fresh 26.8, markitdown 0.1.8, pymupdf4llm 0.3.4 (all verified
 # substitutable on this lock 2026-11-20). One self-contained env on one
-# package set beats mixing interpreter generations across two. The stable
-# hosts' OWN set is still used for the system python3/other tools; this env is
-# interpreter-pinned to unstable's python3 on purpose.
+# package set beats mixing interpreter generations across two.
 {
   config,
   lib,
@@ -53,7 +49,6 @@
 
   # The whole python fact-table lives here; hosts name none of it.
   pythonEnv = py.withPackages (ps: [
-    # PDF read/edit/extract
     ps.pymupdf # fitz: text, images, widgets, page raster
     ps.pymupdf4llm # PDF -> markdown (tables)
     ps.pypdf # merge/split/rotate/forms metadata
@@ -61,16 +56,13 @@
     ps.pdfplumber # table/text extraction
     ps.reportlab # PDF authoring (what Hermes' bundled pdf skill imports)
     ps.pillow # images / OCR preprocessing
-    # Office documents
     ps.python-docx # .docx create/edit
     ps.python-pptx # .pptx
     ps.openpyxl # .xlsx create/edit (styles, formulas)
     ps.pandas # dataframe work + CSV/xlsx pivots
     ps.xlsx2csv # xlsx -> csv on one line
-    # universal -> markdown (docx/xlsx/pptx/pdf/html/...)
-    ps.markitdown
-    # the documents MCP server itself
-    ps.mcp
+    ps.markitdown # universal -> markdown (docx/xlsx/pptx/pdf/html/...)
+    ps.mcp # the documents MCP server itself
   ]);
 
   # The office env's explicit name EVERYWHERE (skills, docs, scripts): safe in
@@ -80,13 +72,13 @@
   '';
 
   # Hermes' BUNDLED pdf/microsoft-office skills type bare `python`, though -
-  # so the HERMES UNITS additionally get a `python` shim (appended to their
-  # extraPackages feed below, never to systemPackages): akos's own profile
-  # already ships a bin/python jupyter env (users/akos.nix), and a second
-  # provider of the same name in one profile is a buildEnv collision that
-  # fails the BUILD, not the eval (caught pre-deploy 2026-11-20). The fork's
-  # unit PATH (hermes/bash/coreutils/git) has no python, so the shim is the
-  # only answer to the probe wherever it lands.
+  # so the HERMES UNITS additionally get a `python` shim (units' PATH only,
+  # never systemPackages): akos's own profile already ships a bin/python
+  # jupyter env (users/akos.nix), and a second provider of the same name in
+  # one profile is a buildEnv collision that fails the BUILD, not the eval
+  # (caught pre-deploy 2026-11-20). The fork's unit PATH
+  # (hermes/bash/coreutils/git) has no python, so the shim is the only answer
+  # to the probe wherever it lands.
   pythonShim = pkgs.writeShellScriptBin "python" ''
     exec ${pythonEnv}/bin/python3 "$@"
   '';
@@ -161,11 +153,10 @@
     exec ${soffice}/bin/soffice --headless --convert-to docx --outdir "$(dirname "$1")" "$1"
   '';
 
-  # OCR, pinned-language (the nixpkgs tesseract default is *every* language,
-  # ~1 GB of traineddata - same pin doctrine as hermes-agent.nix's
-  # ocrLanguages). On hp the hermes module installs the identical derivation
-  # via agentTools (same override args, same store path, inert duplicate);
-  # on omp hosts this is what puts `tesseract` next to the pdf skills.
+  # OCR, pinned-language (same doctrine as the ocrLanguages option below; on
+  # hp the hermes module's identical derivation resolves to the same store
+  # path, an inert duplicate). On omp hosts this is what puts `tesseract`
+  # next to the pdf skills.
   tesseractPinned = pkgs.tesseract.override {
     enableLanguages = cfg.ocrLanguages;
   };
@@ -283,13 +274,11 @@ in {
       description = ''
         Ship the `desktop` skill (X display + browser + VNC facts) in the
         Hermes pack. Only useful together with hermes-desktop.nix, hence the
-        derived default. The feeds themselves are gated on each harness's own
-        enable, not extra knobs: Hermes gets skills.external_dirs ->
-        /etc/hermes-skills (the mount lives under /etc because the sandbox's
-        TemporaryFileSystem masks /var/lib beyond its stateDir and PrivateTmp
-        hides /tmp and /run - /etc is the only fleet-standard read-only
-        location the sandbox already sees) plus the `documents` MCP server;
-        omp gets the ~/.omp/agent/skills symlinks plus its mcp.json entry.
+        derived default. The harness feeds themselves are gated on each
+        harness's own enable, not extra knobs. The skills mount lives under
+        /etc because the Hermes sandbox's TemporaryFileSystem masks /var/lib
+        beyond its stateDir and PrivateTmp hides /tmp and /run - /etc is the
+        only fleet-standard read-only location the sandbox already sees.
       '';
     };
 
@@ -341,8 +330,7 @@ in {
     # bare /nix/store path does NOT realize it (rules are plain strings; the
     # toplevel only builds what its options depend on), so the symlink source
     # could be missing at first activation and vanish on GC.
-    # ~/.omp/agent/skills/*/SKILL.md is omp's NATIVE user-skills root
-    # (measured on omp 18.18.9, 2026-11-20 - discovered through symlinks),
+    # ~/.omp/agent/skills is omp's NATIVE user-skills root (see the header),
     # so no settings overlay entry is needed; L+ re-asserts exactly the
     # fleet-owned names, so a hand-made skill of the user's survives.
     # (The /etc/agent-skills mount itself is in the single environment.etc
@@ -379,19 +367,13 @@ in {
     };
 
     # --- Hermes feed (hp) --------------------------------------------------------------
-    # PATH: extraPackages lands on both Hermes units' closed PATH and
-    # (again) systemPackages - duplicates there are inert. `python` resolves
-    # through that unit PATH (systemd's `path =` prepends), which is what the
-    # bundled document skills' probe needs. settings merge is recursiveUpdate
-    # (the fork's deepConfigType), so these feeds cannot clobber hermes-agent
-    # .nix's own settings block.
+    # settings merge is recursiveUpdate (the fork's deepConfigType), so these
+    # feeds cannot clobber hermes-agent.nix's own settings block.
     MODULES.services.hermes-agent.extraPackages = mkIf config.MODULES.services.hermes-agent.enable cfg.packages;
 
-    # The bare-`python` shim ONLY on the units' PATH (hermes-agent's internal
-    # agentToolFeeds -> `path =`): the akos profile already provides
-    # bin/python (the jupyter env, users/akos.nix), so a second systemPackages
-    # provider would fail the buildEnv, and Hermes' bundled document skills
-    # would answer their probe with the jupyter env instead of ours.
+    # The bare-`python` shim ONLY on the units' PATH (see pythonShim above);
+    # via systemPackages it would collide with akos's jupyter env AND the
+    # skills' probe would answer with that env instead of ours.
     MODULES.services.hermes-agent.agentToolFeeds = mkIf config.MODULES.services.hermes-agent.enable [pythonShim];
 
     services.hermes-agent.settings = mkIf config.MODULES.services.hermes-agent.enable {
@@ -419,13 +401,11 @@ in {
       // lib.optionalAttrs config.MODULES.services.hermes-agent.enable {
         # ONE environment.etc definition for the whole module: a dotted
         # `etc."x".source` alongside an attrset `etc = {...}` is the
-        # "attribute already defined" trap (AGENTS.md), and mkIf on the
-        # attrsOf option (not the leaf) keeps the instance out of the
-        # collection walk when hermes is off (legion5 eval, 2026-11-20).
-        # The flag sits on the attrsOf option per the doctrine in limits.nix's
-        # header: `etc."hermes-skills".source = mkIf ...` would still create
-        # the submodule instance, and the etc collection then accesses
-        # `.source` with no value.
+        # "attribute already defined" trap (AGENTS.md). The mkIf sits on the
+        # attrsOf option, not the leaf, per limits.nix's header doctrine: a
+        # leaf flag would still create the submodule instance and the etc
+        # collection would access `.source` with no value (legion5 eval,
+        # 2026-11-20).
         "hermes-skills".source = hermesSkills;
       };
   };

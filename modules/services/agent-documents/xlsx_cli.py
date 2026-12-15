@@ -31,8 +31,8 @@ def main() -> None:
     p.add_argument("--dump", help="sheet name -> CSV on stdout (default: all sheets)")
     a = p.parse_args()
 
-    # data_only=False keeps formulas; data_only=True (via --values) reads the
-    # cached results a spreadsheet app saved - pick per job.
+    # data_only=False keeps formulas; data_only=True would read the cached
+    # results a spreadsheet app saved instead - pick per job.
     wb = openpyxl.load_workbook(a.inp) if a.inp else openpyxl.Workbook()
 
     if a.dump:

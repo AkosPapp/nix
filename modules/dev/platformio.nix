@@ -8,7 +8,7 @@
     MODULES.dev.platformio.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Enable Nerd Fonts";
+      description = "Enable PlatformIO (udev access rules for programming boards + the CLI)";
     };
   };
 

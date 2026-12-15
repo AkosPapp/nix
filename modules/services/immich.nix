@@ -12,16 +12,13 @@
 
   cfg = config.MODULES.services.immich;
 
-  # A second unstable nixpkgs with cudaSupport on, which is the only switch the machine-learning
-  # worker has: immich-machine-learning takes no cuda argument of its own, it inherits whatever
-  # execution providers python onnxruntime was built with, and onnxruntime follows the global
-  # flag. Kept as its own pkgs instance so the CUDA variants stay inside immich instead of
-  # leaking into everything else this flake pulls from unstable (tailscale, vaultwarden, niri).
-  # The config attrs are flake.nix's plain unstable import plus cudaSupport and cudaCapabilities
-  # is deliberately left at the nixpkgs default - that combination is what
-  # cache.nixos-cuda.org (MODULES.nix.substituters.cuda) builds, so the whole closure
-  # substitutes. Narrowing capabilities to this card's 8.9 would be a cache miss and a
-  # from-scratch onnxruntime/opencv build.
+  # A second unstable nixpkgs with cudaSupport on - the only switch the ML worker
+  # has: immich-machine-learning inherits onnxruntime's baked execution providers,
+  # and onnxruntime follows the global flag. Separate instance so CUDA stays inside
+  # immich's closure. cudaCapabilities deliberately at the nixpkgs default: that is
+  # what cache.nixos-cuda.org (MODULES.nix.substituters.cuda) builds, so the whole
+  # closure substitutes; narrowing to this card's 8.9 = cache miss + from-scratch
+  # onnxruntime/opencv build.
   pkgs-unstable-cuda = import inputs.nixpkgs-unstable {
     inherit system;
     config = {
@@ -30,8 +27,7 @@
     };
   };
 
-  # every host defined in the flake, so the machine-learning worker URLs below can be wired up
-  # automatically instead of by hand (same pattern as modules/services/syncthing.nix)
+  # flake-wide worker auto-discovery (same pattern as modules/services/syncthing.nix)
   allHostNames = builtins.attrNames nixosConfigurations;
   hostConfig = host: nixosConfigurations.${host}.config;
   hostImmich = host: (hostConfig host).MODULES.services.immich;
@@ -39,10 +35,8 @@
   # The worker listens on IPv4; localhost also tries ::1 and logs refusals.
   localMlUrl = "http://127.0.0.1:${toString config.PORTS.immichMachineLearning}";
 
-  # other hosts in the flake that run an immich-machine-learning worker, reachable over Tailscale.
-  # Immich tries `machineLearning.urls` in order and sticks with the first one that responds -
-  # it's a failover chain, not a load balancer - so higher-priority hosts (e.g. ones with a GPU)
-  # are sorted first to make sure they actually get used instead of just sitting as a cold spare.
+  # remote ML workers, sorted by machineLearning.priority (failover chain semantics:
+  # that option's description).
   remoteAiHosts = map (h: h.host) (lib.sort (a: b:
       if a.priority != b.priority
       then a.priority > b.priority
@@ -141,9 +135,10 @@ in {
       # Point the server at every AI host discovered above, not just its own local worker.
       services.immich.settings.machineLearning.urls = aiHostUrls;
 
-      # Quadrupled from Immich's defaults (3/5/5/5/2/2/1/5/1) now that hp and legion5 both
-      # contribute worker capacity - facialRecognition and storageTemplateMigration aren't
-      # in this list because Immich doesn't let their concurrency be configured at all.
+      # Quadrupled from Immich's defaults (3/5/5/5/2/2/1/5/1) now that remote GPU
+      # workers contribute capacity - facialRecognition and storageTemplateMigration
+      # aren't in this list because Immich doesn't let their concurrency be
+      # configured at all.
       services.immich.settings.job = {
         thumbnailGeneration.concurrency = 12;
         metadataExtraction.concurrency = 20;

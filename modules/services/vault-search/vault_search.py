@@ -145,13 +145,11 @@ def gateway_key():
 
 
 def embed(texts, retries=8):
-    """One /embeddings round trip with backoff. The indexer met a burst of
-    gateway 429s at its first-ever pass (measured on hp 2026-12-12: two whole
-    oneshots died HTTP 429 seconds after the key was minted; six manual probes
-    a minute later all 200'd - a cold per-key rate bucket at the new mint, not
-    a persistent wall). 429/5xx are retried with exponential backoff (honoring
-    Retry-After); anything else raises immediately - a 401/404 is a config
-    bug and must be loud."""
+    """One /embeddings round trip with backoff. 429/5xx are retried with exponential
+    backoff (honoring Retry-After); anything else raises immediately - a 401/404 is a
+    config bug and must be loud. The retry exists for cold per-key rate buckets at mint
+    time (measured on hp 2026-12-12: two oneshots died HTTP 429 seconds after the key
+    was minted; manual probes a minute later all 200'd)."""
     body = {"model": MODEL, "input": texts}
     delay = 2.0
     for attempt in range(retries):
@@ -347,9 +345,9 @@ def _db_dim(cur):
 
 # ---------------------------------------------------------------- query ----
 class Matrix:
-    """Full in-memory vector table (the vault is small; brute-force cosine is the
-    boring correct design - no ANN extension to babysit at this size). Reloaded
-    when the db file's mtime moves (the indexer's atomic writes)."""
+    """Full in-memory vector table (the vault is small; brute-force cosine beats
+    babysitting an ANN extension at this size). Reloaded when the db's fingerprint
+    moves (the indexer's writes)."""
 
     def __init__(self, corpus):
         self.lock = threading.Lock()
@@ -367,18 +365,15 @@ class Matrix:
             if not os.path.exists(DB_PATH):
                 self.mat = None
                 return False
-            # Plain open, not mode=ro: reading a WAL db read-only needs the
-            # -shm sidecar the daemon could not create that way (and both units
-            # run as the SAME vault-search uid owning StateDirectory, so a
-            # normal open is also the honest permission).
+            # Plain open, not mode=ro: reading a WAL db read-only needs the -shm
+            # sidecar the daemon could not create that way.
             conn = open_db()
             try:
                 conn.execute("BEGIN")
-                # WAL makes the db file's mtime useless as a change signal
-                # (commits land in -wal between checkpoints); the PK index scan
-                # of count+max(id) is the cheap truth (sqlite3.Error caught
-                # below covers the WAL mid-recovery window a read-only opener
-                # can hit - the next query retries).
+                # WAL makes the db file's mtime useless as a change signal (commits
+                # land in -wal between checkpoints); this PK index scan is the cheap
+                # truth. The sqlite3.Error catch below covers the WAL mid-recovery
+                # window a read-only opener can hit - the next query retries.
                 fp = conn.execute(f"SELECT COUNT(*), COALESCE(MAX(id), -1), COALESCE(SUM(id), 0) FROM chunks WHERE {self.where}").fetchone()
                 if self.mat is not None and fp == self.fingerprint:
                     return True

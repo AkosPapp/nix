@@ -10,9 +10,9 @@
 #
 # MODULES.networking.sshClient.hostKeys is the sibling fact table: a host's own PUBLIC SSH
 # host keys as known_hosts lines keyed by the address peers dial it at (its tailnet IP).
-# Public material, safe to commit (2026-11-03 cross-check doctrine, same as the old
-# MODULES.networking.tuvpn.server.hostKeys it replaced - one owner now, read across the
-# flake by the tuvpn toggle's pin file AND modules/services/herdr.nix's machine catalog).
+# Public material, safe to commit (2026-11-03 cross-check doctrine) - one owner, read
+# across the flake by the tuvpn toggle's pin file AND modules/services/herdr.nix's machine
+# catalog.
 {
   config,
   lib,

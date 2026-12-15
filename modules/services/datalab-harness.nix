@@ -1,73 +1,55 @@
 # "datalab-harness": run coding agents on the TU cluster FROM hp, and let the TU-hosted
-# reaper do the cleanup it exists for.
+# reaper do the cleanup it exists for. Both constraints (user 2026-11-11): datalab
+# kills all of alexander.lampalzer's processes whenever no ssh connection is active,
+# yet TU caps concurrent sessions, so the hp->datalab connection must neither die with
+# a phone disconnect nor outlive the agent. Binding its lifetime to the harness
+# satisfies both:
 #
-# The problem (user 2026-11-11): datalab kills all of alexander.lampalzer's processes
-# whenever no ssh connection is active - so a plain `ssh datalab pi` dies with the phone
-# disconnecting - yet the hp->datalab connection must NOT outlive the agent either (TU
-# caps concurrent sessions, and a keepalive that never quits is just a squat). Both
-# constraints are satisfied by binding the connection's lifetime to the harness':
-#
-#   hp's herdr-CORE (the app's backend, MODULES.services.herdr): ONE NAMED TERMINAL per
-#   harness, dl-<name>, whose program is
+#   hp's herdr-CORE (MODULES.services.herdr): ONE NAMED TERMINAL per harness,
+#   dl-<name>, whose program is
 #     ssh -F <pinned config> -t datalab 'exec tmux new -As harness-<name> <agent>'
 #
-#   * agent exits / is killed ON DATALAB -> its remote tmux session ends -> the hp ssh
-#     ends -> the dl-<name> terminal FINISHES (its history stays scrollable in the app
-#     until stop/rm sweeps it). No lingering connection; the reaper finds nothing of
-#     ours. ("when I kill the harness the ssh session should quit with it" - `hc kill`
-#     signals the ssh itself.)
+#   * agent exits / is killed ON DATALAB -> remote tmux ends -> the hp ssh ends ->
+#     dl-<name> FINISHES (`hc kill` signals the ssh itself). Nothing installed on
+#     datalab may outlive sessions (user constraint): no remote daemon, only ssh +
+#     the tmux that ships with the cluster. hp reboots or tun0 drops -> datalab sees
+#     the connection die -> the reaper does its intended job; accepted, not hidden.
 #   * phone disconnects -> the core and its holder are systemd user services with
-#     linger, so they survive logout (measured 2026-11-11: root's core up for days) ->
-#     the ssh, the remote tmux and the agent keep running; `datalab-harness <name>` or
-#     `hc attach dl-<name>` re-attaches from anywhere, and the app's terminal list
-#     already shows dl-* beside every other terminal. This hop is the ONLY one the
-#     reaper can see, and hp holds it open for exactly as long as a harness lives - the
-#     TU VPN on hp (MODULES.networking.tuvpn) carries it.
-#   * hp reboots or tun0 drops -> datalab sees the connection die -> the reaper does its
-#     intended job. That is accepted, not hidden: nothing installed on datalab may
-#     outlive sessions (user constraint), so no remote daemon, only ssh + the tmux that
-#     ships with the cluster.
+#     linger, so they survive logout (measured 2026-11-11: root's core up for days)
+#     and ssh, remote tmux and agent keep running; `datalab-harness <name>` or
+#     `hc attach dl-<name>` re-attaches from anywhere. This hop is the ONLY one the
+#     reaper can see; the TU VPN on hp (MODULES.networking.tuvpn) carries it.
+#   * the terminal NAME is the dedupe key (a live dl-<name> is re-attached, never a
+#     second ssh squatting a TU slot); `hc run --bg --no-parent` keeps tmux's
+#     window-dies-with-its-command lifecycle (no Restart-policy gymnastics
+#     distinguishing "agent finished" from "link flapped"). Each harness keeps its
+#     own REMOTE tmux (harness-pi, ...) so the agent survives an hp-side ssh flap
+#     while any connection to datalab lives.
+#   * a harness with cmd "" (e.g. `shell`) skips the agent AND the remote tmux: a
+#     bare `ssh -t datalab` login shell, dying with its dl-shell terminal.
 #
-# Why an hc terminal - and not the hp-side tmux window of the first cut (2026-11-11
-# morning): the user drives hp through herdr, so "open the harness" must land in the
-# SAME UI they already look at, not a parallel tmux session invisible to the app.
-# `hc run --bg --no-parent` keeps tmux's window-dies-with-its-command lifecycle (no
-# Restart-policy gymnastics distinguishing "agent finished" from "link flapped"), the
-# terminal NAME doubles as the dedupe key (a live dl-<name> is re-attached, never a
-# second ssh squatting a TU slot), and dl-<name>'s finish-with-ssh is what frees the
-# slot on kill. Each harness still keeps its own REMOTE tmux session (harness-pi, ...)
-# so the agent survives an hp-side ssh flap as long as any connection to datalab lives.
-# A harness with cmd "" (e.g. `shell`) skips the agent AND the remote tmux: a bare
-# `ssh -t datalab` login shell, dying with its dl-shell terminal - interactive access
-# to the cluster without starting anything, reaper-safe the same way.
+# Identity: a dedicated keypair - private half sops `harness/datalab_ssh_key_b64`
+# (base64 like znapzend/ssh_key_b64), decoded to /etc/ssh/datalab/id_ed25519 0400
+# root (0440 root:<terminalAccess.user> when the terminal account below needs it);
+# public half users/datalab-hp.pub, enrolled only in datalab's
+# ~/.ssh/authorized_keys (2026-11-11). Revoking the harness touches no login
+# identity; laptop/phone keys never land on hp for this purpose.
 #
-# Identity: a dedicated keypair per doctrine - private half sops
-# `harness/datalab_ssh_key_b64` (base64 like znapzend/ssh_key_b64), decoded to
-# /etc/ssh/datalab/id_ed25519 0400 root (0440 root:<terminalAccess.user> when the
-# terminal account below needs it); public half users/datalab-hp.pub, enrolled only
-# in datalab's ~/.ssh/authorized_keys (2026-11-11). Revoking the harness does not touch
-# any login identity, and the laptop/phone keys never land on hp for this purpose.
-#
-# terminalAccess adds hp's THIRD terminal account (after root and hermes - same shape,
-# hermes-agent.nix sshAccess + herdr cli.service doctrine): a service user whose LOGIN
-# SHELL is a wrapper that immediately execs the pinned `ssh -t datalab-harness` (with no
-# remote command: a bare shell). The herdr core still runs entirely on hp and never
-# learns anything crossed a network - its pane processes just happen to be ssh - so the
-# user gets a "datalab machine" whose every new terminal is a TU keepalive: killing the
-# terminal kills the ssh kills the datalab session (slot freed with the last one), while
-# phone/laptop disconnects cannot (the server is the systemd unit, linger-less like
-# hermes). Commands handed to the account over ssh (`sshd $SHELL -c '...'`: the hub's
-# herdr bootstrap, scp, one-off su -c) pass through to bash UNWRAPPED - only interactive
-# logins exec the ssh. The phone reaches the same account twice because its ssh
-# client keys saved hosts by hostname: datalab@hp AND datalab@datalab.hp (a
-# MODULES.networking.dns.aliases entry pointing at the same tailnet IP; one sshd, no
-# extra ssh config - hosts/hp wires it 2026-11-11).
-# The ssh invocation uses -F with a self-contained config (NOT a contribution to
-# MODULES.networking.sshClient.blocks): nothing here must be reachable by accident from
-# a plain `ssh cluster.datalab...` on hp, and -F also stops the global config's
-# tailscale routing from shadowing the TU-routed hostname. Host keys are pinned from the
-# laptop's cross-checked TOFU set (StrictHostKeyChecking yes, no accept-new: a public
-# cluster box must fail loud at the pin, never re-TOFU after a network MITM).
+# terminalAccess adds hp's THIRD terminal account (after root and hermes - same
+# shape, hermes-agent.nix sshAccess + herdr cli.service doctrine): a service user
+# whose login shell execs the pinned `ssh -t datalab-harness` for INTERACTIVE logins
+# only, so every pane of its (linger-less, systemd-managed) herdr server IS a TU
+# keepalive. Commands handed over ssh (`sshd $SHELL -c '...'`: the hub's herdr
+# bootstrap, scp, one-off su -c) pass through to bash UNWRAPPED - only interactive
+# logins exec the ssh. The phone reaches the account as both datalab@hp and
+# datalab@datalab.hp (a MODULES.networking.dns.aliases entry; one sshd - hosts/hp
+# wires it 2026-11-11).
+# The ssh uses -F with a self-contained config (NOT a contribution to
+# MODULES.networking.sshClient.blocks): nothing here must be reachable by accident
+# from a plain `ssh cluster.datalab...` on hp, and -F stops the global config's
+# tailscale routing from shadowing the TU-routed hostname. Host keys are pinned from
+# the laptop's cross-checked TOFU set (StrictHostKeyChecking yes, no accept-new: a
+# public cluster box must fail loud at the pin, never re-TOFU after a network MITM).
 {
   config,
   lib,
@@ -80,13 +62,8 @@
   keyDir = "/etc/ssh/datalab";
   keyPath = "${keyDir}/id_ed25519";
 
-  # hp's OWN outbound-git identity for the cluster side (owner ask 2026-12-06): panes
-  # spawned by the herdr core/systemd carry NO SSH_AUTH_SOCK (only a direct interactive
-  # ssh from the laptop relays one), so `git fetch` inside such a pane died with
-  # "Permission denied (publickey)". A standing ssh-agent (datalab-git-agent.service)
-  # holds hp's deploy key, and the pane launches route through `datalab-ssh`, which
-  # falls back to that agent's socket only when the caller brought no agent with
-  # identities of its own - the operator's laptop agent always wins when present.
+  # hp's OWN outbound-git deploy key; why it needs a standing agent, not just an
+  # IdentityFile, is at fallbackSsh and the datalab-git-agent unit below.
   gitKeyPath = "${keyDir}/git_id_ed25519";
   gitAgentSocket = "/run/datalab-git-agent/agent";
 
@@ -117,37 +94,27 @@
       # no private key ever lands on the TU cluster (its authorized_keys stays as
       # enrolled). Only panes from a direct interactive ssh reach an agent: the
       # login shell's exec inherits SSH_AUTH_SOCK, while systemd-spawned paths
-      # (the menu launchers, hc terminals, the ssh -N web tunnels, rsh) have no
-      # agent in their environment and ForwardAgent silently no-ops there. The
-      # exposure this accepts: while such a pane lives, the cluster's root could
-      # use the forwarded keys (classic -A risk, owner's call). It does NOT
-      # weaken audit #8's agentAuth=false - that option is about AUTHENTICATING
-      # INTO hp with an agent; nothing here changes hp's sshd or PAM.
-      #
-      # The no-agent half got its own identity 2026-12-06 (owner ask: git fetch in
-      # a herdr-spawned datalab pane died "Permission denied (publickey)" because
-      # ForwardAgent had nothing to relay): the datalab-git-agent service holds
-      # hp's deploy key and datalab-ssh points SSH_AUTH_SOCK at it ONLY when the
-      # caller's own agent has no identities - the laptop's agent always wins.
+      # have none and ForwardAgent silently no-ops there (fallbackSsh covers
+      # those). The exposure this accepts: while such a pane lives, the cluster's
+      # root could use the forwarded keys (classic -A risk, owner's call). It does
+      # NOT weaken audit #8's agentAuth=false - that option is about
+      # AUTHENTICATING INTO hp with an agent; nothing here changes hp's sshd or PAM.
       ForwardAgent yes
     ''}
     Host *
       AddressFamily inet
   '';
 
-  # The ssh invoker every INTERACTIVE hop to the cluster goes through. Problem
-  # (owner report 2026-12-06): `git fetch` inside a herdr-spawned datalab pane died
-  # "Permission denied (publickey)" - the pane comes from the herdr SERVER (a systemd
-  # unit, no SSH_AUTH_SOCK in its env), so the ForwardAgent above had nothing to
-  # relay, while a direct `ssh datalab.hp` from the laptop worked (its agent rides
-  # ssh -A). Fix: if the caller has no agent with identities (ssh-add -l fails - no
-  # env socket and no default socket), point SSH_AUTH_SOCK at the standing
-  # datalab-git-agent (hp's own deploy key, users/datalab-git.hp.pub enrolled on
-  # git.robo4you.at) before dialling; ForwardAgent then relays THAT into the pane,
-  # so cluster-side git authenticates as hp. Precedence is deliberate: any real
-  # agent with identities (the laptop's) always wins; the empty-agent case still
-  # falls back. No private key leaves hp - the cluster only ever sees the agent.
-  # Guard on -S so a host where the agent unit never came up behaves like before.
+  # The ssh invoker for every INTERACTIVE hop to the cluster (owner report
+  # 2026-12-06: `git fetch` in a herdr-spawned pane died "Permission denied
+  # (publickey)" - the pane's core is a systemd unit with no SSH_AUTH_SOCK, so
+  # ForwardAgent had nothing to relay). If the caller's agent has no identities
+  # (ssh-add -l fails), point SSH_AUTH_SOCK at the standing datalab-git-agent
+  # (hp's deploy key, users/datalab-git.hp.pub enrolled on git.robo4you.at) before
+  # dialling; ForwardAgent relays THAT into the pane. Any real agent with
+  # identities (the laptop's) always wins. No private key leaves hp - the cluster
+  # only ever sees the agent. The -S guard: a host whose agent unit never came up
+  # behaves like before.
   fallbackSsh = pkgs.writeShellScriptBin "datalab-ssh" ''
     if ! ${pkgs.openssh}/bin/ssh-add -l >/dev/null 2>&1; then
       if [ -S ${gitAgentSocket} ]; then
@@ -161,14 +128,11 @@
   # name -> the REMOTE command string the pinned ssh runs (its own nested quote for the
   # remote tmux's shell word). Kept per-name so runtime never assembles quotes: the
   # literal lands in the wrapper's case arms and is handed to ssh as ONE argv element
-  # (word-splitting-safe under set -u, no eval anywhere). A harness with cmd "" gets an
-  # empty arm: ssh with no remote command = plain login shell, no remote tmux, so the
-  # shell (and the TU session) dies exactly when its dl-shell terminal does.
+  # (no eval anywhere).
   # A harness that carries a `port` is a WEB-UI harness (UltraTrainer): its remote cmd
   # gains `<portEnv>=<port>; export <portEnv>` so the app binds the head-side END of the
-  # hp loopback tunnel, and the same number (PORTS.ultraTrainer) names both sides so one
-  # registry entry describes the app's port and the forward's port. The `VAR=x; export
-  # VAR; <cmd>` form (not the `VAR=x <cmd>` prefix): a prefix assignment dies on the next
+  # hp loopback tunnel, and one PORTS entry names both sides. The `VAR=x; export VAR;
+  # <cmd>` form (not the `VAR=x <cmd>` prefix): a prefix assignment dies on the next
   # word, and these cmds start with `cd`, a special builtin that would swallow it.
   harnessCmd = hc:
     if hc.port == null
@@ -198,27 +162,21 @@
 
   namesAlt = lib.concatStringsSep "|" (builtins.attrNames cfg.harness);
 
-  # The terminal account's login shell (terminalAccess). Its ONLY job is the
-  # interactive branch: a pty with no command means "the human wants datalab", so exec
-  # the pinned ssh - no remote command (bare login shell), no hp-side keepalive of its
-  # own: the ssh IS the pane's foreground program, so closing/killing the terminal ends
-  # the TU session with it, while the linger-less herdr server (systemd unit) keeps the
-  # panes alive across phone disconnects. EVERYTHING machine-driven must NOT reach that
-  # branch: sshd runs `$SHELL -c '<bootstrap>'` for the hub's herdr bridge, and scp/sftp/
-  # one-off su commands ride the same path - those pass through to bash verbatim, which
-  # is what keeps datalab@hp a normal command-executing account (same reasoning as
-  # hermes-agent.nix forcing a real bash: a blanket nologin/exec would break the
-  # bootstrap itself). Non-tty stdin without -c (a piped script) also runs as bash.
+  # The terminal account's login shell (terminalAccess): a pty with no command means
+  # "the human wants datalab" - exec the pinned ssh (bare login shell; the ssh IS the
+  # pane's foreground program, so killing the terminal ends the TU session).
+  # EVERYTHING machine-driven must pass through to bash verbatim: sshd runs
+  # `$SHELL -c '<bootstrap>'` for the hub's herdr bridge, and scp/sftp/one-off su
+  # commands ride the same path (same reasoning as hermes-agent.nix forcing a real
+  # bash: a blanket nologin/exec would break the bootstrap itself). Non-tty stdin
+  # without -c (a piped script) also runs as bash.
   paneShell = pkgs.writeShellScriptBin "datalab-terminal-shell" ''
     if [ "''${1:-}" = "-c" ]; then exec ${pkgs.bash}/bin/bash "$@"; fi
     if [ -t 0 ]; then
-      # TERM pinned: a systemd-spawned herdr server gives panes TERM=xterm-256color,
-      # but a direct ssh (mosh, phone) inherits the CLIENT's TERM - and datalab has no
-      # terminfo for exotic ones (the ghostty trap the harness wrapper documents). The
-      # variable form (not ssh's SetEnv, which sshd must enable) keeps the -c passthrough
-      # branch untouched: this exec is the interactive branch only. (`VAR=x exec cmd` is
-      # undefined-behavior territory in POSIX shells - the assignment may die with the
-      # builtin - so export first, then exec.)
+      # TERM pinned: datalab has no terminfo for exotic client TERM values (the
+      # ghostty trap, see the wrapper's hc run). Exported separately because
+      # `VAR=x exec cmd` is undefined-behavior territory in POSIX shells - the
+      # assignment may die with the builtin.
       TERM=xterm-256color
       export TERM
       exec ${fallbackSsh}/bin/datalab-ssh -F ${sshConfig} -t datalab-harness
@@ -233,28 +191,19 @@
   # app's menu probes `command -v <entry.run[0]>` and execs that argv as the pane
   # program ON THE MACHINE HOSTING THE SPACE'S CORE - never through the account's
   # login shell. On the datalab space that machine is hp running as datalab, so
-  # "OpenCode" launched /run/current-system/sw/bin/opencode *on hp* (hp's own
-  # OPENCODE_CONFIG=/etc/opencode.json, and the gateway key mounts are
-  # secretOwner=root 0400 -> "Authentication Required" with a plausible model list),
-  # while Pi/Claude/Codex showed "not installed" - hp's PATH, not the laptop's.
-  # Upstream's built-in table (extracted from herdr-app 0.1.10's binary) keys them
-  # "pi"/"opencode" with run ["pi"]/["opencode"], and the probe runs with the core's
-  # PATH - which leads with /etc/profiles/per-user/<user>/bin (verified from
-  # /proc/<datalab core>/environ and the herdr-server unit env on hp). So the shim
-  # set is per-account: in the datalab space `pi` and `opencode` resolve to the
-  # cluster launchers below; on the laptop (akos's profile) they stay the local
-  # agents. No programs.json entry needed anywhere - the menu's keys are stock.
+  # "OpenCode" launched hp's own opencode (hp's OPENCODE_CONFIG, root-0400 gateway
+  # keys -> "Authentication Required"), while Pi/Claude/Codex showed "not
+  # installed". Upstream's built-in table (extracted from herdr-app 0.1.10's
+  # binary) keys them "pi"/"opencode" with run ["pi"]/["opencode"], probed with the
+  # core's PATH - which leads with /etc/profiles/per-user/<user>/bin (verified from
+  # /proc/<datalab core>/environ). So the shim set is per-account: in the datalab
+  # space `pi`/`opencode` resolve to the cluster launchers below; on the laptop
+  # they stay the local agents. No programs.json entry needed - the keys are stock.
   agentLauncher = name: hc:
     pkgs.writeShellScriptBin "datalab-${name}" ''
-      # The pane becomes the TU keepalive: pane dies -> ssh dies -> the datalab
-      # session ends (the reaper frees the slot; a harness-<name> tmux left by a dead
-      # connection dies server-side too - nothing we install outlives sessions).
-      # Re-opening the same harness re-attaches the same remote tmux (`-A`), exactly
-      # like the hc-terminal path in the wrapper.
-      #
-      # TERM pinned for the same reason the paneShell and the wrapper's hc run do:
-      # the spawning client's TERM (ghostty from hc, dumb from a detached core) has
-      # no terminfo on datalab and tmux dies with "open terminal failed".
+      # TERM pinned: the spawning client's TERM (ghostty from hc, dumb from a
+      # detached core) has no terminfo on datalab and tmux dies with "open
+      # terminal failed" (same trap as the wrapper's hc run).
       TERM=xterm-256color
       export TERM
       # Arguments are NOT threaded into the remote tmux command: the tmux session
@@ -269,16 +218,14 @@
       }
     '';
 
-  # cmd "" harnesses (bare `shell`) get NO launcher and NO shim: their name would
-  # shadow nothing useful and the paneShell already makes every bare terminal of
-  # the account a cluster login.
+  # cmd "" harnesses get NO launcher and NO shim: the paneShell already makes
+  # every bare terminal of the account a cluster login.
   agentHarnesses = lib.filterAttrs (_: hc: hc.cmd != "") cfg.harness;
   agentLaunchers = lib.mapAttrs' (n: hc: lib.nameValuePair n (agentLauncher n hc)) agentHarnesses;
 
   # The account-PATH shim: named EXACTLY as the built-in table probes it, so the
   # app's stock "Pi"/"OpenCode" rows ARE the cluster sessions in this account's
-  # spaces. Args forward to the launcher (which warns that the named cluster
-  # session is re-attached, not re-launched - see its comment).
+  # spaces. Args forward to the launcher (which warns they are ignored).
   agentShim = name:
     pkgs.writeShellScriptBin name ''
       exec ${agentLaunchers.${name}}/bin/datalab-${name} "$@"
@@ -351,16 +298,13 @@
           # single argument (hc passes its argv to ssh verbatim - splitting it here would
           # survive ssh's space-join by luck only). Empty CMD (bare-shell harness) ->
           # ssh with no remote command = login shell.
-          # env TERM=xterm-256color: hc's pty advertises its own identity (TERM=ghostty,
-          # measured) and datalab has no ghostty terminfo - the remote tmux died with
-          # "open terminal failed: terminal does not support clear" (2026-11-11). The
-          # old tmux-window wrapper never hit this because tmux sets TERM=screen-*.
+          # env TERM=xterm-256color: hc's pty advertises its own identity (TERM=ghostty)
+          # and datalab has no ghostty terminfo - the remote tmux died with "open
+          # terminal failed: terminal does not support clear" (measured 2026-11-11).
           # Overriding at the ssh process fixes pty-req for BOTH branches (agent and
           # bare shell), so vim/less on datalab also resolve.
-          # $PANE (not $SSH): the hc-spawned terminal runs in the CORE's env (a systemd
-          # unit - no SSH_AUTH_SOCK), so it needs the git-agent fallback the same way
-          # the paneShell does; a live laptop agent (interactive `datalab-harness` run)
-          # still wins - see fallbackSsh.
+          # $PANE (not $SSH): the hc-spawned terminal runs in the CORE's env (no
+          # SSH_AUTH_SOCK), so it needs the git-agent fallback - see fallbackSsh.
           if [ -n "$CMD" ]; then
             $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color $PANE -F ${sshConfig} -t datalab-harness "$CMD" >/dev/null
           else
@@ -613,16 +557,12 @@ in {
         };
       };
 
-      # hp's standing ssh-agent carrying ONLY the git deploy key (see fallbackSsh:
-      # the reason - OpenSSH cannot forward an agent built from IdentityFile alone,
-      # it relays SSH_AUTH_SOCK or nothing; measured with -F configs on 2026-12-06).
-      # Runs as the terminal account (the uid that actually dials the cluster: its
-      # herdr server spawns the panes and the paneShell); root dials too (one-off
-      # `datalab-harness shell`) and reaches the socket anyway. RuntimeDirectory
-      # gives the socket a stable, non-/tmp home; the dir + socket end up
-      # user-owned, which is exactly the access set. IdentitiesOnly in sshConfig
-      # keeps this identity from being offered TO datalab (it is only ever
-      # relayed THROUGH to git.robo4you.at).
+      # hp's standing ssh-agent carrying ONLY the git deploy key - needed because
+      # OpenSSH cannot forward an agent built from IdentityFile alone, it relays
+      # SSH_AUTH_SOCK or nothing (measured with -F configs on 2026-12-06). Runs as
+      # the terminal account (the uid that dials the cluster); root reaches the
+      # socket anyway. IdentitiesOnly in sshConfig keeps this identity from being
+      # offered TO datalab - it is only relayed THROUGH to git.robo4you.at.
       systemd.services.datalab-git-agent = {
         description = "Standing ssh-agent holding hp's datalab git deploy key";
         wantedBy = ["multi-user.target"];
@@ -658,11 +598,8 @@ in {
           };
       };
 
-      # The terminal account itself - hp's third herdr identity after root and hermes
-      # (hosts/hp + modules/services/herdr.nix wire the server unit and catalog row;
-      # MODULES.networking.dns.aliases gives the phone a second name for the same box).
-      # Service user like hermes: no password ever, no linger (the cli.service unit owns
-      # the server), bash-dark login shell = paneShell above. authorized_keys.d is the
+      # Service user like hermes: no password ever, no linger (the cli.service unit
+      # owns the server), login shell = paneShell above. authorized_keys.d is the
       # root-side key lookup (the hermes lesson: it survives any home-dir modes).
       users.users.${cfg.terminalAccess.user} = lib.mkIf cfg.terminalAccess.enable {
         isSystemUser = true;
@@ -671,12 +608,11 @@ in {
         createHome = true;
         # Stable per-activation path (systemPackages below), NOT the store path:
         # herdr's transient app-cores bake $SHELL into their env at bootstrap and
-        # spawn every pane from it, so an absolute store path goes stale the
-        # moment the paneShell changes - measured 2026-12-06: a core bootstrapped
-        # Nov 26 kept exec'ing the pre-datlab-ssh shell (old -F config, no
-        # git-agent fallback) through TWO deploys. /run/current-system/sw/bin is
-        # the same doctrine as the account's PATH shims: always the live
-        # generation, no core restart needed.
+        # spawn every pane from it, so a store path goes stale the moment the
+        # paneShell changes - measured 2026-12-06: a core bootstrapped Nov 26 kept
+        # exec'ing the pre-datlab-ssh shell through TWO deploys; only a direct ssh
+        # (which re-reads /etc/passwd) got the fix. The stable path makes every
+        # exec resolve the LIVE generation, no core restart needed.
         shell = "/run/current-system/sw/bin/datalab-terminal-shell";
         openssh.authorizedKeys.keys = cfg.terminalAccess.authorizedKeys;
         # The app-menu shims live ONLY in this account's per-user profile -
@@ -688,16 +624,6 @@ in {
         packages = map agentShim (builtins.attrNames agentLaunchers);
       };
       users.groups.${cfg.terminalAccess.user} = lib.mkIf cfg.terminalAccess.enable {};
-
-      # The pane shell used to be baked into /etc/passwd as an absolute store path -
-      # and herdr's transient app-cores snapshot $SHELL into their env at bootstrap
-      # and exec every pane from it, so a paneShell change was invisible to every
-      # core older than the deploy (measured 2026-12-06: a Nov-26 core ran the
-      # pre-datlab-ssh shell through two later deploys; only a direct ssh - which
-      # re-reads /etc/passwd - got the fix). The stable /run/current-system/sw/bin
-      # path above makes every exec resolve the LIVE generation: cores need no
-      # restart anymore for shell changes (the unit's restartTriggers still only
-      # watch the herdr package + config.toml, unchanged).
 
       # The pin file sshConfig's UserKnownHostsFile reads. Public material (hostKeys
       # doctrine), world-readable; the PRIVATE key lives only in the 0700 ${keyDir}.
@@ -713,12 +639,10 @@ in {
     # A harness with `port` (UltraTrainer) is reachable without the human doing anything:
     # a persistent loopback ssh tunnel on hp (`hp:<port> -> head:<port>`, the same -F
     # config + key the panes use, verified 2026-11-13 to forward fine for this account)
-    # plus a Traefik subdomain under the `datalab` DNS alias (dnsmasq's address= record
-    # matches the WHOLE subtree, so ultra-trainer.datalab.hp already resolved the moment
-    # `datalab` was aliased - this block only adds the router + cert). The app itself
-    # only starts when the harness is spawned from herdr (dl-ultra-trainer); until then
-    # Traefik holds the connection refused-open at the loopback end and answers 502 -
-    # spawning from the menu is the documented on-switch.
+    # plus a Traefik subdomain under the `datalab` DNS alias (the alias resolves the whole
+    # subtree, so this block only adds the router + cert). The app itself only starts when
+    # the harness is spawned from herdr (dl-ultra-trainer); until then Traefik answers
+    # 502 on the refused loopback - spawning from the menu is the on-switch.
     (mkIf (webHarnesses != {}) {
       assertions = [
         {
@@ -772,9 +696,9 @@ in {
 
       # Traefik: one subdomain per web harness -> its loopback tunnel. The service KEY is
       # "<webSubdomain>.datalab" so hostOf yields "<webSubdomain>.datalab.hp" - one label
-      # below the `datalab` alias, whose dnsmasq address= record already answers the whole
-      # subtree, so DNS needs nothing new; joining traefik.services is what mints the
-      # router + the step-ca cert (the extraAllowDns wildcard above). Tailnet-only.
+      # below the `datalab` alias, which DNS already answers; joining traefik.services is
+      # what mints the router + the step-ca cert (the extraAllowDns wildcard above).
+      # Tailnet-only.
       MODULES.networking.traefik.services =
         lib.mapAttrs' (
           n: hc:

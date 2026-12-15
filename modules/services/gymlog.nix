@@ -12,7 +12,10 @@
   state = "/var/lib/gymlog";
   preferences = "/var/lib/gymlog-config";
   hermesEnabled = config.MODULES.services.hermes-agent.enable;
-  plansDir = if hermesEnabled then preferences else state;
+  plansDir =
+    if hermesEnabled
+    then preferences
+    else state;
   migratePlan = pkgs.writeShellScript "gymlog-migrate-plan" ''
     set -eu
     old=${state}/plans.json
@@ -91,8 +94,7 @@ in {
         enable = true;
         services.gymlog = "127.0.0.1:${port}";
       };
-      # Bind the route to VPN source IPs as well as the private entry point.
-      # Prometheus scrapes directly; never proxy its personal metrics.
+      # Tailnet-only; /metrics never proxied - Prometheus scrapes loopback directly.
       services.traefik.dynamicConfigOptions.http = {
         middlewares.gymlog-vpn.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
         routers.gymlog = {

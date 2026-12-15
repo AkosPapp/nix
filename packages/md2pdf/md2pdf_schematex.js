@@ -5,7 +5,7 @@
 // Usage: node md2pdf_schematex.js <schematexPkgDir> <dslFile> <svgFile>
 // Exit non-zero with the diagnostic's first line on stderr (the strict
 // render() throws on invalid DSL; md2pdf_diagrams.py falls back to the
-// literal code block, as it does for every failed figure).
+// literal code block).
 const path = require("node:path");
 const fs = require("node:fs");
 

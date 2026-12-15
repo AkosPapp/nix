@@ -18,14 +18,11 @@
 # OWN config dialect, merged at activation with user entries surviving); this
 # module writes the `blender` entry through them instead of learning eight merge
 # units. Entry shapes mirror what each app's own writer produces (each
-# verified 2026-11-06, codex/amp 2026-11-09, against the pinned versions):
-#   kilo           {type="local"; command=[...]; enabled=true;}  (OpenCode-fork dialect)
-#   pi             {command; args;}                               (~/.pi/agent/mcp.json)
-#   omp            {type="stdio"; command; args;}                 (~/.omp/agent/mcp.json)
-#   claude-code    {type="stdio"; command; args; env={};}         (~/.claude.json user scope)
-#   cline          {command; args; alwaysAllow=[]; disabled=false;} (cline_mcp_settings.json)
-#   codex          {command; args;}  ([mcp_servers.<name>], deny_unknown_fields)
-#   amp            {command; args;}  (amp.mcpServers settings map)
+# verified 2026-11-06, codex/amp 2026-11-09, against the pinned versions; the
+# entries are built below). Files they land in: pi ~/.pi/agent/mcp.json, omp
+# ~/.omp/agent/mcp.json, claude-code ~/.claude.json (user scope), cline
+# cline_mcp_settings.json, codex [mcp_servers.<name>], amp's amp.mcpServers map,
+# kilo's OpenCode-fork dialect config.
 #
 # Server/package notes:
 #   * The binary comes from packages/mcp-for-blender.nix (PyPI sdist; not in
@@ -230,12 +227,10 @@ in {
       }
     ];
 
-    # Server on PATH for manual `mcp-for-blender` use, and as the STABLE
-    # spawn target the omp feed below names: /run/current-system/sw/bin/<exe>
-    # survives switches and GC, where a store path baked into the user-writable
-    # ~/.omp/agent/mcp.json rots the day its generation is collected (the
-    # 2026-11-28 omp-config de-store-pathing; other harness dialects keep the
-    # inline store path until each is verified to spawn with a full env).
+    # Server on PATH for manual `mcp-for-blender` use, and as the STABLE spawn
+    # target the omp feed below names (the header's de-store-pathing note; the other
+    # harness dialects keep the inline store path until each is verified to spawn with
+    # a full env).
     environment.systemPackages = [cfg.package];
 
     # The seven harness feeds (each module merges these into the user's own

@@ -16,9 +16,8 @@
 #     (`SG-DRIFT`). EVE JSON is tailed as STRUCTURED STREAMS by Alloy (modules/services
 #     /loki.nix fleet writer): labels event_type/in_iface/sid/action, src/dst in the line,
 #     so Grafana's provisioned "Network IDS" dashboard (and Coroot, which shares this
-#     host's Prometheus) see the same picture from either tap host. Engine stats leave via
-#     a suricatasc -> node_exporter textfile timer (suricata_* series). On a host without
-#     Loki the old journald tail remains as fallback shipping.
+#     host's Prometheus) see the same picture from either tap host. On a host without
+#     Loki the journald tail remains as fallback shipping.
 #     `suricata.edge` additionally taps `lo` (bpf-scoped to Traefik's PUBLIC entry-point
 #     ports): Cloudflare terminates the public clients' TLS at its edge, so loopback is
 #     the ONE place this box sees public requests as parseable cleartext HTTP - real
@@ -245,17 +244,14 @@
       {
         name = "coroot";
         ports = [p.coroot];
-        # 2026-11-14 (audit #17): the whole-tailnet blanket was the graph's last
-        # 100.64/10 accept on the server; the ONLY legitimate dialers are flake
-        # hosts running the agent (agentEnable hosts + the server's own local
-        # agent over loopback - loopback never traverses the tap). Verified live
-        # before narrowing: akos01:8080 had exactly one non-loopback established
-        # client, hp (100.92.36.52); nothing else dials 8080/4317. The
-        # microvm@vm-agents guest needs NO literal of its own: its pushes arrive
-        # SNATed through hp's exit-node path, i.e. as hp's IP (measured on akos01
-        # 2026-11-14: node "vm-agents" reporting, source 100.92.36.52). A future
-        # off-tailnet dialer (lab robot direct) would need a literal here - a
-        # guest sees nixosConfigurations={} so peerIPs cannot carry such hosts.
+        # 2026-11-14 (audit #17): narrowed from the whole-tailnet blanket (the
+        # graph's last 100.64/10 accept on the server) to the flake hosts running
+        # the agent - verified live before narrowing: akos01:8080 had exactly one
+        # non-loopback established client, hp. The microvm@vm-agents guest needs no
+        # literal: its pushes arrive SNATed through hp's exit-node path (measured
+        # 2026-11-14: node "vm-agents" reporting from 100.92.36.52). An off-tailnet
+        # dialer would need a literal here - a guest sees nixosConfigurations={} so
+        # peerIPs cannot carry it.
         from = peerIPs;
       }
     ])
@@ -864,8 +860,7 @@ in {
           # the cfg.enable block above (they must exist on every serviceGraph
           # host, tap or not - see the dangling-symlink note there). The rules
           # CONTENT is still tap-only: the optionalString gate keeps non-tap
-          # hosts shipping empty bytes. prometheus-rules-reload.path fires on the
-          # copy and reloads prometheus.
+          # hosts shipping empty bytes.
 
           # Pass-list mirrors the nft/iptables edges (v4 rules only - suricata CIDRs for the
           # ULA range would need HOME_NET v6 support; the tap is tailscale0, v4-dominated).
@@ -944,11 +939,10 @@ in {
                 "CAP_NET_ADMIN"
               ];
               ProtectSystem = "strict";
-              # /var/log/suricata, root-owned→suricata-owned, created BEFORE the daemon
-              # by systemd itself. The removed preStart script ran as User=suricata
-              # (User= covers ExecStartPre too - the old comment here was wrong), so its
-              # chown could never work; LogsDirectory is the root-side primitive. Holds
-              # the pidfile + the unix-command socket too (see the yaml pid-file key).
+              # LogsDirectory is the root-side primitive: a preStart chown would run
+              # as User=suricata (User= covers ExecStartPre too) and could never work.
+              # The dir also holds the pidfile + unix-command socket (see the yaml
+              # pid-file key).
               LogsDirectory = "suricata";
               RuntimeDirectory = "suricata";
               ReadWritePaths = ["/var/log/suricata"];
@@ -1022,7 +1016,6 @@ in {
           alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"EDGE-TOOL known attack/scanner UA"; flow:to_server; http.user_agent; content:"nuclei"; nocase; sid:@SID@; rev:1;)
           alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"EDGE-TOOL known attack/scanner UA"; flow:to_server; http.user_agent; content:"censys"; nocase; sid:@SID@; rev:1;)
         '';
-        # Replace every "@SID@" left-to-right with base+1, base+2, ...
         replaceSids = base: text: let
           parts = lib.splitString "@SID@" text;
           go = i: acc:

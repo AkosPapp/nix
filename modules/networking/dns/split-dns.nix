@@ -1,22 +1,20 @@
-# VPN-aware split DNS: make dnsmasq the system resolver and regenerate its dynamic include
-# whenever a VPN's usability actually changes. Every fleet host that runs Tailscale beside a
-# public resolver needs exactly this; what a host decides per-machine is only the enable flag,
-# whether it advertises the exit node / accepts tailnet routes, and how the AirLab forward is
-# reached (static on the always-in-lab servers, interface-gated on the laptop).
+# VPN-aware split DNS: dnsmasq as the system resolver, with a dynamic include regenerated
+# whenever a VPN's usability actually changes. Every fleet host running Tailscale beside a
+# public resolver needs this; a host only chooses the enable flag, whether it advertises the
+# exit node / accepts tailnet routes, and how the AirLab forward is reached (static on the
+# always-in-lab servers, interface-gated on the laptop).
 #
-# The resolver picture this sets up (the same one hp, legion5 and akos01 each hand-rolled
-# before it lived here):
+# The resolver picture (what hp, legion5 and akos01 each hand-rolled before it lived here):
 # - public backups, in strict order: the configured publicServers
-# - AirLab's DNS only for its zone (the DHCP-provided servers are otherwise ignored)
+# - AirLab's DNS only for its zone (DHCP-provided servers are otherwise ignored)
 # - Tailscale's MagicDNS and the other hosts' Traefik zones only while tailscale is connected
 # - netbird's zone via its DNS server (MODULES...splitDns.netbird.dnsServer) only while wt0 is
 #   up, the route to it leaves through wt0, and it answers the zone. netbird's DNS client is
 #   disabled by modules/networking/netbird.nix.
-# dnsmasq is restarted only when the generated include actually changes, and every *change* of
-# the tailscale/netbird/dnsmasq-forwarding verdict is logged by the updater (see the verdict
-# block below), because a suppressed forward is otherwise invisible from the client - and so is
-# a dnsmasq that answers its static records just fine while every forwarded query dies on its
-# way out (the forwarding-liveness probe below).
+# dnsmasq restarts only when the generated include actually changes, and every *change* of the
+# tailscale/netbird/dnsmasq-forwarding verdict is logged (see the verdict block): a suppressed
+# forward is invisible from the client, and so is a dnsmasq that answers its static records fine
+# while every forwarded query dies on the way out (the forwarding-liveness probe).
 {
   config,
   lib,
@@ -45,16 +43,10 @@
   selfFqdn = "${configName}.${tailnetDnsName}";
   selfIP = config.MODULES.networking.tailscale.hostIP;
 
-  # dnsmasq's dynamic include, regenerated on a timer. While tailscale is connected, every other
-  # host's zone and tailnet FQDN resolve to that host's tailscale IP - including the search-
-  # qualified form glibc tries first - and MagicDNS is only a fallback for unknown peers. The
-  # labForward block is emitted per its options (see splitDns.script placement below).
-  # netbird's zone points at its DNS server only while its route leaves through wt0 and it
-  # answers the zone; otherwise none of those lines exist and dnsmasq falls through to the public
-  # servers. The file is only replaced (and dnsmasq restarted) when its contents change, each
-  # change of the tailscale/netbird/dnsmasq verdict is logged so a suppressed forward is
-  # diagnosable, and a dnsmasq whose forwarding path has died restarts itself after three dead
-  # probes (see the forwarding-liveness block at the end of the script).
+  # dnsmasq's dynamic include, regenerated on the timer and by the watcher below. Its shape
+  # and the three gates (tailscale, netbird, dnsmasq forwarding-liveness) are the header
+  # picture; the forwarding-liveness probe at the end restarts dnsmasq after three dead
+  # probes.
   splitDns = pkgs.writeShellScript "split-dns" ''
     export PATH="${lib.makeBinPath [
       config.systemd.package
@@ -91,19 +83,17 @@
     fi
 
     # wt0 having an address proves nothing: the daemon can sit disconnected for hours with the
-    # interface left in place, and every query dnsmasq forwards into it blackholes - including
-    # netbird's own lookup of its management host, which turns one dropout into a permanent
-    # lockout. Ask the daemon instead: connected to Signal AND at least one relay available or
-    # one peer connected (peers legitimately sit Idle on a lazy mesh, so relays carry most of the
-    # "data plane alive" vote). Only then the zone probe still has to answer.
-    #
-    # That vote is deliberately weak, and measured on legion5 2026-11-01, is not enough on its
-    # own: netbird reported Management/Signal Connected and 3/3 relays available with
-    # peers.connected=1 while the one connected peer was an unrelated home Pi and the DNS server's
-    # own peer sat in Connecting - so every gate above passed and only the probe (rightly)
-    # suppressed the forward, for 17 minutes, silently, while robo4you.at fell through to
-    # Cloudflare's public answers. The DNS peer's own state is therefore carried into the verdict
-    # log below: "which peer is not up" is the first question every incident here asks.
+    # interface left in place, and every forward into it blackholes - including netbird's own
+    # lookup of its management host, turning one dropout into a permanent lockout. Ask the
+    # daemon instead: Signal connected AND (relays available or peers connected - peers
+    # legitimately sit Idle on a lazy mesh, so relays carry most of the "data plane alive" vote).
+    # Only then does the zone probe still have to answer.
+    # That vote is deliberately weak, and measured on legion5 2026-11-01, insufficient alone:
+    # netbird reported Signal connected with 3/3 relays and peers.connected=1 while the connected
+    # peer was an unrelated home Pi and the DNS server's own peer sat in Connecting - only the
+    # probe (rightly) suppressed the forward, for 17 minutes, silently, while robo4you.at fell
+    # through to Cloudflare. The DNS peer's state therefore rides in the verdict log below:
+    # "which peer is not up" is the first question every incident here asks.
     netbird_up=0
     netbird_verdict=wt0-down
     if ip link show dev wt0 up >/dev/null 2>&1; then
@@ -122,23 +112,21 @@
         case " $route " in
           *" dev wt0 "*)
             if [ "$relays" -gt 0 ] 2>/dev/null || [ "$peers" -gt 0 ] 2>/dev/null; then
-              # The zone probe has to see an actual SOA answer line. dig prints its
-              # ";; communications error ..." / ";; no servers could be reached" block on
-              # *stdout* even under +short, so a plain non-empty test is vacuously true: measured
-              # on legion5 2026-10-30, the probe "answered" for hours while tailscale's ts-input
-              # CGNAT drop ate every reply, and the black-holed forward this guard exists to
-              # prevent sat in the conf the whole time.
+              # The zone probe must see an actual SOA answer line: dig prints its
+              # "communications error"/"no servers could be reached" block on *stdout* even
+              # under +short, so a plain non-empty test is vacuously true - measured on
+              # legion5 2026-10-30 (the ts-input incident below), the probe "answered" for
+              # hours while every reply was eaten, leaving the black-holed forward this
+              # guard exists to prevent in the conf the whole time.
               #
-              # One attempt, retried across a few seconds instead of `+tries=3`: while a lazy peer
-              # has no WireGuard endpoint yet, the kernel refuses the *send* (EKEYEXPIRED, "ping:
-              # sendmsg: Required key not available"), so dig's three tries all fail inside ~0ms
-              # and a session that lands a moment later is missed by the run that woke it. The
-              # query doubles as the wake-up poke (a packet that dies in wg_xmit still drives
-              # netbird to dial: measured 2026-11-01, one ping moved an Idle peer to Connecting),
-              # so it has to keep being sent even when the peer is Idle - and now waits long
-              # enough in the same run to notice the dial it just caused. The retry pause is an
-              # `if`, not `&&`, so the loop body's last command cannot fail the run if this
-              # script ever grows `set -e`.
+              # One attempt per try, retried across seconds instead of `+tries=3`: while a lazy
+              # peer has no WireGuard endpoint the kernel refuses the *send* (EKEYEXPIRED), so
+              # dig's three tries all fail inside ~0ms and a session landing a moment later is
+              # missed. The query doubles as the wake-up poke (a packet that dies in wg_xmit
+              # still drives netbird to dial: measured 2026-11-01, one ping moved an Idle peer
+              # to Connecting), so it keeps being sent while Idle - and now waits long enough
+              # in the same run to notice the dial it caused. The retry pause is an `if`, not
+              # `&&`, so the loop body's last command cannot fail a future `set -e` run.
               netbird_verdict="peer=$peer_state probe=no-answer"
               attempt=0
               while [ "$attempt" -lt 3 ]; do
@@ -182,11 +170,11 @@
         # glibc qualifies bare names with `networking.domain` (this host's tailnet FQDN), dnsmasq
         # forwards those to MagicDNS, MagicDNS answers authoritatively SERVFAIL for a sub-name of
         # a peer - and dnsmasq then never answers its client at all (measured on legion5
-        # 2026-10-26: the same query <30ms direct, forever via dnsmasq; even the NOERROR replies
-        # arrive ~3s late). Every plain-name lookup on the box stalled ~10s behind that first
-        # search domain. The qualified forms of known hosts are answered locally instead, and the
-        # own subtree becomes authoritative here: an unknown qualified name gets a fast NXDOMAIN
-        # so glibc proceeds to the bare name, never through the swallowed forward.
+        # 2026-10-26: the same query <30ms direct, forever via dnsmasq; even NOERROR replies
+        # arrived ~3s late; every plain-name lookup stalled ~10s behind that search domain).
+        # Known hosts' qualified forms are answered locally instead, and the own subtree becomes
+        # authoritative here: an unknown qualified name gets a fast NXDOMAIN so glibc proceeds
+        # to the bare name, never through the swallowed forward.
         echo "host-record=${selfFqdn},${selfIP}"
         echo "local=/${selfFqdn}/"
       fi
@@ -242,27 +230,25 @@
       restarted=0
     fi
 
-    # Forwarding-liveness probe. The whole point of the verdict log is that a *correctly*
-    # suppressed forward is invisible from the client; its evil twin - dnsmasq alive but no
-    # longer able to send ANY query upstream - is worse, because the static address= records
-    # keep answering and the box looks perfectly healthy. Measured on legion5 2026-11-03: the
-    # running dnsmasq's fd table had grown 64 -> 1024 (its soft limit) inside 2.5 h of a roaming
-    # session, so when its periodic query-source-port rotation closed the old socket, the
-    # replacement socket() hit EMFILE (the leaker itself was never confirmed - the journal said
-    # what it could not do, not what filled the table) - and from that moment every forwarded
-    # query, public servers included, was dropped in silence while `address=` lookups still
-    # answered and systemctl still reported active(running). `dig @9.9.9.9` answered in 6 ms the
-    # entire time.
+    # Forwarding-liveness probe. A *correctly* suppressed forward is invisible from the client;
+    # its evil twin - dnsmasq alive but unable to send ANY query upstream - is worse: the static
+    # address= records keep answering and the box looks healthy. Measured on legion5 2026-11-03:
+    # dnsmasq's fd table grew 64 -> 1024 (its soft limit) in 2.5 h of a roaming session, so the
+    # socket from its periodic query-source-port rotation hit EMFILE at replacement (the leaker
+    # itself was never confirmed - the journal said what it could not do, not what filled the
+    # table) - and every forwarded query, public servers included, died in silence while
+    # `address=` lookups answered and systemctl reported active(running); `dig @9.9.9.9` answered
+    # in 6 ms the entire time.
     #
-    # So: ask dnsmasq itself for a unique name under .invalid (RFC 6761 - guaranteed upstream
-    # round trip, never cached, matches none of our zones), and accept ANY reply status
-    # (NXDOMAIN, NOERROR, even SERVFAIL or a captive portal's lie) as proof the
-    # send/rotate/receive cycle works. Silence counts against dnsmasq only when the same query
-    # reaches ${firstPublic} directly - while the network itself is down the restart would be
-    # pointless and the tailscale/netbird verdicts already say what is up. The restart fires on
-    # the third consecutive dead probe (3 x 10 s poll) so a transient stall cannot knock the
-    # resolver off live clients, and a run that just restarted dnsmasq for a conf change skips
-    # the probe - that restart already cleared whatever state the probe would find.
+    # So: ask dnsmasq for a unique name under .invalid (RFC 6761 - guaranteed upstream round
+    # trip, never cached, matches none of our zones) and accept ANY reply status (NXDOMAIN,
+    # NOERROR, even SERVFAIL or a captive portal's lie) as proof the send/rotate/receive cycle
+    # works. Silence counts against dnsmasq only when the same query reaches ${firstPublic}
+    # directly - restarting during a network outage is pointless, and the tailscale/netbird
+    # verdicts already say what is up. The restart fires on the third consecutive dead probe
+    # (3 x 10 s poll) so a transient stall cannot knock the resolver off live clients; a run that
+    # just restarted dnsmasq for a conf change skips the probe - that restart already cleared
+    # whatever state the probe would find.
     if [ "$restarted" = 1 ]; then
       dnsmasq_verdict=just-restarted
     else
@@ -293,13 +279,12 @@
     fi
 
     # One journal line per *change* of verdict. Every incident this file has collected (the
-    # swallowed MagicDNS SERVFAIL, the ts-input CGNAT black hole, the lazy peer that took 17
-    # minutes to dial, the fd-leaked resolver that stopped forwarding) was invisible from the
-    # client until someone hand-ran the gates, because a forward that is *correctly* suppressed
-    # leaves no trace: the resolver just answers from the public fallback, i.e. wrong-but-
-    # plausible answers instead of an error. The same string sits in $verdict_file
+    # swallowed MagicDNS SERVFAIL, the ts-input CGNAT black hole, the 17-minute lazy peer, the
+    # fd-leaked resolver) was invisible from the client until someone hand-ran the gates: a
+    # correctly suppressed forward leaves no trace - the resolver just answers from the public
+    # fallback, wrong-but-plausible instead of an error. The same string sits in $verdict_file
     # (world-readable), so "why is my zone not in the conf" and "is my resolver even forwarding"
-    # are answerable on a box whose journal needs root: `cat /run/split-dns.state`.
+    # are answerable without root: `cat /run/split-dns.state`.
     verdict="tailscale=$tailscale_verdict netbird=$netbird_verdict dnsmasq=$dnsmasq_verdict"
     if [ "$verdict" != "$(cat "$verdict_file" 2>/dev/null)" ]; then
       logger -t split-dns "$verdict"
@@ -307,11 +292,10 @@
     fi
   '';
 
-  # The timer below is the backstop; this is the fast path. `ip monitor` streams the same
-  # netlink events udev sees, so a VPN interface, address or route landing (netbird's wt0,
-  # tailscale's routes flushed on down) wakes the updater within ~1s instead of up to a poll
-  # interval plus script runtime. One burst of events (a reconnect flaps several routes)
-  # collapses to a single updater run, and `systemctl start` waits for it, serialising runs.
+  # The timer is the backstop; this is the fast path. `ip monitor` streams the same netlink
+  # events udev sees, so a VPN interface/address/route landing wakes the updater within ~1s
+  # instead of up to a poll interval plus script runtime. A burst of events collapses to one
+  # run, and `systemctl start` waits for it, serialising runs.
   splitDnsWatch = pkgs.writeShellScript "split-dns-watch" ''
     export PATH="${lib.makeBinPath [
       pkgs.iproute2
@@ -326,18 +310,17 @@
     done < <(exec ip monitor link address route)
   '';
 
-  # Tailscale's INPUT firewall (`ts-input`) is re-inserted at the head of the INPUT chain
-  # whenever tailscaled (re)syncs, and its last rule DROPs every packet from 100.64.0.0/10
-  # that does not arrive on tailscale0. netbird's 100.124.0.0/16 sits inside that CGNAT block,
-  # so all wt0 traffic - every reply from every netbird peer, r4uai01's DNS answers included -
-  # is eaten there, while netbird's own `-A INPUT -i wt0 -j ACCEPT` is *appended* after the
-  # jump and can never win the boot/restart race (measured on legion5 2026-10-30: the ts-input
-  # CGNAT DROP counter climbed in lockstep with `dig @100.124.160.88` timeouts; the reply was
-  # on the wire at +4ms, netbird's own nftables ACL accept fired, and iptables still killed it
-  # one table later). Re-prepend the wt0 accept so netbird sits where it meant to be; its
-  # nftables ACL table runs at the same hook before iptables-compat and is not terminal across
-  # tables, so it still governs which netbird peers may reach us - this rule only undoes the
-  # cross-vendor CGNAT-range collision, for both directions of the DNS path this module needs.
+  # Tailscale's INPUT firewall (`ts-input`) is re-inserted at the head of INPUT whenever
+  # tailscaled (re)syncs, and its last rule DROPs every packet from 100.64.0.0/10 that does not
+  # arrive on tailscale0. Netbird's 100.124.0.0/16 sits inside that CGNAT block, so all wt0
+  # traffic - every reply from every netbird peer, r4uai01's DNS answers included - is eaten
+  # there, while netbird's own `-A INPUT -i wt0 -j ACCEPT` is *appended* after the jump and can
+  # never win the race (measured on legion5 2026-10-30: the ts-input DROP counter climbed in
+  # lockstep with `dig @100.124.160.88` timeouts; the reply was on the wire at +4ms, netbird's
+  # nftables ACL accept fired, and iptables still killed it one table later). Re-prepend the wt0
+  # accept; netbird's nftables ACL table runs at the same hook before iptables-compat and is not
+  # terminal across tables, so it still governs which peers may reach us - this rule only undoes
+  # the cross-vendor CGNAT-range collision.
   wt0InputGuard = pkgs.writeShellScript "wt0-input-guard" ''
     export PATH="${lib.makeBinPath [pkgs.iptables]}"
     # Remove every existing copy (netbird keeps appending its own, wherever the jump left
@@ -508,10 +491,8 @@ in {
       type = types.bool;
       default = true;
       description = ''
-        Re-prepend an `-i wt0 -j ACCEPT` INPUT rule ahead of tailscale's ts-input jump on
-        every wt0/tailscale0 appearance (and on a slow timer). tailscale's CGNAT drop
-        (100.64.0.0/10 not on tailscale0) otherwise silently eats every netbird reply,
-        because netbird's own wt0 accept is appended after tailscale's prepended jump.
+        Enable the wt0-input-guard unit; see its script's header for why the rule is needed
+        (tailscale's CGNAT drop silently eats every netbird reply).
       '';
     };
   };

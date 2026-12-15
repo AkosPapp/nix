@@ -7,8 +7,7 @@
 # Amp (Sourcegraph's agentic coding CLI, `amp`) from the vendor's own npm
 # release. nixpkgs' `amp` is an UNRELATED package (amp.rs, "Modern text editor
 # inspired by Vim" - verified 2026-11-09 on both fleet pins), so the fleet
-# vendors the binary, the same doctrine as packages/kilo-cli.nix (broken nixpkgs
-# name collision, vendor tarball, no allowBroken).
+# vendors the binary, the same doctrine as packages/kilo-cli.nix.
 #
 # The @ampcode/cli npm package is a stub: a postinstall picks a per-platform
 # package (@ampcode/cli-<os>-<arch>), so the linux-x64 tarball IS the binary -
@@ -18,11 +17,10 @@
 # below is npm's own integrity for that tarball (registry metadata), so a bump
 # = swap version + `nix-prefetch-url` (or read the registry's sha512 integrity).
 #
-# Verified running on legion5 2026-11-09: `amp --version` from the untouched
-# tarball binary answers on stock NixOS - it is a bun-compiled static-ish ELF
-# like kilo's, so NO autoPatchelfHook and NO dontStrip drama was needed (strip
-# was simply skipped the same way; keep it that way if the release layout ever
-# changes: stdenv's strip corrupts bun-appended payloads, kilo-cli.nix note).
+# Verified running on legion5 2026-11-09: the untouched tarball binary answers
+# `amp --version` on stock NixOS - a bun-compiled static-ish ELF like kilo's,
+# so no autoPatchelfHook; keep dontStrip if the release layout ever changes:
+# stdenv's strip corrupts bun-appended payloads (kilo-cli.nix note).
 stdenv.mkDerivation (finalAttrs: {
   pname = "amp-cli";
   version = "0.0.1794225648-g45053b";

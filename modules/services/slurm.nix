@@ -11,7 +11,7 @@
 # or Suricata fires SG-DRIFT on every job submission.
 #
 # Gaps found in nixpkgs' services/computing/slurm/slurm.nix against the 25.11.8.1 it builds
-# (all verified on legion5 2026-10-29 with the real binaries, not from docs):
+# (all verified on legion5 2026-10-29 against the real binaries):
 #   * It never emits `SlurmctldHost`, and 25.11 FATALS without one - `_load_slurmctld_host()`
 #     in src/common/read_config.c logs "No SlurmctldHost defined." and fails the config load.
 #     Its `controlMachine` option cannot substitute: the file's keys are matched case-sensitively
@@ -29,8 +29,7 @@
 #   * slurmd's cgroup/v2 path creates the slurmstepd scope through a dbus call to the SYSTEM
 #     manager, so it needs the unit's Delegate=yes (nixpkgs does set that). Running the same
 #     config as an ordinary user dies with "systemd scope for slurmstepd could not be set" -
-#     which is a permissions artifact, not a config fault (that is what the /tmp/opencode/slurm-proto
-#     run in this session established).
+#     a permissions artifact, not a config fault.
 #
 # Node resources must be spelled out. slurm.conf.5: RealMemory's "default value is 1" (MiB) and
 # slurmd validates CPUs/RealMemory against the real machine at registration, so an

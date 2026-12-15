@@ -60,8 +60,8 @@ in {
       type = types.str;
       default = "lscr.io/linuxserver/joplin:v3.7.21-ls73";
       description = ''
-        Container image, pinned to the latest release at the time of writing (the -lsNN suffix is
-        LSIO's own build revision; the leading part is the Joplin desktop version). LSIO mirrors
+        Container image (the -lsNN suffix is LSIO's own build revision; the leading part is
+        the Joplin desktop version). LSIO mirrors
         its GitHub release tags verbatim, v prefix included - `3.7.21-ls73` without the v is
         `manifest unknown` (hp, 2026-10-27 first boot). Bumping the tag is the upgrade path; the
         nightly docker-images-update timer only ever pulls this same tag, so the app updates
@@ -87,7 +87,7 @@ in {
         Sync target "File system", path = the containerSyncPath value, and Synchronise. Until
         then the container serves an empty desktop.
 
-        Hermes' side of the comparison, honestly: this is a SYNCED copy, not a live view. Agent
+        Hermes' side of the comparison: this is a SYNCED copy, not a live view. Agent
         writes land in the app on the NEXT sync (auto-sync is off by default; enable it in the
         same options page), and Joplin owns the folder the way syncthing users use it - whole
         files, last-write-wins. Trilium's ETAPI round-trips are live; file edits are batch.

@@ -191,8 +191,6 @@
         # here (the secret itself is spliced in at preStart, same env var as the others).
         double_puppet_server_map.${matrix.serverName} = matrix.clientUrl;
         login_shared_secret_map = {};
-        # Left empty rather than "generate", which would rotate them on every restart (the
-        # config is rewritten from the store each time).
         avatar_proxy_key = "";
         direct_media.server_key = "";
         # History into new portals; discord's key shape (top-level backfill above is ignored).
@@ -276,8 +274,6 @@
         servers = {};
         secrets = {};
       };
-      # Left empty rather than "generate", which would rotate them on every restart (the
-      # config is rewritten from the store each time).
       public_media.signing_key = "";
       direct_media.server_key = "";
       encryption.pickle_key = "";
@@ -354,9 +350,8 @@
           # rooms readable for the summaries.
           allow_key_sharing = true;
           verification_levels.share = "unverified";
-          # Empty rather than "generate" (would rotate on every restart, the config is rewritten
-          # from the store each time); preStart splices the sops value. Stored with its "hex:"
-          # PkKey scheme prefix so mautrix parses it as exactly 32 bytes.
+          # Kept empty like the keys above; preStart splices the sops value. Stored with
+          # its "hex:" PkKey scheme prefix so mautrix parses it as exactly 32 bytes.
           pickle_key = "";
         };
     };

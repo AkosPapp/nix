@@ -154,8 +154,8 @@ class MatrixClient:
 
 
 CLIENT = MatrixClient()
-# ThreadingHTTPServer serves alerts concurrently; serialize room ensure/create/recreate so
-# a burst cannot race two create_room calls for one key (the loser's room would orphan).
+# ThreadingHTTPServer serves alerts concurrently; the room lifecycle serializes
+# under this lock so a burst cannot orphan a room (rationale in post()'s docstring).
 ROOM_LOCK = threading.Lock()
 
 
@@ -319,8 +319,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print(f"admin DM failed: {e}", flush=True)
             notified = False
 
-        # 2. The diagnosis request, in the shared alert+agent room, only for severities
-        #    listed in diagnose_on (resolved/OK alerts are announced above, not diagnosed).
+        # 2. The diagnosis request, in the shared alert+agent room, only for
+        #    severities listed in diagnose_on (see the CONFIG note there).
         diagnosed = False
         if CONFIG["hermes"] and sev in CONFIG["diagnose_on"]:
             mention = f'<a href="https://matrix.to/#/{urllib.parse.quote(CONFIG["hermes"])}">{esc_at(CONFIG["hermes"])}</a>'

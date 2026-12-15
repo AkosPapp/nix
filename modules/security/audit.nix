@@ -40,9 +40,9 @@
       # in 9 h, overflowed the audit backlog (196 s cumulative task-blocking, and the
       # audit-target uids' execve rules pay that stall: hermes' 2026-10-26 20:00 cron
       # workers blew their 30 s ack window), and the audit-forward -> journald -> alloy
-      # -> loki replay of that backlog pinned the machine at load 10/8. A flooded audit
-      # is a silent audit anyway; coroot's own inventory lists loaded eBPF programs.
-      # If bpf witnessing is ever wanted again, it must be on hosts without an agent.
+      # -> loki replay of that backlog pinned the machine at load 10/8; coroot's own
+      # inventory lists loaded eBPF programs. If bpf witnessing is ever wanted again,
+      # it must be on hosts without an agent.
       "-w /etc/shadow -p wa -k secret-access"
       "-w /etc/sudoers -p wa -k secret-access"
       "-w /etc/sudoers.d/ -p wa -k secret-access"
@@ -114,7 +114,7 @@ in {
   config = mkMerge [
     (mkIf cfg.enable {
       # nixpkgs synthesizes the -D/-b/-f/-r preamble and the final -e from these options,
-      # so group 0 lives here, not in `rules`. enable="lock": auditctl can't be switched off
+      # so the preamble lives here, not in `rules`. enable="lock": auditctl can't be switched off
       # at runtime (reboot to reload rules - the point of §3 being that a rooted service
       # cannot silence the witness); backlogLimit 8192 and failureMode "printk" are the plan's
       # "-b 8192 -f 1" (audit must never silently stop: printk keeps screaming on the console;

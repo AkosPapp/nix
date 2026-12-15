@@ -1,16 +1,14 @@
 # Kilo Code CLI (`kilo`) with declarative gateway config - the fleet's twin of the
-# retired modules/services/opencode.nix for the OpenCode fork Kilo ships (docs: "The
-# Kilo CLI is a fork of OpenCode and supports the same configuration options",
-# kilo.ai/docs/code-with-ai/platforms/cli). nixpkgs `kilo` is broken
-# (NixOS/nixpkgs#542516), so the package comes from packages/kilo-cli.nix.
+# retired modules/services/opencode.nix, for Kilo (an OpenCode fork whose config
+# options match upstream). nixpkgs `kilo` is broken (NixOS/nixpkgs#542516), so the
+# package comes from packages/kilo-cli.nix.
 #
 # Differences from (upstream) OpenCode that matter here (each verified against the v7.8.18
 # binary or the CLI docs on 2026-11-05):
 #   * Config dir is ~/.config/kilo and the file is kilo.json(c) - the legacy
 #     opencode.json fallback is read, but ~/.config/opencode is NOT (docs warn
 #     explicitly), so this module renders its own file instead of sharing
-#     opencode's. Same keyless + {file:<sops path>} apiKey doctrine as
-#     the retired modules/services/opencode.nix, which the fork's schema accepts verbatim.
+#     opencode's. Same keyless + {file:<sops path>} apiKey doctrine.
 #   * {env:VAR}/{file:VAR} references resolve ONLY in trusted config (global
 #     ~/.config/kilo, KILO_CONFIG, or org-managed) - never in project config -
 #     so the sops-mount apiKey form below must stay in the GLOBAL layer; a
@@ -49,9 +47,8 @@
 
   # Catalogue entry for a wire id (the directName - the bare Aqueduct id; the
   # "futurelab/..." catalogue key is the gateway's prefix spelling, see
-  # model-catalog.nix). {} when
-  # the id is not in the shared table, so renders fall back to the explicit
-  # per-model options below.
+  # model-catalog.nix). {} when the id is not in the shared table, so renders
+  # fall back to the explicit per-model options below.
   catalogFor = n: let
     hits = builtins.attrValues (lib.filterAttrs (_: m: m.directName == n) catalog);
   in
@@ -70,8 +67,8 @@
       npm = "@ai-sdk/openai-compatible";
       baseUrl = "https://futurelab.robo4you.at/v1";
       # Aqueduct key 1 of 3; the per-harness key split is documented in pi.nix's
-      # defaultProviders comment (kilo 1, omp 2, pi 1; key 3's opencode retired
-      # 2026-11-27; the gateways carry all three keys and rotate per request).
+      # defaultProviders comment (the gateways carry all three keys and rotate
+      # per request).
       apiKeySecret = "futurelab_api_key1";
       # One-model endpoint; nothing to discover. Keyed by directName, facts
       # filled from the shared table at render time (AGENTS.md Rule 2).

@@ -7,13 +7,9 @@
 #   herdr-desktop  the GUI "Herdr" app                  - bin/herdr-app + .desktop + icon
 #
 # All three come from nixpkgs (pkgs/by-name/he/herdr*), so there is nothing to maintain here:
-# versions move when the nixpkgs-unstable pin moves. Pin state measured 2026-11-08: this
-# flake's nixpkgs-unstable rev 1c89083e451e has only the TUI (0.9.5); herdr-core 0.1.15 and
-# herdr-desktop 0.1.10 exist on the branch tip but not at our rev. (2026-12-07 re-check at the
-# 26.11 bump: all three are now in stable nixos-26.11 too - the unstable pin still leads on
-# versions.) One 'nix flake update
+# versions move when the nixpkgs-unstable pin moves, and one 'nix flake update
 # nixpkgs-unstable' brings all three in - see the assertions for what a switch says when the
-# pin has not moved yet.
+# pin is too old for a requested piece.
 #
 # herdr-core owns its core/holder processes as transient systemd user services;
 # this module never replaces them with a competing system unit. Both products
@@ -23,30 +19,27 @@
 #
 # What we DO provide is the scaffolding a user manager cannot make for itself: linger (so
 # /run/user/<uid> exists at boot - the directory the core puts its sockets in) and the
-# private config/state directories. Look at what came up with `systemctl --user`. The
-# app's agent MENU is declarative too (MODULES.services.herdr.agents ->
+# private config/state directories. The app's agent MENU is declarative too (MODULES.services.herdr.agents ->
 # ~/.config/herdr-app/programs.json, merged at activation): upstream's built-in
 # table (verified against v0.1.10's defaults/programs.json 2026-11-09) lacks the
 # fleet's omp/cline/kilo, so without this the GUI never offers them and their
 # panes render as generic "Program" tiles (legion5 report 2026-11-09).
 #
 # Multiple machines: enable the module per host and list the users who get state
-# (including hp/root as the hub operator). Machines join each other over SSH:
-# `herdr machine add <host>` / `hc machine add <host>`
-# - which is exactly why the binaries are installed on the headless servers too: an
+# (including hp/root as the hub operator); machines join each other over plain SSH -
+# which is exactly why the binaries are installed on the headless servers too: an
 # agent in an hp terminal keeps running there after you disconnect.
 #
 # The TUI's machine list is DECLARATIVE (MODULES.services.herdr.machines, 2026-11-09): the
 # fleet's herdr-enabled hosts appear automatically (derived from nixosConfigurations exactly
 # like service-graph's peer tables - hostIP + MODULES.networking.sshClient.hostKeys), so every
 # herdr user on every host sees the same catalog with the same deterministic profile ids and
-# nobody ever types `machine add` for a fleet box. That is what makes the hp-as-hub phone
-# story work: the phone (Termius) connects to ONE host (hp), and hp's herdr client
-# sidebar already carries legion5/akos01/whatever-is-enabled - adding a host (tailnet or
-# not: declare it under `machines` with hostname+knownHosts like r4uai00 will be) is one
-# deploy, not N manual `machine add`s per user per host. Non-flake hosts are plain
-# declarations; their public host keys are restated as known_hosts lines because nothing
-# in the flake knows them.
+# nobody ever types `machine add` for a fleet box - which is what makes the hp-as-hub
+# phone story work: the phone connects to ONE host (hp) whose sidebar already carries
+# the whole fleet, so adding a host (tailnet or not: declare it under `machines` with
+# hostname+knownHosts, the r4uai00 pattern below) is one deploy. Non-flake hosts are
+# plain declarations; their public host keys are restated as known_hosts lines because
+# nothing in the flake knows them.
 #
 # The CORE catalog is runtime data, but its REMOTE core IDs are portable. Opt-in
 # coreRegistry bridges only <state>/herdr-core/<session>/machines.json through a
@@ -68,10 +61,11 @@
 # :22 in both directions - hp's nightly znapzend push dials it the same way) and is not a
 # service-uid flow the jail or the Suricata tap sees.
 #
-# Why install* default to "does the pin have it" rather than true: with the pin still at
-# 1c89083e451e a flat true would make every host that merely wants the TUI fail its
-# assertions. Packages resolve through `or null` for the same reason - a stale pin should
-# name the command that fixes it, not die as an "undefined attribute path" mid-switch.
+# Why install* default to "does the pin have it" rather than true: whenever the pin
+# predates a package, a flat true would make every host that merely wants the TUI fail
+# its assertions. Packages resolve through `or null` for the same reason - a stale pin
+# should name the command that fixes it, not die as an "undefined attribute path"
+# mid-switch.
 {
   config,
   lib,
@@ -89,10 +83,8 @@
 
   # The three packages. The fleet builds against pkgs-unstable (the pin modules/services/
   # coroot.nix already uses for exactly this reason: herdr, its core and its desktop app are
-  # a Rust/zig trio that only ever lands in nixpkgs -stable a cycle late), so that is where
-  # they come from. `or null` rather than a direct select so a stale pin says which package
-  # is missing (see the assertions) instead of taking down every host that enables this
-  # module with "the attribute 'herdr-desktop' does not exist".
+  # a Rust/zig trio that only ever lands in nixpkgs -stable a cycle late); `or null`
+  # selection for the reason in the header.
   herdrPkg = pkgs-unstable.herdr or null;
   corePkg = pkgs-unstable.herdr-core or null;
   # The desktop app depends on herdr-core by attribute name and pulls in vulkan-loader,
@@ -109,8 +101,7 @@
     then
       pkgs-unstable.herdr-desktop.overrideAttrs (final: prev: {
         buildInputs = (prev.buildInputs or []) ++ [pkgs-unstable.zstd];
-        # Sidebar-name fix (measured on legion5 2026-11-12, live-patched into the running
-        # app's mod dir first): the bundled agents mod shows an agent's live chat title ONLY
+        # Sidebar-name fix (measured on legion5 2026-11-12): the bundled agents mod shows an agent's live chat title ONLY
         # when tab.name equals the programs.json display name - and OUR entry for omp IS
         # "oh-my-pi" - so every tab herdr auto-numbered (splits, adopted terminals, "+")
         # falls back to that display name and the chat title is never seen. Upstream fixed
@@ -426,11 +417,10 @@
   # .entry(key).or_default().over(entry)`, and window.rs re-runs load() whenever
   # that file changes, so an activation-time write hot-reloads a running app).
   #
-  # Upstream's built-in table knows claude, codex, pi, opencode, amp and friends
-  # but NOT the fleet's other harnesses (omp, cline, kilo have no entry, so the
-  # menu never offers them and their panes fall back to the generic hash-colored
-  # "Program" tile). cfg.agents renders the override file so the NixOS-declared
-  # harness set is the declared herdr set. Entry schema (src/programs.rs Entry):
+  # Upstream's built-in table knows claude, codex, pi, opencode, amp and
+  # friends but not the fleet's other harnesses (see the header), so cfg.agents
+  # renders the override file and the NixOS-declared harness set is the declared
+  # herdr set. Entry schema (src/programs.rs Entry):
   # name/icon/tint/tile/color plus `match` (extra process names, serialized as
   # "match") and `run` (the command a menu entry starts; an entry WITHOUT run is
   # display-only). The app lists only entries whose run command `command -v`
@@ -811,8 +801,8 @@
   # users-list shape by that module's design: hermes is a SERVICE account whose
   # HOME is its stateDir (upstream creates .hermes inside it).
   skillWanted = let
-    # rows: { harness user } - derived pairs plus the declared extras, minus
-    # whatever `disable` names.
+    # rows: { harness user } - derived pairs plus the declared extras (`disable`
+    # is subtracted at the outer filter).
     pairs =
       (
         (lib.optionals (config.MODULES.services.omp.enable or false)
@@ -918,15 +908,12 @@
   in
     lib.optionals cfg.skills.enable (lib.concatMap rule skillWanted);
   # ── cli.service: the TUI server for the no-linger accounts ───────────────
-  # Why a system unit at all: herdr's own remote bootstrap spawns NO remote server
-  # for an account without a systemd user manager (measured 2026-11-10 against hp's
-  # linger-less hermes: the client authenticated and the bridge ran, but `ps`
-  # during the attach showed no server ever starting), and this account must never
-  # get a user manager (modules/services/hermes-agent.nix: the gateway would route
-  # cron workers through systemd-run --user, out of the sandbox). So the unit owns
-  # the server and every client - hub, laptop, direct ssh - only attaches to the
-  # live $HOME/.config/herdr/herdr.sock (measured: against a server already up, the
-  # same --remote attach reached the pane UI; the pane shell drew a real prompt).
+  # Why the unit exists at all: see the cli.service option docs (both bootstrap
+  # paths fail for these accounts - the measurement is hp's 2026-11-10 hermes
+  # test). The unit owns the server; every client - hub, laptop, direct ssh -
+  # only attaches to the live $HOME/.config/herdr/herdr.sock (measured: against
+  # a server already up, the same --remote attach reached the pane UI; the pane
+  # shell drew a real prompt).
   #
   # `herdr server` runs in the FOREGROUND (measured: `timeout 4 herdr server` held
   # the tty for the full 4s and rc=124), so Type=simple: systemd tracks the real
@@ -1030,10 +1017,7 @@ in {
 
     installCore = mkOption {
       type = types.bool;
-      # Default "install it when this pin has it": herdr-core is newer than the fleet's
-      # nixpkgs pins, so a flat true would fail the assertion on hosts that only ever wanted
-      # the TUI. Set true explicitly where the app stack is wanted, and the assertion then
-      # points at the one command that fixes it.
+      # "install it when this pin has it" - see the header's last paragraph.
       default = pkgs-unstable ? herdr-core;
       description = ''
         Put herdr-core (bin/hc, bin/herdr-core) on the system PATH. This is the backend the
@@ -1061,9 +1045,8 @@ in {
     agents = mkOption {
       type = types.attrsOf (types.submodule agentEntrySubmodule);
       default = {
-        # The fleet harnesses herdr-app's built-in table lacks (verified
-        # against v0.1.10's defaults/programs.json 2026-11-09: claude, codex,
-        # pi, opencode, amp, hermes, ... are in; omp, cline and kilo are not).
+        # The fleet harnesses herdr-app's built-in table lacks (see the
+        # agentEntrySubmodule comment).
         omp = {name = "oh-my-pi";};
         cline = {name = "Cline";};
         kilo = {name = "Kilo Code";};
@@ -1122,15 +1105,12 @@ in {
 
       products = mkOption {
         type = types.listOf (types.enum ["herdr" "herdr-core"]);
-        # "does the pin have it" (the install* doctrine): herdr-core teaches
-        # hc (sub-agents, terminals, background tasks - the delegation surface
-        # fleet agents actually need), herdr the TUI's pane control. Both
+        # "does the pin have it" (the install* doctrine). Both skills
         # self-scope via their description ("use only when..."), so shipping
-        # both costs context only when relevant. Each names the package whose
-        # source carries it; a pin too old to have herdr-core drops that skill
-        # rather than failing a host that merely enabled the module, while an
-        # EXPLICIT products request the pin cannot serve fails the assertion
-        # with the flake-update hint.
+        # both costs context only when relevant. A pin too old to have
+        # herdr-core drops that skill rather than failing a host that merely
+        # enabled the module, while an EXPLICIT products request the pin
+        # cannot serve fails the assertion with the flake-update hint.
         default = lib.optionals (herdrPkg != null) ["herdr"] ++ lib.optionals (corePkg != null) ["herdr-core"];
         defaultText = literalExpression ''
           [ "herdr" ] ++ [ "herdr-core" ], each only when pkgs-unstable carries it
@@ -1281,7 +1261,7 @@ in {
           ++ lib.optionals cfg.installCore [
             {
               assertion = corePkg != null;
-              message = "MODULES.services.herdr.installCore: pkgs-unstable.herdr-core is not in this flake's nixpkgs-unstable pin (rev 1c89083e451e predates it; the branch has had it since). Run 'nix flake update nixpkgs-unstable', or set installCore = false on a host that only needs the TUI.";
+              message = "MODULES.services.herdr.installCore: pkgs-unstable.herdr-core is not in this flake's nixpkgs-unstable pin (a rev predating its landing; the branch has had it since 2026-11). Run 'nix flake update nixpkgs-unstable', or set installCore = false on a host that only needs the TUI.";
             }
           ]
           ++ lib.optionals cfg.installApp [

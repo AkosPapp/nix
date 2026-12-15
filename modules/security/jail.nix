@@ -1,5 +1,5 @@
 # PLAN.md §2 Layer 2 (Tier A) + §3.4 egress LOG - the MODULES.security.jail factoring of the
-# pattern hermes-agent.nix pioneered: ProtectSystem=strict + per-uid egress chain + (new) a
+# pattern hermes-agent.nix pioneered: ProtectSystem=strict + per-uid egress chain + a
 # LOG before every REJECT so each blocked lateral move lands in journald -> Loki -> Grafana.
 #
 # Two backends, one spec: a jailed service declares its jail ONCE here (units, paths, egress
@@ -221,8 +221,7 @@
   ownSecretsMask = ["/run/docker.sock" "/var/lib/docker"];
 
   # Fleet table, mirroring LIMITS/PORTS: enable=false by default, hosts flip it. Specs are the
-  # §2.2 "Data tier" assignments; anything whose runtime paths I cannot verify offline is left
-  # disabled with a TODO rather than shipped half-spec'd.
+  # §2.2 "Data tier" assignments.
   table =
     {
       postgresql = {

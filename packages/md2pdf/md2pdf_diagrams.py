@@ -14,20 +14,15 @@ covers loading them at print time. Explicit width/height attrs from the
 SVG's viewBox keep Chromium from collapsing SVGs without intrinsic size.
 
 tikz fences compile through a pinned texlive (preamble written HERE, not
-trusted from the document): standalone + tikz + tikz-cd + circuitikz +
-amssymb, so commutative diagrams (tikz-cd), circuit schematics
-(circuitikz) and plain vector/geometry maths all work. Output goes
+trusted from the document). Output goes
 pdflatex (standalone's crop -> tight page) -> dvisvgm --pdf -> SVG with
 vectorised (Type42) fonts. pdflatex failing on a construct it cannot
 handle (e.g. unicode-math) falls back to lualatex once before the fence
 degrades to its literal source block.
 
 schematex fences render through the schematex npm engine via
-md2pdf_schematex.js (pure string -> string SVG, no browser): 50+
-industry diagram families - IEEE/IEC logic gates, SPICE-style circuit
-netlists, ladder logic, SLD, P&ID, UML, BPMN, Petri nets, fault trees,
-ERDs, genograms. Strict render; invalid DSL falls back to the source
-block, loud on stderr.
+md2pdf_schematex.js (pure string -> string SVG, no browser). Strict
+render; invalid DSL falls back to the source block, loud on stderr.
 
 Usage: md2pdf_diagrams.py SRC OUT.md TMPDIR TEXLIVE_BIN DVISVGM NODE JS
                          STXDIR STRICT
@@ -44,7 +39,7 @@ import sys
 # extended with the language + optional ```mermaid-style "Title".
 FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})[ \t]*(tikz|schematex)([ \t]+.*)?$")
 
-# Everything a tikz fence may assume, and nothing more (see the header).
+# Everything a tikz fence may assume, and nothing more.
 # The exact class/package lines were the verified-compact-crop set on
 # legion5 2026-12-01: \documentclass[tikz,...]{standalone} + circuitikz
 # produced a 612x792pt page in the SVG (crop lost to the preview layer)

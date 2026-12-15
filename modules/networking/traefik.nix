@@ -44,11 +44,10 @@ in {
       );
       description = ''
         Flake host names whose Traefik runs the edge-analytics access-log pipeline. The
-        observability hub (the host that runs Grafana, see MODULES.services.loki
-        .fleetGrafanaUrl) provisions the fleet-edge board when such a peer exists, even
-        without access logs of its own - the job=traefik-access streams ride
-        MODULES.services.loki.fleetPushTargets into the hub's Loki (hp is the public door,
-        akos01 the dashboard, 2026-11-26).
+        observability hub (the Grafana host, see MODULES.services.loki.fleetGrafanaUrl)
+        provisions the fleet-edge board when such a peer exists, even without access logs of
+        its own: the job=traefik-access streams ride MODULES.services.loki.fleetPushTargets
+        into the hub's Loki (hp is the public door, akos01 the dashboard, 2026-11-26).
       '';
     };
 
@@ -194,12 +193,11 @@ in {
               description = ''
                 What `stripPrefix` removes; `pathPrefix` itself when null. Set it *shorter* than
                 `pathPrefix` to claim a deeper path than the backend serves from its own root:
-                omniroute.nix registers the funnel route at `/omniroute/v1` - so nothing else the
-                proxy serves is reachable from the Funnel at all - while the backend still has to
-                receive its own `/v1/...`, which means stripping only `/omniroute`. It has to be a
-                prefix of
-                `pathPrefix` (asserted), otherwise the backend would be handed a path it never
-                serves and the route would 404 on every request.
+                omniroute.nix registers the funnel route at `/omniroute/v1` (nothing else the
+                proxy serves is reachable from the Funnel) while the backend still receives its
+                own `/v1/...`, so only `/omniroute` is stripped. Must be a prefix of
+                `pathPrefix` (asserted) or the backend gets a path it never serves and every
+                request 404s.
               '';
             };
             tailnetOnly = mkOption {
@@ -253,8 +251,8 @@ in {
           in `services`. Requests arrive through the Cloudflare Tunnel
           (modules/networking/dns/cloudflare.nix), which terminates TLS at Cloudflare's edge and
           forwards plain HTTP here - so these routers carry no TLS and no step-ca certificate,
-          and creating a record for each name is that module's job. This is the only internet
-          door that exists: nothing here listens on a public port.
+          and the tunnel module creates the DNS record for each name. The only internet door
+          that exists: nothing here listens on a public port.
         '';
       };
 
@@ -312,18 +310,16 @@ in {
 
           log.level = "INFO";
           # Unconfigured, Traefik's accessLog writes CLF lines to stdout -> journal (the
-          # unit=traefik.service spine). Enabling MODULES.networking.traefik.accessLogs
-          # switches to JSON lines in a dedicated file - the edge-analytics pipeline below
-          # tails it, and permissions need no wiring: Traefik creates the directory 0755
-          # and the file 0664 (openAccessLogFile in pkg/middlewares/accesslog/logger.go),
-          # so the DynamicUser alloy reads without group membership.
+          # unit=traefik.service spine). Enabling accessLogs switches to JSON lines in a
+          # dedicated file that the edge-analytics pipeline below tails; permissions need no
+          # wiring: Traefik's openAccessLogFile creates the file 0664 (pkg/middlewares/
+          # accesslog/logger.go), so the DynamicUser alloy reads without group membership.
           accessLog =
             if cfg.accessLogs.enable
             then {
-              # The directory must pre-exist: Traefik's openAccessLogFile does MkdirAll,
-              # but the unit runs as the (static) traefik user, which cannot mkdir under
-              # root-owned /var/log - measured on hp 2026-11-13: every boot logged
-              # "mkdir /var/log/traefik: permission denied" and the whole edge-analytics
+              # The DIRECTORY must pre-exist: the unit runs as the (static) traefik user,
+              # which cannot mkdir under root-owned /var/log - measured on hp 2026-11-13:
+              # every boot logged "mkdir /var/log/traefik: permission denied" and the whole
               # pipeline (Alloy -> Loki job=traefik-access) silently tailed nothing.
               filePath = "/var/log/traefik/access.log";
               format = "json";
@@ -388,9 +384,8 @@ in {
         };
       };
 
-      # accessLogs' file dir: root-owned /var/log cannot be mkdir'd by the traefik unit
-      # (see the accessLog comment), so tmpfiles owns it. 0755 + file 0664 is exactly
-      # what the Alloy tail (DynamicUser) needs to read the log without group wiring.
+      # accessLogs' file dir: root-owned /var/log cannot be mkdir'd by the traefik
+      # unit (see the accessLog comment), so tmpfiles owns it.
       systemd.tmpfiles.rules = lib.optionals cfg.accessLogs.enable [
         "d /var/log/traefik 0755 traefik traefik - -"
       ];

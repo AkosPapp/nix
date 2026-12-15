@@ -24,7 +24,7 @@ in {
         wherever the OmniRoute gateway is enabled, since the gateway by itself only answers
         HTTP - the chat UI is what makes it usable from a phone or another machine. Set to
         `false` to keep the gateway headless, or `true` on a host with no gateway of its own
-        (see `openaiUrl`). (Followed litellm.enable until phase 3, 2026-11-09.)
+        (see `openaiUrl`).
       '';
     };
 
@@ -32,8 +32,8 @@ in {
       type = types.nullOr types.str;
       default = "omniroute_api_key";
       description = ''
-        sops secret holding the OmniRoute inference key the UI authenticates with
-        (replaced litellm's master key at phase 3). null leaves the placeholder key in
+        sops secret holding the OmniRoute inference key the UI authenticates with.
+        null leaves the placeholder key in
         place - fine only against a gateway that accepts it. IGNORED when `apiKeyFile`
         is set (audit #7, 2026-11-14: the minted per-service key wins, and the sops
         mount is dropped - the UI no longer decrypts the fleet-wide credential).

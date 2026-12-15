@@ -4,11 +4,12 @@
 #   * journald of this host rides Alloy -> the LOCAL Loki (job=systemd-journal);
 #   * modules contribute tailing/parsing pipelines through
 #     MODULES.services.loki.extraAlloyBlocks (the sshClient.blocks pattern: this module is
-#     the single writer of /etc/alloy/config.alloy, contributors just append River blocks);
+#     the single writer of /etc/alloy/config.alloy, contributors just append River blocks).
+#     Tailed files must be readable by "other": Alloy runs as a DynamicUser;
 #   * contributed streams are written to `loki.write.fleet`, which pushes every URL in
-#     MODULES.services.loki.fleetPushTargets. On the aggregator that list is empty, which
-#     resolves to the local Loki; on a pushing host it mirrors to the aggregator AND keeps
-#     a local copy. Since 2026-11-26 the aggregator is akos01 (the observability hub,
+#     MODULES.services.loki.fleetPushTargets (empty = this host IS the aggregator, and the
+#     writer resolves to the local Loki; a pushing host mirrors to the aggregator AND keeps
+#     a local copy). Since 2026-11-26 the aggregator is akos01 (the observability hub,
 #     where Grafana lives); with MODULES.services.loki.journalFleetPush the journald spine
 #     rides the same writer, so the hub holds every host's journal too. Grafana's "Loki
 #     (fleet)" datasource (MODULES.services.loki.fleetQueryUrl) is what the IDS/edge
@@ -86,7 +87,6 @@
     )
   );
 
-  # Alloy runs as a DynamicUser; the fleet log files it tails must be readable by "other".
   localPushUrl = "http://127.0.0.1:${toString p.loki}/loki/api/v1/push";
   fleetUrls =
     if cfg.fleetPushTargets == []
@@ -331,19 +331,16 @@ in {
         };
       };
 
-      # Remote fleet pushes arrive over tailscale0 only, AND only from the declared
-      # pushers (2026-11-14, audit finding #6): Loki is auth_enabled=false, so the old
-      # blanket tailscale0 accept of p.loki handed the FULL read+write API to every
-      # tailnet node - any compromised peer could exfiltrate the journald spine and
-      # forge the stream labels the IDS dashboards/SG logic key on. The accept lines
-      # live in extraCommands because the per-interface allowedTCPPorts option cannot
-      # express a source match; the firewall script flushes nixos-fw before running
-      # them (idempotent, the tuvpn/microvm-host precedent) and they land just before
-      # the final log-refuse, so an unlisted source hits the default deny. Loopback is
-      # blanket-accepted earlier in the same script (`-A nixos-fw -i lo -j
-      # nixos-fw-accept`, verified on hp), so the local Alloy/Grafana keep working
-      # regardless of this list. The service-graph `loki-ingest` edge reads the SAME
-      # MODULES.services.loki.fleetPushSources - the filter and the IDS cannot diverge.
+      # Remote fleet pushes arrive over tailscale0 only, from the declared pushers
+      # (audit #6, see the fleetPushSources derivation at the top). The accept lines live
+      # in extraCommands because the per-interface allowedTCPPorts option cannot express a
+      # source match; the firewall script flushes nixos-fw before running them (idempotent,
+      # the tuvpn/microvm-host precedent) and they land just before the final log-refuse, so
+      # an unlisted source hits the default deny. Loopback is blanket-accepted earlier in
+      # the same script (`-A nixos-fw -i lo -j nixos-fw-accept`, verified on hp), so the
+      # local Alloy/Grafana keep working regardless of this list. The service-graph
+      # `loki-ingest` edge reads the SAME MODULES.services.loki.fleetPushSources - the
+      # filter and the IDS cannot diverge.
       # v6 sources only render on IPv6 hosts (networking.enableIPv6 = false means the
       # start script never CREATES ip6tables nixos-fw chains - a bare `ip6tables -A`
       # there aborts the whole activation; the jail.nix family-gating precedent).
@@ -359,8 +356,6 @@ in {
             cfg.fleetPushSources))
       );
 
-      # iptables -s only takes addresses/CIDRs: a MagicDNS name or typo here would
-      # abort the whole firewall script at activation. Fail at eval instead.
       assertions = lib.optionals cfg.acceptFleetPush [
         {
           assertion = lib.all isAddrOrCidr cfg.fleetPushSources;
@@ -466,9 +461,7 @@ in {
         ${concatStringsSep "\n\n" cfg.extraAlloyBlocks}
       '';
 
-      # Alloy's own /metrics: the suricata_* and edge_* series the contributed pipelines
-      # mint (stage.metrics) are exposed here and scraped by the local Prometheus. Rides
-      # the scrapeJobs funnel so the hub can tell which host minted each series.
+      # Rides the scrapeJobs funnel so the hub can tell which host minted each series.
       MODULES.services.prometheus.scrapeJobs = lib.optionals config.MODULES.services.prometheus.enable [
         {
           job_name = "alloy";
@@ -493,9 +486,6 @@ in {
           access = "proxy";
           url = "http://127.0.0.1:${toString p.loki}";
         }
-        # The cross-host view: every Grafana queries the SAME Loki for the IDS/edge
-        # streams (the push targets above decide which Loki that is), so the provisioned
-        # fleet dashboards show both hosts' taps from either machine.
         {
           name = "Loki (fleet)";
           type = "loki";

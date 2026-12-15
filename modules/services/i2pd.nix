@@ -56,7 +56,8 @@
       };
     };
 
-    # Allow the WebUI port through the firewall on tailscale0
+    # The router's peer port must be reachable for inbound peers; the WebUI itself is
+    # loopback-bound and reaches the tailnet only through Traefik.
     networking.firewall.allowedTCPPorts = [config.PORTS.i2pdRouter];
     networking.firewall.allowedUDPPorts = [config.PORTS.i2pdRouter];
 

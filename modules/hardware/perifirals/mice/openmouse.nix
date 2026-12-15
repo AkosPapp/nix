@@ -121,8 +121,8 @@ in {
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [openmouse-desktop];
 
-    # Upstream's 70-openmouse.rules, shipped in the source tree: tags the vendor's hidraw nodes
-    # with `uaccess` so the active session user may open them.
+    # Upstream's 70-openmouse.rules (shipped in the source tree): tags the vendor's
+    # hidraw nodes with `uaccess`.
     services.udev.packages = [
       (pkgs.runCommand "openmouse-udev-rules" {} ''
         install -Dm444 ${openmouse-desktop.src}/src-tauri/linux/70-openmouse.rules \

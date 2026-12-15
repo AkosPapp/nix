@@ -23,37 +23,6 @@
       MODULES.networking.traefik.enable = true;
       MODULES.networking.traefik.services.searx = "127.0.0.1:${toString port}";
 
-      # # Add custom route for searx static assets containing 'sxng'
-      # services.traefik.dynamicConfigOptions.http.routers.searx-static-router = {
-      #   rule = "PathPrefix(`/static/`) && PathRegexp(`.*sxng.*`) && !Header(`Referer`, `.+`)";
-      #   service = "searx-static-service";
-      #   entryPoints = ["web"];
-      #   priority = 75;
-      # };
-
-      # # Add routes for searx simple theme assets
-      # services.traefik.dynamicConfigOptions.http.routers.searx-favicon-router = {
-      #   rule = "PathRegexp(`^/static/themes/simple/img/favicon\\..*`) && !Header(`Referer`, `.+`)";
-      #   service = "searx-static-service";
-      #   entryPoints = ["web"];
-      #   priority = 75;
-      # };
-
-      # services.traefik.dynamicConfigOptions.http.routers.searx-chunk-router = {
-      #   rule = "PathRegexp(`^/static/themes/simple/chunk/.*\\.min\\.js$`) && !Header(`Referer`, `.+`)";
-      #   service = "searx-static-service";
-      #   entryPoints = ["web"];
-      #   priority = 75;
-      # };
-
-      # services.traefik.dynamicConfigOptions.http.services.searx-static-service = {
-      #   loadBalancer = {
-      #     servers = [
-      #       {url = "http://127.0.0.1:${toString port}";}
-      #     ];
-      #   };
-      # };
-
       services.searx = {
         enable = true;
         # Engine scrapers break often; the stable channel's searxng lags unstable by months.
@@ -70,7 +39,7 @@
             limiter = false;
           };
 
-          # Enable JSON format for API calls from scripts and agents
+          # JSON format for API calls from scripts and agents
           search = {
             formats = [
               "html"
@@ -108,14 +77,13 @@
             }
           ];
 
-          # Basic settings
           general = {
             instance_name = "My Searx Instance";
           };
         };
         domain = config.MODULES.networking.traefik.urlOf "searx";
 
-        # Enable local Redis instance for caching
+        # Local instance for caching.
         redisCreateLocally = true;
       };
 

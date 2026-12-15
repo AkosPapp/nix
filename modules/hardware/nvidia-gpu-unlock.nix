@@ -33,9 +33,8 @@
 # is not a gain and the unlocked side is graded against the FASTER stock session. The control
 # cell is what makes the rest credible - it did not move while all three tensor cells did.
 #
-# The v2 saturated pair (protocol pinned: performance mode, charger, zed+niri only; 300s soak,
-# 280s round-robin, per-cell median power/temp in the JSONs) supersedes the burst numbers as
-# the operating point, same generation on both sides (grub OFF specialisation vs default):
+# The v2 saturated pair supersedes the burst numbers as the operating point, same generation
+# on both sides (grub OFF specialisation vs default):
 #
 #   cell            stock 12:08   UNLOCKED 11:53   gain
 #   bf16                   19.6             35.3   +80.1%
@@ -43,12 +42,11 @@
 #   tf32                   11.4             16.4   +43.9%
 #   fp32 (control)          6.0              5.8    -3.3%
 #
-# The gain GROWS under saturation, and the sample traces say why: median board power identical
-# (54.9 W both), median clock 1875 -> 1545 MHz - the unlocked cells are cap-insensitive (burst
-# 35.6 -> saturated 35.3) while the locked ones collapse (24.0 -> 19.6), because at half tensor
-# rate the sustained 55 W buys ever less clock. The control's -3.3% is the clock the tensor win
-# is paid in, missing on non-tensor paths. bf16-vs-fp16 (19.6 vs 22.5 stock, 35.3 vs 35.3
-# unlocked): the locked card's bf16 cell degrades under sustained load more than its fp16 one.
+# The gain GROWS under saturation: the unlocked cells are cap-insensitive (burst 35.6 ->
+# saturated 35.3) while the locked ones collapse (24.0 -> 19.6) - at half tensor rate the
+# sustained cap buys ever less clock. The control's -3.3% is the clock the tensor win is paid
+# in, missing on non-tensor paths. bf16-vs-fp16 (19.6 vs 22.5 stock, 35.3 vs 35.3 unlocked):
+# the locked card's bf16 cell degrades under sustained load more than its fp16 one.
 #
 # The 0.5 Hz power/clock samples say where the win comes from and what caps it: board power was
 # the same in both states (median 54.9 W, max 55.1 vs 55.2 - this Max-Q part is power-capped),
@@ -211,8 +209,7 @@ in {
     };
 
     # The firmware package is unfreeRedistributableFirmware (it extracts NVIDIA blobs at
-    # build time). mkAfter keeps modules/hardware/nvidia.nix's predicate as the base -
-    # allowUnfreePredicate is a single function, last writer wins without the merge.
+    # build time).
     nixpkgs.config.allowUnfreePredicate = pkg:
       builtins.elem (lib.getName pkg) ["gpu-unlock-firmware"];
 
@@ -240,14 +237,9 @@ in {
       + "\n"
     );
 
-    # A labelled entry that is this same system minus the unlock. The mechanism is that this
-    # module's entire config block is `lib.mkIf cfg.enable`, so forcing the flag false in the
-    # child drops everything the unlock adds at once - the hardware.nvidia.gpuUnlock handoff, the
-    # kernel params, the initrd module and firmware, and the modprobe lines above - and
-    # install-grub.pl then builds the entry from the CHILD's own kernel/initrd/kernel-params.
-    # Verified on legion5 2026-10-29 (member counts in the stockEntry description). Note the
-    # option is top-level `specialisation.<name>`, NOT `boot.specialisation`: the latter does not
-    # exist on nixpkgs 26.05 and fails eval.
+    # Mechanism and verification: stockEntry's description. Note the option is top-level
+    # `specialisation.<name>`, NOT `boot.specialisation`: the latter does not exist on
+    # nixpkgs 26.05 and fails eval.
     specialisation.gpu-unlock-stock = lib.mkIf (cfg.enable && cfg.stockEntry) {
       inheritParentConfig = true;
       configuration = {

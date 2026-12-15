@@ -22,20 +22,14 @@
 #   (print-to-pdf) -> pypdf post-passes (trailing-blank trim, outline titles).
 #
 # A `---` thematic break is a PAGE separator in this pipeline (md2pdf.css:
-# break-after: page; owner ask 2026-11-21), and ```mermaid blocks render
-# through mermaid-cli as vector SVGs (md2pdf_mermaid.py pre-pass -
-# why pre-pass, not inline SVG/filter, is documented in that file).
-# ```tikz fences compile through a pinned texlive (tikz + tikz-cd +
-# circuitikz + amssymb: geometry/vector maths, commutative diagrams and
-# circuit schematics - the drawings MathJax cannot do) via
-# pdflatex -> dvisvgm --pdf -> SVG, and ```schematex fences through the
-# schematex npm engine (IEEE/IEC logic gates, SPICE-style circuits,
-# ladder/SLD/P&ID, UML/BPMN/Petri/fault-tree: 50+ standards families,
-# pure string->string, no browser) - both by md2pdf_diagrams.py, same
-# <img>-embedding pattern. A
-# document ending on a separator leaves one blank final page from Chromium;
-# md2pdf_trim.py deletes trailing text-free AND drawing-free pages
-# (a diagram-only page carries drawing operators and always survives).
+# break-after: page; owner ask 2026-11-21). ```mermaid, ```tikz and
+# ```schematex fences render to vector SVG in the pre-passes (why a
+# pre-pass, not an inline SVG/pandoc filter, is documented in the .py
+# files; the engine menu and decision rule live in `md2pdf --help`).
+# tikz draws what MathJax cannot. A document ending on a separator leaves
+# one blank final page from Chromium; md2pdf_trim.py deletes trailing
+# text-free AND drawing-free pages (a diagram-only page carries drawing
+# operators and always survives).
 #
 # Why this pipeline (iteratively verified on legion5 2026-10-27, 111.md's
 # worksheet raster-checked page by page):
@@ -69,14 +63,11 @@ let
   # rules). Lives in md2pdf.css so it stays editable as plain CSS.
   defaultCss = builtins.toFile "md2pdf.css" (builtins.readFile ./md2pdf.css);
 
-  # Postprocessor that gives the chromium-generated outline clean bookmark
-  # titles (chromium derives them from layout text: wrap spaces vanish,
-  # MathJax glyphs contribute nothing; see the header of the .py file).
+  # Postprocessor giving the chromium-generated outline clean bookmark
+  # titles (see the header of the .py file for the two chromium artifacts).
   outlineTitles = builtins.toFile "outline_titles.py" (builtins.readFile ./outline_titles.py);
 
-  # Mermaid pre-pass: rewrites ```mermaid fences into <img> tags of
-  # mmdc-rendered SVGs BEFORE pandoc sees the file (see the .py header for
-  # why not a pandoc filter / inline SVG). mmdc's puppeteer launches the
+  # Mermaid pre-pass (see md2pdf_mermaid.py). mmdc's puppeteer launches the
   # nixpkgs chromium wrapper exports (PUPPETEER_EXECUTABLE_PATH); the config
   # passes the same --no-sandbox the print pass needs (no setuid helper in
   # the agent sandboxes, and the input is a trusted local file).
@@ -134,9 +125,6 @@ let
   figurePrepass = builtins.toFile "md2pdf_diagrams.py" (builtins.readFile ./md2pdf_diagrams.py);
   schematexRender = builtins.toFile "md2pdf_schematex.js" (builtins.readFile ./md2pdf_schematex.js);
 
-  # `---` is a page break now (see md2pdf.css), so a document can end on one
-  # and Chromium prints a final EMPTY page; this post-pass trims trailing
-  # blanks (text-free AND drawing-free pages only) before the outline pass.
   trimBlank = builtins.toFile "md2pdf_trim.py" (builtins.readFile ./md2pdf_trim.py);
 in
   writeShellScriptBin "md2pdf" ''
@@ -275,7 +263,6 @@ in
             exit 2
           fi
 
-          # defaults: <basename>.pdf in CWD, title = <basename without extension>
           if [ -z "$out" ]; then
             stem="''$($BASENAME "$src")"
             out="''${stem%.*}.pdf"
@@ -289,23 +276,16 @@ in
           # shellcheck disable=SC2064
           trap "$RM -rf ''$tmp" EXIT
 
-          # Mermaid pre-pass (see md2pdf_mermaid.py): rewrite
-          # ```mermaid fences into raw <img> tags of mmdc-rendered SVGs;
-          # pandoc then sees plain markdown + raw HTML. A diagram that fails
-          # to render degrades to its literal code block (loud on stderr,
-          # fatal only with --strict). Without diagrams the pass is a copy.
+          # A diagram that fails to render degrades to its literal code
+          # block (loud on stderr, fatal only with --strict).
           pandoc_src="$src"
           if [ "$mermaid" = 1 ]; then
             "$PYTHON" "$MERMAID_PREPASS" "$src" "$tmp/input.md" "$tmp/mermaid" "$MMDC" "$MMDC_PPTR" "$strict" || exit $?
             pandoc_src="$tmp/input.md"
           fi
 
-          # Figure pre-pass (see md2pdf_diagrams.py): ```tikz fences ->
-          # pdflatex (embedded TikZ preamble: tikz + tikz-cd + circuitikz
-          # + amssymb) -> dvisvgm --pdf -> SVG, and ```schematex fences ->
-          # the schematex engine (logic gates, circuit netlists, ladder,
-          # UML, ... pure node, no browser), both as <img> tags. Same
-          # degrade-to-source / --strict contract as the mermaid pass.
+          # Figure pre-pass (see md2pdf_diagrams.py); same degrade-to-source /
+          # --strict contract as the mermaid pass.
           if [ "$diagrams" = 1 ]; then
             "$PYTHON" "$FIGURE_PREPASS" "$pandoc_src" "$tmp/figures.md" "$tmp/figures" \
               "$TIKZ_BIN" "$DVISVGM" "$NODE" "$STX_JS" "$STX_PKG" "$strict" || exit $?

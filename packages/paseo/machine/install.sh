@@ -8,7 +8,7 @@
 #  concatenated with lib.sh + doctor.sh by build-installer.sh into the single
 #  script the hub serves at /install/<token>/<harness>.sh.
 #
-#  Guarantees (all of these are the bugs this rewrite exists to fix):
+#  Guarantees:
 #    * never invokes sudo; never writes outside $HOME + $XDG_RUNTIME_DIR
 #    * refuses to run as root unless --allow-root (a root run poisons ~/.paseo
 #      ownership and then the rootless unit cannot read its 0600 secrets)
@@ -27,13 +27,10 @@ set -euo pipefail
 #@INCLUDE lib.sh@
 #@INCLUDE doctor.sh@
 
-# The markers above are comments to bash; build-installer.sh replaces them with the real
-# file contents. Running this file directly (`bash install.sh`, `bash -n install.sh`, a
-# debugger, a quick edit check) therefore produced a baffling wall of "unbound variable"
-# and "psi_err_trap: command not found" instead of just working - which is a bad trade for
-# the one file you most want to run while editing it. Load the siblings when they are still
-# on disk next to us; in the generated single-file installer they are already spliced in and
-# psi_log is defined, so this stays a no-op.
+# The markers above are comments to bash; build-installer.sh replaces them with the
+# real file contents. Run straight from the repo they are unresolved, so load the
+# siblings when they are on disk next to us; in the generated single-file installer
+# they are already spliced in and psi_log is defined, so this stays a no-op.
 if ! declare -F psi_log >/dev/null 2>&1; then
   _psi_src_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
   for _psi_part in lib.sh doctor.sh; do
@@ -55,15 +52,13 @@ PSI_MODEL_ID="${PSI_MODEL_ID:-@@PASEO_MODEL_ID@@}"
 PSI_HARNESS="${PSI_HARNESS:-@@PASEO_HARNESS@@}"
 PSI_HUB_URL="${PSI_HUB_URL:-@@PASEO_HUB_URL@@}"
 
-# The release pins above do this in lib.sh via psi_token; the endpoints and the
-# harness have to do it here, right after they are read. Unsubstituted build-time
-# tokens mean "this file came from the repo, not from build-installer.sh", and
-# without this normalisation a repo run died instantly in psi_parse with
-# "unknown harness" - which made the `bash install.sh` development path the
-# sibling-file loader above exists for unusable - and a run that got further would
-# have baked a literal token into the target machine's config. The fallback values
-# are the same loud, unroutable ones build-installer.sh defaults to, so a dev run
-# cannot accidentally be mistaken for a served installer.
+# The release pins do this in lib.sh via psi_token; endpoints and harness must do it
+# here, right after they are read. An unsubstituted build-time token means "this file
+# came from the repo, not from build-installer.sh": without normalisation a repo run
+# dies in psi_parse with "unknown harness", and one that got further would bake a
+# literal token into the target machine's config. The fallback values are the same
+# loud, unroutable ones build-installer.sh defaults to, so a dev run cannot be
+# mistaken for a served installer.
 PSI_RELAY="$(psi_token "${PSI_RELAY}" relay.invalid:443)"
 PSI_MODEL_BASE_URL="$(psi_token "${PSI_MODEL_BASE_URL}" https://hub.invalid/v1)"
 PSI_MODEL_ID="$(psi_token "${PSI_MODEL_ID}" unknown-model)"
@@ -205,8 +200,6 @@ psi_preflight() {
   psi_have tar || psi_die "tar is required"
   psi_paths
   psi_init_log
-  # `curl ... | bash` means $0 is not a file we can re-exec. Resolve the script
-  # body to a real path first so the transient-unit re-exec works.
   psi_materialise_self
   psi_step "preflight"
   psi_ok "user $(id -un) (uid $(id -u)), $(psi_os_id) $(uname -m)"
@@ -330,8 +323,7 @@ psi_migrate() {
     [ -e "$PSI_PASEO_HOME/$keep" ] && psi_dim "keeping $PSI_PASEO_HOME/$keep"
   done
 
-  # ~/.npm-global: kept as a read-only fallback until the doctor passes, then it
-  # is only referenced by the migration note below (nothing new is written there).
+  # ~/.npm-global: read-only fallback; nothing new is ever installed into it.
   if [ -d "$HOME/.npm-global" ]; then
     local np="$HOME/.npm-global"
     local cur; cur="$(psi_prefix_of_npmrc 2>/dev/null || true)"
@@ -357,8 +349,7 @@ psi_migrate() {
   if [ -f "$HOME/.npmrc" ] && grep -q '^prefix=' "$HOME/.npmrc"; then
     psi_dim "note: ~/.npmrc still pins prefix= - remove it yourself if you want npm's default back"
   fi
-  # The hand-written/generated unit from the old script is replaced by the
-  # declared one below (psi_write_unit overwrites it with a managed copy).
+  # A unit without our MANAGED BY marker is replaced by the managed one; back up first.
   if [ -f "$PSI_UNIT_DIR/paseo.service" ] && ! grep -q 'MANAGED BY' "$PSI_UNIT_DIR/paseo.service" 2>/dev/null; then
     cp -a "$PSI_UNIT_DIR/paseo.service" "$PSI_UNIT_DIR/paseo.service.paseo-backup-$(date -u +%Y%m%dT%H%M%SZ)"
     psi_ok "replacing the hand-written paseo.service with the managed one (backup kept)"
@@ -416,14 +407,13 @@ psi_resolve_secrets() {
     ./paseo-install.sh --skip-model   (then fill in $(psi_secret_file model_api_key) yourself)"
 }
 
-# Single-use, owner-scoped invite exchange. Replaces the old behaviour of
-# baking the model key into the served script AND of POSTing the daemon
-# password into a directory every dashboard reads.
 psi_curl() {
   if [ "$PSI_INSECURE_TLS" = 1 ]; then curl -fsS -m 20 --insecure "$@"
   else curl -fsS -m 20 "$@"; fi
 }
 
+# Single-use, owner-scoped invite exchange: the model key arrives at request time,
+# never baked into the served script.
 psi_exchange_invite() {
   [ -n "$PSI_HUB_URL" ] || { psi_err "this build has no hub URL baked in"; return 1; }
   local body resp
@@ -517,17 +507,15 @@ psi_install_packages_npm() {
   local prefix="$1"
   psi_step "installing @getpaseo/cli@$PSI_CLI_VERSION + $PSI_HARNESS_PKG@$PSI_HARNESS_VER into $prefix"
   psi_dim "(npm output: $PSI_LOG)"
-  # --prefix on the CLI only: a global `npm config set prefix` would be a
-  # permanent side effect on the user's whole toolchain.
+  # --prefix on the CLI only (never `npm config set prefix`: a permanent side
+  # effect on the user's whole toolchain) - but --prefix alone is NOT enough, a
+  # project/user npmrc can pin it, so psi_npm_run supplies a private npmrc, a
+  # neutral cwd and a canary. See psi_write_npmrc in lib.sh.
   # No --ignore-scripts: node-pty/esbuild/msgpackr-extract need their install
   # hooks, and psi_heal_native + the doctor assert the bindings actually load.
   # --include=optional is what pulls the platform-specific prebuilds
   # (msgpackr-extract-<os>-<arch>, @esbuild/<os>-<arch>) that a hard
   # --omit=optional would silently strip, leaving require() failures at runtime.
-  # --prefix on the CLI only (never `npm config set prefix`: that would be a permanent
-  # side effect on the user's whole toolchain) - but --prefix alone is NOT enough, a
-  # project/user npmrc can pin it, so psi_npm_run supplies a private npmrc, a neutral
-  # cwd and a canary. See psi_write_npmrc in lib.sh.
   psi_canary_watch
   psi_canary_take
   psi_npm_run "npm install" install --global --prefix "$prefix" \
@@ -602,13 +590,10 @@ psi_prune_versions() {
 # ---------------------------------------------------------------------------
 # Config templates (~/.paseo/config.json, ~/.pi/agent/models.json)
 # ---------------------------------------------------------------------------
-# One shared template source (templates/*.json) for the installer, the NixOS
-# module and the home-manager module, so the three cannot drift.
-# ---------------------------------------------------------------------------
-# Config templates, embedded by build-installer.sh and materialised into
-# $PSI_SETUP/templates/ at run time. These are the SAME files the NixOS module and
-# the home-manager module render (packages/paseo/machine/templates/*.in), so the
-# shell path and the declarative path cannot drift apart.
+# Embedded by build-installer.sh and materialised into $PSI_SETUP/templates/ at
+# run time. These are the SAME files the NixOS module and the home-manager module
+# render (packages/paseo/machine/templates/*.in), so the shell path and the
+# declarative path cannot drift apart.
 # ---------------------------------------------------------------------------
 PSI_EMBEDDED_TEMPLATES=""
 psi_embed_templates() {
@@ -633,9 +618,6 @@ psi_embed_templates() {
   return 0
 }
 
-# The service entry point. Needed for launchd (no EnvironmentFile= equivalent) and
-# used on every platform so there is exactly one place that turns 0600 credential
-# files into environment variables. Never `echo`s anything.
 # The runbook and every failure message tell people to run `paseo-doctor`. That promise is
 # only true if the command exists after an install, so the payload writes it next to itself
 # and psi_write_shims symlinks it into $PSI_BIN. It re-enters the same single-file script
@@ -864,13 +846,10 @@ psi_tmpl() {
   printf '%s\n' "$f"
 }
 
-# Deduplicate, preserving order.
 psi_compute_service_path() {
   local dirs="$PSI_BIN $PSI_NODE_BIN_DIR" d out="" b p
   if psi_is_nixos; then
     # NixOS: every binary has to come from the store; there is no FHS /usr/bin.
-    # The old script hardwired /run/current-system/sw/bin into the installer that
-    # Ubuntu hosts downloaded, and left duplicates from the invoking shell's PATH.
     dirs="$dirs /run/current-system/sw/bin /etc/profiles/per-user/$(id -un)/bin /run/setuid-programs /nix/var/nix/profiles/default/bin"
     for b in zsh bash git rg fd bat; do
       p="$(command -v "$b" 2>/dev/null || true)"
@@ -941,7 +920,6 @@ psi_start_service() {
         || psi_warn "launchctl bootstrap failed (see $PSI_LOG)"
       ;;
     nohup)
-      # Explicitly opted in to with --no-service-manager. Not persistent.
       psi_log "starting the daemon with nohup (not persistent)"
       psi_kill_paseo_procs TERM
       sleep 1
@@ -965,8 +943,8 @@ psi_stop_service() {
   return 0
 }
 
-# Choose the supervisor. The old script fell back to nohup silently; now the
-# fallback is a loud, explicit opt-in, and a missing systemd --user is explained.
+# Choose the supervisor: the nohup fallback is a loud, explicit opt-in
+# (--no-service-manager), and a missing systemd --user is explained.
 psi_choose_service_manager() {
   # --no-service-manager is an explicit opt-out, not a hint: force the whole run
   # (stop path included) to treat this machine as unsupervised, otherwise
@@ -1008,9 +986,9 @@ psi_persist_boot() {
   [ "$PSI_STARTED" = systemd ] || return 0
   systemctl --user enable "$PSI_UNIT" >>"$PSI_LOG_NEW" 2>&1 || psi_warn "systemctl --user enable failed (see $PSI_LOG)"
   # Lingering is what makes the user manager (and so paseo) start at boot. Over a
-  # non-interactive ssh session polkit cannot prompt, so this fails with
-  # "Interactive authentication required" - the old script swallowed that with
-  # `|| true` and silently lost boot persistence.
+  # non-interactive ssh session polkit cannot prompt, so this can fail with
+  # "Interactive authentication required"; the one-time sudo hint below replaces
+  # silently swallowing that (which silently lost boot persistence).
   if ! psi_have loginctl; then
     psi_warn "loginctl not found - cannot enable lingering; the daemon will not start at boot"
     return 0
@@ -1101,13 +1079,6 @@ psi_pair() {
   return 0
 }
 
-# Register with the hub using a scoped, non-terminal payload.
-#
-# The old build POSTed a `profile` containing {serverId, password,
-# daemonPublicKeyB64, relayEndpoint}, which the hub then synced to EVERY
-# dashboard - i.e. shell access to this host, broadcast. Now the body carries the
-# offer URL only (which is itself single-use and already capability-bearing) plus
-# a display name; the password never leaves this machine.
 # Every failure should end with the exact command that reproduces the diagnosis, typed
 # out - not "run the doctor", which becomes "run something, somewhere, good luck".
 psi_doc_self_cmd() {
@@ -1130,6 +1101,11 @@ psi_register_cmd_hint() {
   return 0
 }
 
+# Register with the hub using a scoped payload: the offer URL only (single-use and
+# already capability-bearing) plus a display name - the old build POSTed a `profile`
+# containing {serverId, password, daemonPublicKeyB64, relayEndpoint}, which the hub
+# then synced to EVERY dashboard - i.e. shell access to this host, broadcast. The
+# password never leaves this machine.
 psi_register() {
   [ -n "$PSI_HUB_URL" ] || return 0
   [ -n "$PSI_PAIR_URL" ] || return 0
@@ -1200,8 +1176,6 @@ psi_dry_run() {
 PLAN
   # Materialise the embedded templates even here: extracting them is a real test of the
   # spliced payload, and it is the only part of a dry run that exercises that code.
-  # (My first attempt at this line was inserted into the middle of the here-doc above and
-  # printed the source as text - which is a good argument for reading your own output.)
   psi_embed_templates
   psi_dim "embedded templates:${PSI_EMBEDDED_TEMPLATES:- none}"
   if [ -d "$PSI_CURRENT" ]; then
@@ -1317,9 +1291,7 @@ psi_transaction() {
     psi_die "live doctor failed - see above (log: $PSI_LOG)"
   fi
 
-  # The transaction is complete and verified: disarm rollback. Everything the doctor
-  # checks - prefix, assets, native modules, service, an end-to-end terminal - passed
-  # against the live tree, so this release is the one we want to keep.
+  # The transaction is complete and verified against the live tree: disarm rollback.
   PSI_ROLLBACK_ARMED=0
 
   # Read the installed versions back from the LIVE tree rather than trusting the pinned
@@ -1406,10 +1378,9 @@ trap 'psi_signal_trap TERM' TERM
 trap 'psi_signal_trap HUP'  HUP
 trap 'psi_signal_trap INT'  INT
 
-# PSI_PHASE/PSI_LAST_LINE: the "where was I" breadcrumbs the traps print.
-# Phase breadcrumb + timing. A 14-minute install is a bug too, and it is undiagnosable
-# without per-phase elapsed times: the log line tells you *where* you are, the next one
-# tells you how long the previous phase took.
+# Phase breadcrumb + timing: the traps print the "where was I" state from
+# PSI_PHASE/PSI_LAST_LINE, and a 14-minute install is a bug too - the next phase's
+# line reports how long the previous one took.
 psi_phase() {
   local now elapsed
   now="$(date +%s)"
@@ -1489,13 +1460,11 @@ psi_main() {
   psi_transaction
 }
 
-# Only run main when executed (install.sh is also sourced by nothing - but the
-# concatenated payload must not run twice if someone sources it).
+# Run main only when executed: the concatenated payload must not run twice if sourced.
 if [ "${BASH_SOURCE[0]}" = "${0}" ] || [ -z "${BASH_SOURCE[0]:-}" ]; then
   psi_main "$@"
   _psi_rc=$?
-  # Never leave the reader wondering. A silent stop at phase X is a bug we want
-  # reported, not a mystery.
+  # A silent stop at phase X is a bug we want reported, not a mystery.
   printf '[paseo-install] finished: exit %s, last phase: %s\n' "$_psi_rc" "${PSI_PHASE:-none}" >&2
   exit "$_psi_rc"
 fi

@@ -7,7 +7,6 @@
   configName,
   ...
 }: let
-  # Submodule which validates a single "serve" configuration
   serveSubmodule = {config, ...}: {
     options = {
       type = lib.mkOption {
@@ -189,31 +188,10 @@ in {
         type = lib.types.attrsOf (lib.types.submodule serveSubmodule);
         default = {};
         description = ''
-          Attribute set of serve configurations. The attribute name is used as the service name. Example:
-            serve = {
-              "my-service" = {
-                type = "serve";
-                httpsPort = 443;
-                yes = true;
-              };
-              "my-other-service" = {
-                type = "funnel";
-                httpPort = 80;
-                setPath = "/app";
-              };
-            };
-          For each entry the following optional keys are supported:
-            - type (enum: "serve" | "funnel", default: "serve")
-            - target (null | string)
-            - httpPort (null | int)
-            - httpsPort (null | int)
-            - service (null | string)
-            - setPath (null | string)
-            - tcpPorts (list of ints)
-            - tlsTermTcpPorts (list of ints)
-            - tun (bool)
-            - yes (bool)
-            - extraArgs (list of strings)
+          Attribute set of `tailscale serve`/`funnel` configurations; the attribute name
+          is the service name. Each entry's keys are the serveSubmodule options above.
+          Example:
+            serve."my-service" = { type = "serve"; httpsPort = 443; yes = true; };
         '';
       };
     };
@@ -281,35 +259,24 @@ in {
       '';
 
       buildServeFlags = s: let
-        httpFlag =
-          if s.httpPort == null
-          then ""
-          else "--http ${toString s.httpPort}";
-        httpsFlag =
-          if s.httpsPort == null
-          then ""
-          else "--https ${toString s.httpsPort}";
-        serviceFlag =
-          if s.service == null
-          then ""
-          else "--service ${s.service}";
-        setPathFlag =
-          if s.setPath == null
-          then ""
-          else "--set-path ${s.setPath}";
-        tcpFlags = lib.concatStringsSep " " (lib.map (p: "--tcp ${toString p}") (s.tcpPorts or []));
-        tlsTermFlags = lib.concatStringsSep " " (lib.map (p: "--tls-terminated-tcp ${toString p}") (s.tlsTermTcpPorts or []));
-        tunFlag =
-          if s.tun
-          then "--tun"
-          else "";
-        yesFlag =
-          if s.yes
-          then "--yes"
-          else "";
-        extra = lib.concatStringsSep " " (s.extraArgs or []);
+        opt = name: val: lib.optionalString (val != null) "--${name} ${toString val}";
       in
-        lib.concatStringsSep " " (lib.filter (x: x != "") [httpFlag httpsFlag serviceFlag setPathFlag tcpFlags tlsTermFlags tunFlag yesFlag extra]);
+        lib.concatStringsSep " " (
+          lib.filter (x: x != "")
+          (
+            [
+              (opt "http" s.httpPort)
+              (opt "https" s.httpsPort)
+              (opt "service" s.service)
+              (opt "set-path" s.setPath)
+              (lib.concatMapStringsSep " " (p: "--tcp ${toString p}") s.tcpPorts)
+              (lib.concatMapStringsSep " " (p: "--tls-terminated-tcp ${toString p}") s.tlsTermTcpPorts)
+              (lib.optionalString s.tun "--tun")
+              (lib.optionalString s.yes "--yes")
+            ]
+            ++ s.extraArgs
+          )
+        );
 
       servicesAttrset =
         lib.mapAttrs' (
@@ -324,11 +291,10 @@ in {
               after = ["tailscaled.service" "network-online.target"];
               wants = ["tailscaled.service" "network-online.target"];
               wantedBy = ["multi-user.target"];
-              # On boot, tailscaled.service becomes "active" as soon as the daemon process starts,
-              # well before it has actually reconnected to the tailnet - `tailscale serve` run any
-              # earlier than that fails immediately. Block here until the node has a Tailscale IP
-              # (ie. is actually connected), and don't let the burst of quick failures that
-              # produces permanently disable retries via systemd's start-limit.
+              # tailscaled reports "active" before it has rejoined the tailnet, so a
+              # serve run then fails immediately: block here until the node has a
+              # Tailscale IP, and startLimitIntervalSec = 0 keeps the blocked start's
+              # quick failures from tripping systemd's start-limit.
               startLimitIntervalSec = 0;
               serviceConfig = {
                 ExecStartPre = "${pkgs.bash}/bin/bash -c 'until ${pkgs-unstable.tailscale}/bin/tailscale ip -4 >/dev/null 2>&1; do sleep 1; done'";
@@ -377,24 +343,18 @@ in {
         firewall.checkReversePath = "loose";
         domain = "${configName}.${config.MODULES.networking.tailscale.tailnetDnsName}";
         fqdn = "${configName}.${config.MODULES.networking.tailscale.tailnetDnsName}";
-        # MagicDNS's intended bare-name path: with the tailnet domain in the resolver's
-        # search list, glibc asks `baumit-j3011` AS `baumit-j3011.tail546fb.ts.net` - a
-        # real MagicDNS name the split-dns forward answers from 100.100.100.100 - instead
-        # of leaking the bare name to the public servers (measured on legion5 2026-12-08:
-        # a tailnet-only device that is not a flake host, so no local host-record covers
-        # it, died as a root-zone NXDOMAIN; the FQDN resolved fine). Dotted names are
-        # unaffected (glibc's default ndots:1 tries them as-is first), and the per-peer
-        # host-records still answer the fleet hosts without a MagicDNS roundtrip.
-        # The mechanism is NOT obvious and was measured per-backend (all fleet hosts run
-        # resolvconf, resolved off): nixpkgs turns networking.search into a `search` line
-        # in openresolv's `static` record, whose own `domain <selfFqdn>` line lands
-        # BEFORE it - and glibc's resolv(5) keeps ONE domain list where the LAST of
-        # domain/search wins, so the search line already overrides the domain line in the
-        # composed file (glibc 2.40, unshare-tested: bare name resolves iff
-        # `search ... tail546fb.ts.net` follows the domain line; before it, FAIL).
-        # networking.domain stays untouched: every networking.fqdn consumer needs it, and
-        # the self-qualified form still resolves via split-dns host-records and, for
-        # unknown names under it, the fast local NXDOMAIN (see split-dns.nix).
+        # MagicDNS's intended bare-name path: with the tailnet domain in the search list,
+        # glibc asks `baumit-j3011` AS `baumit-j3011.<tailnetDnsName>` - a real MagicDNS
+        # name the split-dns forward answers - instead of leaking the bare name to the
+        # public servers (measured on legion5 2026-12-08: a tailnet-only device with no
+        # local host-record died as a root-zone NXDOMAIN; the FQDN resolved fine). Dotted
+        # names are unaffected (ndots:1). The mechanism was measured per-backend (glibc
+        # 2.40, unshare-tested, resolvconf + resolved off): glibc keeps ONE domain list
+        # where the LAST of `domain`/`search` wins, and openresolv emits its
+        # `domain <selfFqdn>` BEFORE the nixpkgs `search` line - so search already wins.
+        # networking.domain stays untouched: networking.fqdn consumers need it, and the
+        # self-qualified form still resolves via split-dns host-records / fast local
+        # NXDOMAIN (see split-dns.nix).
         search = [config.MODULES.networking.tailscale.tailnetDnsName];
       };
 

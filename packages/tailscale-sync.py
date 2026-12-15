@@ -197,7 +197,6 @@ class Ambiguous(Fail):
 
 class API:
     def __init__(self, tailnet, host=API_HOST_DEFAULT, token=None):
-        # URL-encode the tailnet id into the path; pin the official origin, HTTPS only.
         self.prefix = "/api/v2/tailnet/" + urllib.parse.quote(tailnet, safe="")
         if ":" in host:
             self.host, port = host.rsplit(":", 1)
@@ -246,7 +245,7 @@ class API:
 
     def _get(self, path):
         last = None
-        for attempt in range(READ_RETRIES + 1):  # safe reads retry with bounded backoff
+        for attempt in range(READ_RETRIES + 1):
             try:
                 status, headers, payload = self._request("GET", path)
                 return self._parse(status, headers, payload, path)

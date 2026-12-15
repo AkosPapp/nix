@@ -23,14 +23,12 @@
  *
  * Why a user-message resume (and not a continue seam, which extensions do not
  * get): it is the ONE path guaranteed to re-enter the model loop (it is what
- * the operator typing anything does), it appears in the transcript as a
- * synthetic entry so the session stays auditable, and the model treats it as
- * "keep going" - which is exactly what a resumed turn after a rate limit means.
+ * the operator typing anything does), and it appears in the transcript as a
+ * synthetic entry so the session stays auditable.
  *
  * Shipped by modules/services/omp.nix to BOTH delivery paths: the bootstrap
  * installer (~/.omp/agent/extensions/, any box) and the NixOS render
- * (/etc/omp/extensions/ symlinked into each user's agent dir), next to the
- * codex-quota-gate extension.
+ * (/etc/omp/extensions/ symlinked into each user's agent dir).
  */
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 

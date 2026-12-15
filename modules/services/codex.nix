@@ -18,15 +18,11 @@
 # code.nix measured).
 #
 # Wire API: rust-v0.167.0 REMOVED `wire_api = "chat"` outright (model-provider-
-# info/src/lib.rs: CHAT_WIRE_API_REMOVED_ERROR - "set wire_api = \"responses\"";
-# the value fails to deserialize with that message). Both fleet gateways answer
-# POST /v1/responses (measured 2026-11-09: omniroute and futurelab both return
-# real Responses objects for a bare completion), but only OmniRoute takes what
-# codex ACTUALLY sends: 0.167 attaches `client_metadata` to every create (no
-# config toggle - client.rs) and registers `namespace`/`web_search` tool specs,
-# and the Aqueduct front behind futurelab 502s both ("Invalid tool type:
-# namespace", "unexpected keyword argument 'client_metadata'" - measured
-# 2026-11-09). Hence defaultProviders below is omniroute-only; see its comment.
+# info/src/lib.rs: CHAT_WIRE_API_REMOVED_ERROR - "set wire_api = \"responses\"").
+# Both fleet gateways answer POST /v1/responses (measured 2026-11-09: real
+# Responses objects for a bare completion), but only OmniRoute takes what codex
+# ACTUALLY sends - hence defaultProviders below is omniroute-only; see its
+# comment for the 502 measurements.
 #
 # Model pinning is the pi.nix doctrine again: TOP-LEVEL `model` +
 # `model_provider` (plus model_context_window straight from the catalog, AGENTS.md
@@ -59,23 +55,20 @@
   cfg = config.MODULES.services.codex;
 
   # omniroute ONLY, not the fleet's usual futurelab+omniroute pair (pi.nix /
-  # omp.nix carry both; this is a deliberate, measured exception
-  # - AGENTS.md Rule 2 wants an unexplained duplicate flagged, this wants an
-  # unexplained ABSENCE flagged): codex 0.167 speaks the Responses API and
-  # unconditionally attaches `client_metadata` to every Responses.create (plus
-  # `namespace`/`web_search` tool specs from its multi-agent + web-search
-  # features). OmniRoute passes all of it end-to-end (measured 2026-11-09: full
-  # module config, `codex exec` -> real completion). The Aqueduct front behind
-  # futurelab 502s the SAME request two ways ("Invalid tool type: namespace",
-  # then, after disabling those features, "AsyncResponses.create() got an
-  # unexpected keyword argument 'client_metadata'") - the last field has NO
-  # config toggle, so the DIRECT futurelab baseUrl is not a codex provider at this
-  # version. (The gateway's futurelab CONNECTION is a different story: OmniRoute's
-  # translation carries client_metadata - see the catalog default's
-  # "futurelab/qwen3.8-flash-next" row for the vLLM system-message constraint that
-  # row works around, measured 2026-11-10.) A future codex release or a front that
-  # accepts the field can re-add a `providers.futurelab = {...}` here or per host;
-  # the wrapper and assertions then pick its key up unchanged.
+  # omp.nix carry both; a deliberate, measured exception - AGENTS.md Rule 2).
+  # codex 0.167 unconditionally attaches `client_metadata` to every
+  # Responses.create (no config toggle - client.rs) plus `namespace`/
+  # `web_search` tool specs. OmniRoute passes all of it end-to-end (measured
+  # 2026-11-09: full module config, `codex exec` -> real completion); the
+  # Aqueduct front behind futurelab 502s the SAME request two ways ("Invalid
+  # tool type: namespace", then "AsyncResponses.create() got an unexpected
+  # keyword argument 'client_metadata'"), so the DIRECT futurelab baseUrl is
+  # not a codex provider at this version. (The gateway's futurelab CONNECTION
+  # is different: OmniRoute's translation carries client_metadata - see the
+  # catalog default's "futurelab/qwen3.8-flash-next" row, measured 2026-11-10.)
+  # A codex release or front that accepts the field can re-add a
+  # `providers.futurelab = {...}` here or per host; the wrapper and assertions
+  # pick its key up unchanged.
   defaultProviders = {
     omniroute = {
       baseUrl = "https://omniroute.hp/v1";
@@ -155,9 +148,8 @@
   # with `codex debug models` on the shipped system config: the 12 bundled
   # gpt-6-*/gpt-5.6-* rows appear with no key and no network; models-manager/
   # src/manager.rs CatalogSource::ExplicitProvider has fallback_models = None and
-  # the remote fetch exists only for the built-in openai provider). So without a
-  # catalog, every user behind our gateways sees ChatGPT-only names they cannot
-  # use. Top-level `model_catalog_json` REPLACES the picker wholesale (verified:
+  # the remote fetch exists only for the built-in openai provider). Top-level
+  # `model_catalog_json` REPLACES the picker wholesale (verified:
   # debug models then prints exactly our rows, and `codex exec` completes
   # through them on OmniRoute).
   #
@@ -279,8 +271,7 @@ in {
       # crate onto system libs (AWS_LC_SYS_USE_SYSTEM, ZSTD_SYS_USE_PKG_CONFIG,
       # RUSTONIG_SYSTEM_LIBONIG, LIBSQLITE3_SYS_USE_PKG_CONFIG), so the first
       # build dies at aws-lc-sys ("requires a system-installed AWS-LC"), then
-      # zstd-sys, then onig_sys, then a bare `-lsqlite3` at link time. codex is
-      # too new for the cache to have ever seen a Nix build of it. Drop the
+      # zstd-sys, then onig_sys, then a bare `-lsqlite3` at link time. Drop the
       # override once the pin's expression lists them (or a substitute appears).
       default =
         pkgs-unstable.codex.overrideAttrs
@@ -370,9 +361,8 @@ in {
           tuned system prompt and tool shapes survive (see catalogFile).
         ''
         // {
-          # On by default: with it off, the picker is only ever the bundled
-          # ChatGPT list (the harness has no discovery for custom providers),
-          # which is exactly the complaint this option answers.
+          # On by default: with it off the picker is only ever the bundled
+          # ChatGPT list.
           default = true;
         };
 
@@ -476,8 +466,8 @@ in {
           # applies doubly; reach for it for the qwen strengths (vision
           # input, 512k context), not for codex-grade agenting. The header's
           # "futurelab is not a codex provider" note is about the DIRECT
-          # baseUrl (Aqueduct 502s client_metadata there); OmniRoute's
-          # translation carries it, verified on this very row.
+          # baseUrl; OmniRoute's translation carries client_metadata, verified
+          # on this very row.
           # Limits/thinking come from the model catalog (Rule 2); the donor
           # row is structural only.
           "futurelab/qwen3.8-flash-next" = let

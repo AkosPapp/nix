@@ -1,14 +1,9 @@
-# OmniRoute - the fleet's UI-managed AI gateway.
-#
-# Doctrine change (owner decision 2026-11-05): OmniRoute is the long-term single gateway;
-# LiteLLM (litellm.nix) was phased out behind it. Phase 1 (2026-11-05): the harness
-# modules (opencode.nix, pi.nix) carry an `omniroute` provider that talks to this instance
-# DIRECTLY and discovers its model inventory, so the ChatGPT Plus
-# subscription is reachable as "omniroute/codex/<model>" from every harness. Phase 3
-# (2026-11-09): the service consumers (open-webui, trilium, homepage, hermes, paseo, amp)
-# were repointed here and litellm.nix was deleted with its Postgres declarations,
-# PORTS.litellm, limits row and metrics scrape job. Its public Funnel face lives on as
-# this module's `public` options.
+# OmniRoute - the fleet's UI-managed AI gateway and long-term single gateway (owner
+# decision 2026-11-05; litellm.nix was deleted behind it 2026-11-09 - its public Funnel
+# face lives on as this module's `public` options). The harness modules (omp.nix,
+# pi.nix) carry an `omniroute` provider that talks to this instance DIRECTLY and
+# discovers its model inventory, so the ChatGPT Plus subscription is reachable as
+# "omniroute/codex/<model>" from every harness.
 #
 # Provider connections are dashboard/SQLite state (a wiped /var/lib/omniroute means
 # re-creating them, so keep the dataset in znapzend's replication set) - BUT the API-key
@@ -37,7 +32,7 @@
 #                    OAuth). Model ids are codex/<model>; bare names misroute to "openai",
 #                    so harnesses must keep the codex/ prefix.
 #   * openai       - platform.openai.com API key (same key as the openai_api_key sops
-#                    secret; LiteLLM's openai/* wildcard used it until the phase-out).
+#                    secret).
 #   * openrouter   - native provider (url https://openrouter.ai/api/v1), key = the
 #                    openrouter_api_key sops secret. This one is NIX-SEEDED by default
 #                    (seedConnectionsBuiltins below; ollama/futurelab/openai can join it
@@ -78,25 +73,18 @@
 #                    gateway access, and one consumer is revocable per-key (Dashboard ->
 #                    API Keys, or the nix entry). Revoking this key still means every
 #                    laptop harness - treat it as the human-credential tier.
-#                    Decommission trail (owner ask 2026-11-15, "remove the old litellm
-#                    key"): the value in sops was the gateway row NAMED "litellm" - the
-#                    original harness key from the LiteLLM era. sops `omniroute_api_key`
-#                    now holds the value of a purpose-named row, `omp-laptops` (minted
-#                    via `omniroute-mint-key omp-laptops -` on hp; the "-" keeps it off
-#                    the gateway disk - laptops read it from sops, nobody reads the
-#                    file). Rotation is live: fresh harness sessions authenticate with
-#                    omp-laptops. The litellm row is STILL LIVE (lastUsedAt tracks open
-#                    laptop sessions that started before the rotation, this agent among
-#                    them) - revoke it on the Dashboard ONLY once its lastUsedAt goes
-#                    stale (delete: `omniroute-mint-key` never deletes; DELETE
-#                    /api/keys/<id> or the dashboard do). Until then it is a working
-#                    credential with NO copies left in any config: every git-tracked
-#                    consumer reads sops, whose value changed 2026-11-15.
-#                    Incident note 2026-11-05: while wiring the harnesses I treated this
-#                    as a new secret and sops-set a placeholder over the real value, which
-#                    401'd litellm's omniroute discovery AND opencode/pi
-#                    discovery at once; the original was restored from git (de846e7).
-#                    Check a sops key exists there before "adding" it.
+#                    Decommission trail (2026-11-15): sops `omniroute_api_key` now holds
+#                    the purpose-named row `omp-laptops` (minted via
+#                    `omniroute-mint-key omp-laptops -` on hp; the "-" keeps it off the
+#                    gateway disk). The old "litellm" row it replaced is NOT revoked:
+#                    delete it on the Dashboard (or DELETE /api/keys/<id> -
+#                    `omniroute-mint-key` never deletes) ONLY once its lastUsedAt goes
+#                    stale. It is a working credential with NO copies left in any
+#                    config - every git-tracked consumer reads sops.
+#                    Incident 2026-11-05: a placeholder was sops-set OVER the real
+#                    value while wiring harnesses, which 401'd gateway discovery
+#                    fleet-wide; restored from git (de846e7). Check a sops key exists
+#                    there before "adding" it.
 #
 # Per-service inference keys (audit #7, owner design 2026-11-14): MODULES.services.omniroute.keys
 # declares one entry per consumer; the seed unit's keys section (same unit, same token/auth/
@@ -130,17 +118,9 @@
 # Model-id namespace (measured on this instance 2026-11-05): /v1/models already qualifies
 # every route with its connection segment - codex/<model>, github/<model>, cline/<model>,
 # the auto/ combos, and short aliases (gh/, cl/, kc/) for some connections - so harnesses
-# display "omniroute/<connection>/<model>" without any rewriting (e.g.
-# the retired opencode.nix's excludeBy only dropped the 6 prefix-less duplicate ids, which would
-# misroute). The 2026-11-05 inventory contained codex, github, cline, kilocode, grok-cli,
-# antigravity, aihorde and combo routes only - the ollama and openai connections above were
-# NOT seeded yet (dashboard clicks, then a catalog refresh in the harness); futurelab is now
-# nix-seeded as a custom node whose /v1/models segment is its prefix ("futurelab/..."), the
-# same shape the harness modules use for it.
-#
-# (Was: "LiteLLM's existing omniroute/* wildcard picks the new inventory up by itself" -
-# that second-hop spelling died with litellm.nix at phase 3, 2026-11-09; the ids above are
-# now the only ones on the wire.)
+# display "omniroute/<connection>/<model>" without any rewriting. futurelab is
+# nix-seeded as a custom node whose /v1/models segment is its prefix ("futurelab/..."),
+# the same shape the harness modules use for it.
 {
   config,
   lib,
@@ -1470,8 +1450,8 @@ in {
     # re-keys the connection. Deliberately never DELETEs - connections the dashboard
     # gained by hand (OAuth and friends) are left alone. Secrets are read from the
     # mounted files at runtime; nothing sensitive lands in the store script.
-    # Same unit drives the per-service inference keys (cfg.keys, audit #7): one fetch/auth/
-    # health preamble, two reconcilers - deliberately not a second unit duplicating it.
+    # Same unit drives the per-service inference keys (cfg.keys, audit #7): two
+    # reconcilers behind the one fetch/auth/health preamble.
     systemd.services.omniroute-seed-providers = mkIf (cfg.seed.enable && (managedSeedConns != [] || managedKeys != [] || grantSpecs != [])) {
       description = "Reconcile nix-declared OmniRoute provider connections and per-service API keys";
       after = ["omniroute.service"];
@@ -1716,9 +1696,8 @@ in {
             *) echo "omniroute-seed: resilience PATCH failed (HTTP $code)"; fail=1 ;;
           esac
         ''
-        # The separator newline the connection calls above rely on: the resilience/keys
-        # blocks concatenate right after the last ensure_conn `esac`, and ''-strings carry
-        # no trailing newline (the rendered-script fusion trap noted 2026-11-05).
+        # The separator newline the concatenations above rely on (same ''-string
+        # fusion trap as the note above).
         + lib.optionalString (managedKeys != []) "\n"
         + lib.optionalString (managedKeys != []) ''
           # Per-service inference keys (audit #7). Runs after the connections: the gateway is

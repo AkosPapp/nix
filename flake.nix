@@ -86,9 +86,8 @@
 
     system = "x86_64-linux";
 
-    # No allowBroken (2026-10-24 audit #7): a package nixpkgs marks broken has a build that
-    # is known to fail, and permitting it globally pins the flake silently to those failures.
-    # immich.nix keeps its own scoped import for the CUDA worker.
+    # No allowBroken (2026-10-24 audit #7 - reasoning in profiles/global.nix). immich.nix
+    # keeps its own scoped import for the CUDA worker.
     pkgs-unstable = import nixpkgs-unstable {
       inherit system;
       config = {
@@ -111,11 +110,10 @@
         ++ (nixpkgs.lib.filesystem.listFilesRecursive ./profiles)
         ++ (nixpkgs.lib.filesystem.listFilesRecursive ./users)
       );
-    # Offline checks (no network, no secrets); merged into `checks` at the bottom next
-    # to deploy-rs' deploy checks so `nix flake check` runs everything. jq verifies the
-    # authority bundle's shape + hash self-consistency (determinism itself is covered by
-    # the eval fixture's deterministicBytes case: builtins.toJSON sorts keys, so equal
-    # evaluation is byte equality). The mock-API suite runs the real tool + mock binary.
+    # jq verifies the authority bundle's shape + hash self-consistency (determinism
+    # itself is covered by the eval fixture's deterministicBytes case: builtins.toJSON
+    # sorts keys, so equal evaluation is byte equality). The mock-API suite runs the
+    # real tool + mock binary. Merged into `checks` at the bottom.
     extraChecks = let
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (self.meta.tailscale) authority;
@@ -123,15 +121,15 @@
     in {
       # The REAL eval fixture (tests/tailscale-policy-eval.nix): its expectations THROW
       # at eval, so evaluating `all` IS the test run; `bundle` realises the built policy
-      # of the synthetic fleet. jq then re-verifies structure + hash self-consistency.
+      # of the synthetic fleet.
       # (nix inside the sandbox via the nix store path is unavailable in restricted
       # builds, so the fixture eval happens at CHECK build time - nix eval already did
       # it when the bundle attr was forced into the derivation's inputs.)
       tailscale-policy-fixture =
         pkgs.runCommand "tailscale-policy-fixture" {
           nativeBuildInputs = [pkgs.jq];
-          # `all` is FORCED while building this derivation's env (its expectations throw at
-          # eval - a failing one makes the check fail to realise, before any build runs):
+          # `all` is FORCED while building this derivation's env - a failing expectation
+          # makes the check fail to realise, before any build runs:
           fixtureAll = builtins.seq ((import ./tests/tailscale-policy-eval.nix {pkgsArg = pkgs;})).all "forced";
           fixtureBundle = ((import ./tests/tailscale-policy-eval.nix {pkgsArg = pkgs;})).bundle;
         } ''
@@ -281,10 +279,8 @@
       })
       (nixpkgs.lib.attrsets.filterAttrs (name: _: name != "iso") self.nixosConfigurations);
 
-    # deploy-rs' per-system deploy checks + the fleet's offline tailscale-policy checks
-    # (fixture bundle validation + the mock-API tool suite). Both run without secrets or
-    # network; `nix flake check` runs everything, `nix build .#checks.x86_64-linux.<name>`
-    # runs one.
+    # deploy-rs' per-system deploy checks + extraChecks above; both run offline.
+    # `nix flake check` runs everything, `nix build .#checks.x86_64-linux.<name>` runs one.
     checks =
       (builtins.mapAttrs (system: deployLib: deployLib.deployChecks self.deploy) deploy-rs.lib)
       // {

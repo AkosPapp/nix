@@ -97,17 +97,14 @@
     TOKEN_FILE = os.environ["PPLX_TOKEN_FILE"]
     PORT = int(os.environ.get("PPLX_PORT", "8150"))
     MAX_TOKENS = int(os.environ.get("PPLX_MAX_TOKENS", "1600"))
-    # "searxng" (free: SearXNG web results, optionally synthesised on a free gateway
-    # route) or "sonar" (the old paid OpenRouter perplexity/* path, kept as the
-    # fallback). SearXNG is the default because OpenRouter's per-model billing for
-    # sonar-pro ran dry twice on 2026-11-15 and the owner asked for a no-cost search.
+    # "searxng" (free) or "sonar" (the old paid OpenRouter perplexity/* path, kept
+    # as the fallback); the billing history behind the default is in the module header.
     BACKEND = os.environ.get("PPLX_BACKEND", "searxng")
     SEARX_URL = os.environ.get("PPLX_SEARX_URL", "http://127.0.0.1:8081/search")
     SEARX_CATEGORIES = os.environ.get("PPLX_SEARX_CATEGORIES", "general")
     SEARX_USER_AGENT = "Mozilla/5.0 (compatible; mcp-perplexity/1.0)"
-    # Empty (default) = return ranked snippets and let the calling agent's own LLM
-    # read them (zero extra inference cost). A model name = the daemon synthesises a
-    # grounded answer first; point it at a FREE route (futurelab/*), never a paid one.
+    # Empty (default) = return ranked snippets only; a model name = synthesise a
+    # grounded answer first (FREE route only - the PPLX_ANSWER_MODEL option docs say why).
     ANSWER_MODEL = os.environ.get("PPLX_ANSWER_MODEL", "").strip()
 
     with open(TOKEN_FILE) as f:
@@ -192,14 +189,9 @@
     upstream = Upstream()
 
     # ---- SearXNG backend (free) -------------------------------------------------
-    # The paid-Sonar path kept dying on OpenRouter's per-model billing (measured
-    # twice 2026-11-15: HTTP 402 "Model perplexity/sonar-pro out of credits"), and
-    # the owner asked for a search that costs nothing. SearXNG (already fleet-run,
-    # PORTS.searx, format=json enabled in modules/services/searx.nix) does the
-    # actual web work; the answer synthesis, when PPLX_ANSWER_MODEL names one,
-    # runs on a FREE gateway route (e.g. futurelab/*, the owner's own GPUs).
-    # With no answer model the caller gets the raw ranked snippets and its own LLM
-    # reads them - the agent calling this MCP is an LLM already.
+    # SearXNG (already fleet-run, PORTS.searx, format=json enabled in
+    # modules/services/searx.nix) does the actual web work; synthesis, when
+    # PPLX_ANSWER_MODEL names one, rides a FREE gateway route.
     def searx_search(query, max_results):
         url = SEARX_URL + "?" + urllib.parse.urlencode(
             {"q": query, "format": "json", "categories": SEARX_CATEGORIES}
@@ -394,12 +386,11 @@ in {
       description = ''
         How web_search gets its web data. `searxng` (default) asks this host's
         SearXNG (modules/services/searx.nix, PORTS.searx) - free, no per-model
-        billing, and it is the reason this option exists: OpenRouter's per-model
-        credit for perplexity/sonar-pro ran dry twice on 2026-11-15 and every
-        search 402'd. `sonar` is the original path (the gateway's paid
-        perplexity/* route). With `searxng` + `answerModel = ""` nothing is
-        synthesised here at all: the caller receives ranked snippets and reads
-        them with its own model, so a search costs zero inference too.
+        billing (see the header for the incident that moved the default).
+        `sonar` is the original path (the gateway's paid perplexity/* route).
+        With `searxng` + `answerModel = ""` nothing is synthesised here at all:
+        the caller receives ranked snippets and reads them with its own model,
+        so a search costs zero inference too.
       '';
     };
 

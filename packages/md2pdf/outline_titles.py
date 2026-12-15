@@ -120,8 +120,8 @@ def math_to_text(s):
 
 
 def md_to_bookmark(t):
-    t = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", t)  # images
-    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)   # links
+    t = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
     t = t.replace("`", "")
     t = re.sub(r"\*\*([^*]+)\*\*", r"\1", t)
     t = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", t)
@@ -174,7 +174,7 @@ def promote_title_children(outlines_ref, top):
         c = c.get_object() if c is not None else None
     count = top.raw_get("/Count") if "/Count" in top else None
     if isinstance(count, int):
-        top[NameObject("/Count")] = NumberObject(count - 1)  # title gone
+        top[NameObject("/Count")] = NumberObject(count - 1)
 
 
 def main():

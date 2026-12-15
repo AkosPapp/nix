@@ -8,7 +8,7 @@
     MODULES.hardware.perifirals.mice.razer.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Enable the OpenSSH daemon.";
+      description = "Enable OpenRazer support for Razer mice (daemon + polychromatic).";
     };
   };
 

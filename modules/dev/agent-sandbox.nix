@@ -524,12 +524,9 @@ in {
         # 2026-12-04); the hermes-module's "never linger" rule is about the
         # gateway sandbox (hermes-agent.nix), not a fresh service account.
         linger = true;
-        # isNormalUser + no explicit ranges -> nixpkgs auto-assigns the
-        # /etc/subuid + /etc/subgid 65536-wide range rootless docker needs.
       };
 
-      # sudo path for humans who are not root (off by default; the fleet's
-      # sandbox consumer on hp is root's omp, which needs nothing).
+      # sudo path for humans who are not root (see the sudoRules option).
       security.sudo.extraRules = mkIf cfg.sudoRules [
         {
           groups = ["users"];
@@ -551,20 +548,16 @@ in {
         }
       ];
 
-      # The hardened-kernel gate on unprivileged user namespaces (hp's kernel
-      # hardening ships 0; verified live 2026-12-04: the flip gives every uid a
-      # working `unshare -Ur`, which the fleet's jails already exercise via
-      # PrivateUsers - this makes the existing posture explicit for rootless
-      # docker).
+      # hp's kernel hardening ships this gate at 0; rootless docker needs it
+      # on (the module header's point 2; verified live 2026-12-04).
       boot.kernel.sysctl."kernel.unprivileged_userns_clone" = 1;
 
       # ---- the SECOND daemon (rootless, user-scoped) -------------------------------------
       virtualisation.docker.rootless = {
         enable = true;
-        # Explicit: the storage driver's mount helper must be on the DAEMON's
-        # PATH. The nixpkgs dockerd-rootless wrapper usually bundles it, but the
-        # sandbox must not depend on that accident (the whole daemon dies at
-        # first layer-extraction if the helper is missing).
+        # The storage driver's mount helper must be on the DAEMON's PATH; do
+        # not depend on the nixpkgs wrapper bundling it (the whole daemon dies
+        # at first layer-extraction if the helper is missing).
         extraPackages = [pkgs.fuse-overlayfs];
         # OFF on purpose: the global extraInit would repoint EVERY login
         # shell's DOCKER_HOST at the sandbox, silently redirecting root's plain
@@ -584,13 +577,11 @@ in {
                 size = 24;
               }
             ];
-            # Docker 29 defaults to the containerd image store, whose only
-            # rootless snapshotter is overlayfs+userxattr - exactly the mount
-            # the kernel EPERMs on ZFS in a userns (the 2026-12-04 incident:
-            # load worked, `docker run` died applying the layer). The classic
-            # graphdriver is the path that speaks fuse-overlayfs, so the
-            # containerd store stays OFF here (the system daemon's own store
-            # is untouched - root can overlay-mount on ZFS fine).
+            # The containerd image store's only rootless snapshotter is the
+            # overlayfs+userxattr mount the kernel EPERMs on ZFS (module
+            # header; the 2026-12-04 incident: load worked, `docker run` died
+            # applying the layer). The classic graphdriver is the path that
+            # speaks fuse-overlayfs, so the containerd store stays OFF here.
             features.containerd-snapshotter = false;
           }
           // lib.optionalAttrs (cfg.storageDriver != null) {
@@ -743,9 +734,7 @@ in {
         serviceConfig = {
           User = user;
           Group = groupName;
-          # The upstream entrypoint reads GHIDRA_MCP_BIND_ADDRESS/PORT; the
-          # agents' create_project/import_file paths must live under
-          # GHIDRA_MCP_FILE_ROOT (the plugin's own path-traversal gate).
+          # The upstream entrypoint reads GHIDRA_MCP_BIND_ADDRESS/PORT.
           Environment = [
             "HOME=${stateDir}/ghidra"
             "GHIDRA_MCP_FILE_ROOT=${stateDir}/ghidra"
@@ -784,8 +773,8 @@ in {
         "d ${stateDir}/ghidra/projects 0755 ${user} ${groupName} -"
         # The sanctioned workspace root: bind mounts are resolved by the daemon
         # (agentsandbox uid), and root's own /root is 0700, so devcontainer
-        # workspaces must live where the daemon uid can traverse + read. 2775 =
-        # and the daemon collaborate; see the runbook.
+        # workspaces must live where the daemon uid can traverse + read. 2775:
+        # root and the daemon group collaborate; see the runbook.
         "d /srv/agent-sandbox 2775 root ${groupName} -"
       ];
 
@@ -873,8 +862,7 @@ in {
         // lib.optionalAttrs cfg.ghidraEnable {
           ghidra = {
             type = "stdio";
-            # The wrapper bakes GHIDRA_MCP_URL (the bridge -> our loopback
-            # agent-ghidra server) instead of relying on mcp.json `env` plumbing.
+            # The wrapper bakes GHIDRA_MCP_URL (see ghidraMcpSpawn).
             command = "/run/current-system/sw/bin/agent-ghidra-mcp";
           };
         };

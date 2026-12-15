@@ -1,7 +1,7 @@
 # pi (the terminal coding agent, `pi` on PATH) with a fully declarative config -
-# the pi twin of the retired modules/services/opencode.nix, and the replacement for what
-# MODULES.services.paseo-machine used to hand-write into the home (legion5 2026-10-29:
-# the cockpit machine was retired; pi/opencode configs come from NixOS now).
+# the pi twin of the retired modules/services/opencode.nix, replacing what
+# MODULES.services.paseo-machine hand-wrote into the home before that machine was
+# retired (legion5 2026-10-29).
 #
 # Layout, and why each piece sits where it does:
 #   * models.json is a KEYLESS store file exposed as /etc/pi/models.json and symlinked
@@ -39,15 +39,9 @@
 # picker and matched by --model patterns and fuzzy search). ids stay the wire spelling,
 # which is NOT prefixed for the direct gateways.
 #
-# What pi's schema forces from the fleet catalogue: MODEL_INPUT_MODALITIES is
-# ["text","image"] only, so a catalogue modalities.input of ["text" "image" "video"]
-# must have "video" dropped or the WHOLE models.json fails validation (paseo-machine
-# dodged this only by never emitting input at all).
-#
 # nixpkgs has no pi module; this is the fleet's own. The harness facts (window, output,
 # thinking levels, costs) come only from MODULES.services.modelCatalog, and the provider
-# list mirrors omp.nix's defaultProviders (same gateways, same sops
-# keys) so pi and omp always offer the identical set.
+# list mirrors omp.nix's defaultProviders so pi and omp always offer the identical set.
 {
   config,
   lib,
@@ -71,7 +65,7 @@
   # pi's level map keys, fixed by pi (ThinkingLevelMapSchema), weakest first; a level the
   # model does not list is null (pi hides it), and "off" is ALWAYS null - that is pi's way
   # of saying "off sends no reasoning_effort field"; the chat-template kwargs below are
-  # what actually stops thinking. Same shape paseo-machine measured against the vLLM fronts.
+  # what actually stops thinking.
   piThinkingLevelKeys = ["off" "minimal" "low" "medium" "high" "xhigh" "max"];
   piThinkingLevelMap = levels:
     builtins.listToAttrs (map (l: {
@@ -236,19 +230,16 @@
   };
 
   # The fleet's gateways in pi dialect - the same endpoints/keys as
-  # omp.nix's defaultProviders, spelled from the catalogue. The harness
-  # provider for this fleet's LiteLLM gateway was dropped 2026-11-05 (phase 2 of the
-  # OmniRoute replacement; litellm.nix itself was deleted in phase 3, 2026-11-09):
-  # subscriptions go through omniroute below, Aqueduct goes direct, and a consumer that
-  # still wants the old gateway is out of luck - its replacement is omniroute.
+  # omp.nix's defaultProviders, spelled from the catalogue (AGENTS.md Rule 2: the old
+  # litellm harness provider is gone; its replacement is omniroute).
   defaultProviders = {
     futurelab = {
       displayName = "FutureLab (Aqueduct)";
       baseUrl = "https://futurelab.robo4you.at/v1";
       # One of the three Aqueduct virtual keys (futurelab_api_key1/2/3), split per harness
       # so direct-to-Aqueduct traffic doesn't stack on one quota: kilo 1, omp 2, pi 1
-      # (key 3, opencode's, left unused when that module was retired 2026-11-27 - the
-      # gateway still rotates it, omniroute.nix's extraApiKeys).
+      # (key 3, opencode's, unused since that module's retirement - omniroute.nix still
+      # rotates it via extraApiKeys).
       apiKeySecret = "futurelab_api_key1";
       # One-model endpoint; nothing to discover.
       models = lib.mapAttrs' (
@@ -259,9 +250,8 @@
     # subscription logins are its job, and its dashboard-managed codex OAuth connection
     # answers "codex/<model>" here, i.e. pi shows "omniroute/codex/<model>" with the module's
     # display-name spelling). Nothing statically pinned - OmniRoute's provider set moves -
-    # the discovery extension lists it, and that extension has NO exclude/filter option
-    # (pi-models-discovery 1.7.0), so OmniRoute's free-tier image providers (aihorde/* and
-    # friends) show up too.
+    # the discovery extension lists it, and with no filter option its free-tier image
+    # providers (aihorde/* and friends) show up too.
     omniroute = {
       displayName = "OmniRoute (hp)";
       baseUrl = "https://omniroute.hp/v1";
@@ -271,10 +261,8 @@
     };
   };
 
-  # One configured model as pi wants it. `name` carries the fully-qualified
-  # "<provider>/<id>" spelling because pi's footer/picker render only the raw id, and
-  # the point of the multi-gateway catalogue is that "omniroute/openrouter/anthropic/..."
-  # and "futurelab/..." are distinguishable strings.
+  # One configured model as pi wants it; `name` carries the fully-qualified
+  # "<provider>/<id>" spelling (the header explains why).
   piModel = pname: mname: m:
     {
       id = mname;
@@ -305,11 +293,10 @@
         else pname;
       baseUrl = p.baseUrl;
       api = p.api;
-      # Resolved by pi (resolve-config-value.js) and by pi-models-discovery alike; the
-      # values come from the mounted sops files via piWrapper, NOT "!cat <path>" - the
-      # discovery extension refuses !command apiKeys outright (see header). Built by
-      # concatenation on purpose: in a plain Nix string "$${expr}" is the ESCAPE for a
-      # literal ${expr}, so the interpolation-shaped spelling rendered dead text here.
+      # $ENV reference resolved by pi (resolve-config-value.js) and pi-models-discovery
+      # alike, fed by piWrapper (see header). Built by concatenation on purpose: in a
+      # plain Nix string "$${expr}" is the ESCAPE for a literal ${expr}, so the
+      # interpolation-shaped spelling rendered dead text here.
       apiKey = "$" + piEnvName pname;
       models = lib.mapAttrsToList (piModel pname) p.models;
     }
@@ -366,8 +353,7 @@
   # Resolve "provider/id" for settings.json. The derived default pins the futurelab
   # provider deliberately: it is the only one with STATIC entries, so its first catalogue
   # model is a deterministic boot choice; pi's findInitialModel would otherwise boot on
-  # whatever attrsets order renders first (measured on legion5 2026-10-29, when the pin
-  # still named the litellm gateway - that harness provider was dropped 2026-11-05).
+  # whatever attrsets order renders first (measured on legion5 2026-10-29).
   defaultRef =
     if cfg.defaultModel != null
     then cfg.defaultModel

@@ -61,10 +61,9 @@
     # PipeWire for screencasting
     MODULES.system.pipewire.enable = true;
 
-    # D-Bus (should already be enabled by default on NixOS)
     services.dbus = {
-      enable = true; # Usually implicit
-      implementation = "broker"; # Default, can also be "dbus"
+      enable = true;
+      implementation = "broker";
     };
 
     # shikane was only a systemPackage here, so it could run only after a manually
@@ -80,10 +79,9 @@
       };
     };
 
-    # XDG Desktop Portal for screencasting
     xdg.portal = {
       enable = true;
-      wlr.enable = false; # Disable wlr portal to avoid conflicts
+      wlr.enable = false; # the gnome portal owns ScreenCast/RemoteDesktop
       extraPortals = [pkgs.xdg-desktop-portal-gnome];
       config = {
         common = {

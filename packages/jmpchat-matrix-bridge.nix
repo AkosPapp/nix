@@ -44,11 +44,9 @@
   };
   # jmpchat-matrix-bridge - the maintained successor of mautrix-jabber (mautrix-go bridgev2
   # generation): a per-user XMPP puppeting bridge (DMs, MUCs, carbons, MAM backfill, media,
-  # reactions), command prefix !jabber. Built with the `nocrypto` tag: Matrix-side E2EE is off
-  # on every bridge in this repo (see mautrix.nix bridgeSettings), which drops the libolm/CGO
-  # olm dependency. CGO stays on because the sqlite driver needs it. XMPP-side OMEMO is on the
-  # upstream roadmap but unimplemented: messages encrypted on the phone arrive as a "this was
-  # E2EE, open in an XMPP client" notice.
+  # reactions), command prefix !jabber. XMPP-side OMEMO is on the upstream roadmap but
+  # unimplemented: messages encrypted on the phone arrive as a "this was E2EE, open in an
+  # XMPP client" notice.
 in
   (buildGoModule.override {go = go_1_26;}) {
     pname = "jmpchat-matrix-bridge";
@@ -61,11 +59,10 @@ in
       hash = "sha256-eNnbvWmsjpjncWJ4P0r4z1lvBgA3McSVRC+DFvtyvoQ=";
     };
 
-    # Default build = with end-to-bridge encryption (E2BE), which the Matrix side of this bridge
-    # uses (see the jabber block in mautrix.nix). CGO stays on both for go-sqlite3 and for libolm,
-    # which E2BE links. nixpkgs flags libolm insecure (Matrix E2EE side-channel CVEs); the jabber
-    # bridge is the one bridge here that actually uses E2EE, so we accept libolm rather than the
-    # pure-Go path (mautrix v0.32 dropped goolm). Same informed tradeoff discord's comment notes.
+    # Default build (no `nocrypto` tag) = with end-to-bridge encryption (E2BE), which the
+    # Matrix side of this bridge uses (see the jabber block in mautrix.nix). CGO stays on
+    # both for go-sqlite3 and for the libolm E2BE links - accepted via olmInsecureCleared
+    # above; mautrix v0.32 dropped goolm, so there is no pure-Go path here.
     tags = [];
 
     vendorHash = "sha256-ymvKhJhEu7bdc0Xe/OUf+aQkOZctVgHD7cDGapzsGb4=";

@@ -1,54 +1,43 @@
-# Hermes' virtual desktop + browser workstation on hp (owner ask 2026-11-20:
-# "a simple desktop environment, full access to its own environment, remotely
-# viewable in my browser, so Hermes competes with ChatGPT-desktop computer
-# use"). ON-DEMAND since 2026-12-01: nothing boots at start of day; one
-# socket connect from the agent (or `systemctl start hermes-desktop-wake`)
-# brings the whole stack up: Xvfb :99 -> openbox -> x11vnc (loopback RFB,
-# password from sops) ->
-# websockify/noVNC -> Traefik as https://hermes-desktop.hp, so the human
-# WATCHES the agent work live from any browser. On the same display a
-# Playwright-MCP server runs as an HTTP service and Hermes attaches to it as
-# a url MCP server: browser_navigate/click/screenshot drive a REAL headed
-# Chromium inside the desktop - ChatGPT-computer-use parity, plus the edge
-# they do not ship: the browser is a window on a VNC session the owner can
-# grab at any moment, and every process of it runs behind the hermes-egress
-# uid chain like everything else Hermes does.
+# Hermes' virtual desktop + browser workstation on hp (since 2026-11-20).
+# ON-DEMAND since 2026-12-01: one socket connect
+# from the agent (or `systemctl start hermes-desktop-wake`) brings the stack up:
+# Xvfb :99 -> openbox -> x11vnc (loopback RFB, password from sops) ->
+# websockify/noVNC -> Traefik as https://hermes-desktop.hp, so the human WATCHES
+# the agent work live. On the same display a Playwright-MCP HTTP server drives a
+# REAL headed Chromium (Hermes attaches as a url MCP server): computer-use
+# parity, plus the browser is a window on a VNC session the owner can grab at
+# any moment, and every process runs behind the hermes-egress uid chain.
 #
-# Why Xvfb+x11vnc and not TigerVNC's Xvnc: Xvnc has no local unix socket, so
-# every X client would dial DISPLAY over loopback TCP - and the hermes-egress
-# jail REJECTs loopback TCP outside its allowlist, which would mean widening
-# it for the agent. Xvfb's /tmp/.X11-unix/X99 socket is what the agent
-# reaches (bind-mounted into its PrivateTmp), and x11vnc's one TCP listener
-# (127.0.0.1:PORTS.hermesVnc) is dialled ONLY by the noVNC proxy - which
-# deliberately runs under its OWN uid (DynamicUser): the egress chain is
-# uid-owner-matched on the hermes uid, so a websockify proxy of the hermes
-# uid would itself be REJECTed from dialing 5901. The proxy touches no
-# Hermes state, so the uid split costs nothing.
+# Why Xvfb+x11vnc, not TigerVNC's Xvnc: Xvnc has no local unix socket, so every
+# X client would dial DISPLAY over loopback TCP - which the hermes-egress jail
+# REJECTs outside its allowlist. Xvfb's /tmp/.X11-unix/X99 socket is what the
+# agent reaches (bind-mounted into its PrivateTmp), and x11vnc's one TCP
+# listener (127.0.0.1:PORTS.hermesVnc) is dialled ONLY by the noVNC proxy -
+# deliberately under its OWN uid (DynamicUser): the egress chain is
+# uid-owner-matched on the hermes uid, so a proxy of that uid would itself be
+# REJECTed from dialing 5901. The proxy touches no Hermes state.
 #
 # Why a standalone playwright HTTP unit and not MODULES.services.playwrightMcp
-# (the legion5 stdio feed): that module exists for omp and switches OFF omp's
-# native browser prelude to survive; hp's omp (the root coding agent since the
-# 2026-11-27 opencode replacement) is the interactive harness in that story -
-# Hermes wants a PERSISTENT headed browser - one Chromium, one profile, surviving
-# every gateway restart and visible in VNC - which is exactly what stdio-per-session
-# cannot be. Hermes' url-transport mcpServers (verified in the pinned fork:
-# moduleCommon.nix's mcpServerType, used by matrix-reader already) dials it.
-# The two hosts' needs genuinely differ (Rule 2's documented-reason clause).
+# (the legion5 stdio feed): that module exists for omp; Hermes wants a
+# PERSISTENT headed browser - one Chromium, one profile, surviving every gateway
+# restart and visible in VNC - which stdio-per-session cannot be. Hermes'
+# url-transport mcpServers (verified in the pinned fork's moduleCommon.nix
+# mcpServerType, used by matrix-reader already) dial it. The two hosts' needs
+# genuinely differ (Rule 2's documented-reason clause).
 #
-# Egress audit (measured pieces marked): playwright talks to its Chromium
-# over pipes, not a loopback TCP CDP port (Playwright's launch transport;
-# `--cdp-endpoint` connect mode is NOT used), so no ephemeral loopback holes.
-# The ONE port the agent dials is PORTS.hermesPlaywright, admitted through
-# hermes-agent's own extraAllowedLoopbackPorts option. Chromium's outbound
-# web traffic rides hermes-egress exactly like the agent's (public yes,
-# tailnet/LAN/private no). If a playwright release ever starts dialing the
-# browser over loopback TCP, the symptom is MCP tools failing to connect with
-# `egress-deny-hermes` LOG lines; the fix is the gateway-api sub-chain trick.
+# Egress audit: playwright talks to its Chromium over pipes, not a loopback TCP
+# CDP port (`--cdp-endpoint` connect mode is NOT used), so no ephemeral loopback
+# holes. The ONE port the agent dials is PORTS.hermesPlaywright, admitted via
+# hermes-agent's extraAllowedLoopbackPorts. Chromium's outbound web traffic
+# rides hermes-egress like the agent's (public yes, tailnet/LAN/private no). If
+# a playwright release ever dials the browser over loopback TCP, the symptom is
+# MCP tools failing with `egress-deny-hermes` LOG lines; the fix is the
+# gateway-api sub-chain trick (hermes-agent.nix).
 #
-# Chromium launches with playwright's DEFAULT chromiumSandbox=false (upstream
-# API default), which is what makes it work under DevicePolicy=closed +
-# CapabilityBoundingSet="" + RestrictNamespaces: no setuid helper, no user
-# namespaces, software GL (llvmpipe) through PrivateDevices' bare /dev.
+# Chromium runs with playwright's DEFAULT chromiumSandbox=false - what makes it
+# work under DevicePolicy=closed + CapabilityBoundingSet="" +
+# RestrictNamespaces: no setuid helper, no user namespaces, software GL
+# (llvmpipe) through PrivateDevices' bare /dev.
 {
   config,
   lib,
@@ -61,16 +50,12 @@
   cfg = config.MODULES.services.hermes-desktop;
   hermes = config.services.hermes-agent;
   hermesHome = "${hermes.stateDir}/.hermes";
-  # The fleet Hermes sandbox attrset, exported by hermes-agent.nix for exactly
-  # this reuse (paseo-hermes precedent): the browser's filesystem world must
-  # equal the agent's, so screenshots saved under HERMES_HOME are readable by
-  # the agent's terminal() and nothing outside leaks in.
+  # The fleet Hermes sandbox attrset, exported by hermes-agent.nix for exactly this
+  # reuse (paseo-hermes precedent): the browser's filesystem world must equal the
+  # agent's, so screenshots under HERMES_HOME are readable by terminal().
   sandbox = config.MODULES.services.hermes-agent.paseoHermesSandbox;
 
-  # The desktop's binaries: what the units run, plus what the AGENT gets on
-  # its PATH (xdotool/xclip/scrot are its hands; the office kit - soffice,
-  # the docx/xlsx CLIs - arrives through agentDocuments, and LibreOffice
-  # renders right on this display for `soffice` GUI mode).
+  # The desktop's binaries; also fed to the agent (see the apps option).
   desktopTools = with pkgs; [
     xvfb # 26.11: renamed out of the deprecated xorg set
     x11vnc
@@ -78,16 +63,12 @@
     xterm
     mousepad
     pcmanfm
-    # Obsidian for the notes vault (MODULES.services.hermes-agent.notes.shareDir
-    # synced via syncthing): the human edits the same vault inside Hermes'
-    # desktop that legion5 edits locally. Electron is proven ground in THIS
-    # unit family: hermes-playwright runs a headed Chromium under the same
-    # walls (CapabilityBoundingSet="", NoNewPrivileges, PrivateDevices,
-    # llvmpipe GL), and Obsidian ships the same escape - its OWN main process
-    # launches renderers with --no-sandbox --no-zygote (measured on legion5's
-    # live 1.13.7 process tree 2026-11-26), so no setuid chrome-sandbox and no
-    # user namespaces are needed; DISPLAY=:${toString cfg.display} is already
-    # exported on the units and through the fork's .env.
+    # Obsidian for the notes vault: the human edits the same vault inside Hermes'
+    # desktop that legion5 edits locally. Electron is proven ground in THIS unit
+    # family (hermes-playwright runs headed Chromium under the same walls), and
+    # Obsidian ships its own escape - its main process launches renderers with
+    # --no-sandbox --no-zygote (measured on legion5's live 1.13.7 process tree
+    # 2026-11-26) - so no setuid chrome-sandbox and no user namespaces needed.
     obsidian
     xdotool # keyboard/mouse onto real windows (computer use beyond the browser)
     xclip # clipboard bridge between the agent's shell and the desktop apps
@@ -96,44 +77,27 @@
     imagemagick # convert for post-processing captures
     pkgs.novnc
     # The Chromium the AGENT's own browser tool launches (browser.executable_path
-    # below). The playwright unit never uses it (it keeps its own bundled
-    # chromium-1248); this is for the fork's CDP launcher inside the gateway,
-    # whose auto-install path (playwright install-deps) cannot exist on NixOS.
-    # 400 MB substituted, one generation, and hp already carries a second
-    # chromium via playwright-mcp's closure.
+    # below; why a store path cannot be used is spelled out there); the playwright
+    # unit never uses it (own bundled chromium-1248).
     pkgs.chromium
   ];
 
-  # websockify + noVNC web files need python3 from the closure the novnc
-  # launcher script references; running it DynamicUser keeps it OUT of the
-  # hermes uid's egress chain (see the header).
+  # websockify + noVNC web files ride python3 from the launcher's own closure.
   novncLauncher = pkgs.novnc;
 
   # --- the notes vault as Obsidian sees it (hermes-agent's notes.enable) --------------------
-  # The doctrine check (hermes-agent.nix): since 2026-11-27 the whole share is
-  # 2775 - the agent edits the vault everywhere the owner does - so the
-  # hermes uid could in principle mkdir its own .obsidian. The tmpfiles rule
-  # below still creates/re-asserts it root-side: it must exist and be 2775
-  # BEFORE the first hermes-uid process touches the share (the oneshot races
-  # syncthing's own folder creation), and a root re-assert is the one actor
-  # immune to a stale mode surviving from the old 2755 doctrine.
-  # .obsidian is Obsidian's per-device state; the app churn it writes is
-  # exactly what the desktop's writes into the share always were - visible to
-  # the peers, which is how hp's Obsidian config syncs to the phone too.
-  #
   # The path the GUI registers is ${hermes.stateDir}/notes, NOT the raw
-  # ${notesCfg.shareDir}: inside the agent units' sandbox the share arrives
-  # as a BindPath at exactly that mount (hermes-agent's notes-bind), and
-  # /var/lib is otherwise masked (TemporaryFileSystem=/var/lib:ro) or read-only
-  # (ProtectSystem=strict on the plain desktop units), so the raw path is
-  # either invisible or unwritable to anything in the desktop's namespaces.
-  # This module binds the SAME `-<share>:<stateDir>/notes` mount into its own
-  # long-running units below (openbox/term/playwright), so every namespace the
-  # hermes uid runs an app in sees the vault at the same path - which is what
-  # obsidian.json below must name or the vault picker would show "does not
-  # exist". Writes stay mode-gated exactly like the agent's notes bind: the
-  # GUI runs as the hermes uid, so it can write precisely what the agent can
-  # (the whole 2775 share since 2026-11-27; nothing wider).
+  # ${notesCfg.shareDir}: inside the sandboxes the share arrives as a BindPath at
+  # exactly that mount and /var/lib is otherwise masked or read-only. This module
+  # binds the SAME mount into its own long-running units (openbox/term/playwright)
+  # so every namespace the hermes uid runs an app in sees the vault at the same
+  # path - which is what obsidian.json must name. Writes stay mode-gated exactly
+  # like the agent's bind (the GUI runs as the hermes uid; the whole share is 2775
+  # since 2026-11-27, nothing wider).
+  # The .obsidian tmpfiles rules below are still root-side: the dir must exist and
+  # be 2775 BEFORE the first hermes-uid process touches the share (the oneshot
+  # races syncthing's folder creation) and root is the one actor immune to a stale
+  # mode from the old 2755 doctrine.
   notesCfg = config.MODULES.services.hermes-agent.notes;
   # The display/browser stack the wake unit starts (kept as ONE list so the
   # reset-failed and start lines can never drift apart).
@@ -156,12 +120,10 @@
   # derived from the mount path so re-deploys reuse one entry.
   notesVaultId = builtins.substring 0 16 (builtins.hashString "md5" notesVaultMount);
 
-  # Idempotent vault registration, run as the hermes uid OUTSIDE the fleet
-  # sandbox (its own serviceConfig below - the sandbox attrset masks /var/lib,
-  # so it could not reach the raw share path the tmpfiles modes are set for):
-  # seeds <share>/.obsidian/app.json and merges the vault into
-  # ~/.config/obsidian/obsidian.json. jq merges rather than replaces: the app
-  # itself may have added other vaults to that file by hand.
+  # Idempotent vault registration (see the hermes-notes-vault unit for why it
+  # runs OUTSIDE the fleet sandbox): seeds <share>/.obsidian/app.json and
+  # merges the vault into ~/.config/obsidian/obsidian.json. jq merges rather
+  # than replaces: the app itself may have added other vaults by hand.
   notesVaultSetup = pkgs.writeShellScript "hermes-notes-vault" ''
     set -eu
     share="${notesCfg.shareDir}"
@@ -171,11 +133,10 @@
     CORE=${pkgs.coreutils}/bin
 
     # <share>/.obsidian itself is created/re-asserted by the tmpfiles rules
-    # ABOVE, not here (root-side beats the race with syncthing's folder
-    # landing; see the doctrine comment at the top). Seed app.json when
-    # present; only loudly complain when the whole dir is missing (fresh host:
-    # syncthing hasn't landed the folder yet - the next switch/sysinit re-run
-    # retries).
+    # ABOVE, not here (see the doctrine comment at the top). Seed app.json
+    # when present; only loudly complain when the whole dir is missing (fresh
+    # host: syncthing hasn't landed the folder yet - the next switch/sysinit
+    # re-run retries).
     if [ -d "$share/.obsidian" ]; then
       if [ ! -e "$share/.obsidian/app.json" ]; then
         printf '{}\n' > "$share/.obsidian/app.json"
@@ -192,8 +153,6 @@
     else
       printf '{"vaults":{}}\n' > "$tmp"
     fi
-    # MERGE, never replace: the app itself may have registered other vaults
-    # by hand from the GUI (obsidian.json is its vault-switcher list).
     $JQ -c --arg id "${notesVaultId}" --arg path "$vault" \
       '.vaults[$id] = {path: $path, ts: 1}' "$tmp" > "$tmp.merged"
     "$CORE/cat" "$tmp.merged" > "$reg"
@@ -277,10 +236,8 @@ in {
         message = "MODULES.services.hermes-desktop is Hermes' workstation; enable MODULES.services.hermes-agent on this host.";
       }
       {
-        # The browser's filesystem world must equal the agent's sandbox -
-        # hermes-agent.nix exports the attrset exactly for this (paseo-hermes
-        # precedent). If upstream ever renames it, this fails at eval, not in
-        # a half-open desktop.
+        # If upstream ever renames the attrset, fail at eval, not in a
+        # half-open desktop.
         assertion = sandbox ? TemporaryFileSystem;
         message = "MODULES.services.hermes-agent.paseoHermesSandbox is missing/unshaped - hermes-desktop cannot reuse the Hermes sandbox.";
       }
@@ -312,91 +269,58 @@ in {
         # Obsidian's per-user registry lives in $HOME/.config/obsidian (HOME IS
         # stateDir on every desktop unit), 0700 like the hermes home around it.
         "d ${hermes.stateDir}/.config/obsidian 0700 ${hermes.user} ${hermes.group} - -"
-        # The vault's per-device .obsidian INSIDE the share, created/re-asserted
-        # root-side so it exists before the first hermes-uid app writes to it
-        # (the doctrine is 2775-everywhere since 2026-11-27, but the race with
-        # syncthing's folder landing remains, and re-asserting a stale mode from
-        # the old 2755 era needs root anyway). The `f` line seeds app.json with
-        # {} once and never touches existing content (tmpfiles writes the
-        # argument only at creation).
-        # Same share-root line hermes-agent.nix emits: tmpfiles runs one merged,
-        # ordered conf and a plain `d` silently skips when the parent is absent,
-        # so re-asserting it HERE (idempotent: same mode/owner as the agent's
-        # rule) makes the .obsidian line immune to inter-module ordering.
+        # The vault's per-device .obsidian (why root-side: see the notes block at
+        # the top). The `f` line seeds app.json with {} once and never touches
+        # existing content (tmpfiles writes the argument only at creation).
+        # The share-root line repeats hermes-agent.nix's: a plain `d` silently
+        # skips when the parent is absent, so re-asserting it HERE (idempotent)
+        # makes the .obsidian line immune to inter-module ordering.
         "d ${notesCfg.shareDir} 2775 ${notesCfg.shareOwner} ${hermes.group} - -"
         "d ${notesCfg.shareDir}/.obsidian 2775 ${notesCfg.shareOwner} ${hermes.group} - -"
         "f ${notesCfg.shareDir}/.obsidian/app.json 0664 ${notesCfg.shareOwner} ${hermes.group} - {}"
       ];
 
-    # ON-DEMAND since 2026-12-01 (owner ask "only start hermes' desktop gui if it
-    # actually needs it"): NONE of the six display/browser units ride
-    # multi-user.target any more. They come up through the wake socket below -
-    # a 0666 AF_UNIX listener in /run/hermes-desktop (bind-mounted into both
-    # Hermes units' sandboxes already, see extraSandboxBinds) whose connect
-    # starts the whole stack as root. The agent wakes it with
-    # `python -c 'import socket; socket.socket(socket.AF_UNIX).connect("/run/hermes-desktop/wake")'`
-    # (NoNewPrivileges makes sudo/setuid impossible in the sandbox; a socket
-    # connect is the one unprivileged primitive that crosses the boundary, and
-    # it is how the fleet crosses every other agent->root boundary). Hermes'
-    # pinned fork reconnects a failed MCP server on first tool use
-    # (tools/mcp_tool_* `_signal_reconnect_and_wait`, 15 s readiness poll), so
-    # the boot-time playwright connect failing is recovered transparently when
-    # the desktop comes up. Cost of the design: cold start is a few seconds,
-    # and https://hermes-desktop.hp answers only after a wake - the desktop is
-    # a tool, not a service, now.
+    # ON-DEMAND since 2026-12-01 (owner ask): NONE of the display/browser units ride
+    # multi-user.target. They come up through the wake socket below - a 0666 AF_UNIX
+    # listener in /run/hermes-desktop (bind-mounted into both Hermes units' sandboxes,
+    # see extraSandboxBinds) whose connect starts the whole stack as root. A socket
+    # connect is the one unprivileged primitive that crosses the agent->root boundary
+    # (NoNewPrivileges makes sudo/setuid impossible in the sandbox). The pinned fork
+    # reconnects a failed MCP server on first tool use (tools/mcp_tool_*
+    # `_signal_reconnect_and_wait`, 15 s poll), so the boot-time playwright connect
+    # failing is recovered transparently on wake. Cost: cold start is a few seconds
+    # and https://hermes-desktop.hp answers only after a wake.
     systemd.services.hermes-desktop-wake = {
       description = "Start the Hermes desktop stack (Xvfb+WM+VNC+noVNC+terminal+playwright)";
-      # No wantedBy: the socket below is the only trigger. NO RemainAfterExit
-      # on purpose (measured 2026-12-01): with it the unit parks at
-      # "active (exited)" and every later `systemctl start` - the socket's
-      # whole job - becomes a no-op, so a stack stopped/failed later could
-      # never be re-woken. As a plain oneshot it reads "inactive" when idle
-      # and re-runs (re-starting whatever is down, systemctl start is itself
-      # idempotent per unit) on every connect.
-      # curl/connect-and-close hits the socket several times a second; the
-      # plain-oneshot re-runs per connection and the DEFAULT start-limit
-      # (5/10s) then parked the unit at failed/start-limit-hit (measured
-      # 2026-12-01, which also marks the socket failed via TriggeredBy).
-      # Repeated ExecStart is harmless - systemctl start is idempotent per
-      # unit - so the limiter buys nothing here ([Unit] option, not serviceConfig).
+      # No wantedBy: the socket below is the only trigger. NO RemainAfterExit on
+      # purpose (measured 2026-12-01): with it the unit parks at "active (exited)"
+      # and every later `systemctl start` becomes a no-op, so a stopped/failed stack
+      # could never be re-woken.
+      # Repeated ExecStart is harmless (systemctl start is idempotent per unit), so
+      # the limiter buys nothing and the default 5/10s parked the unit at
+      # start-limit-hit under connect bursts (measured 2026-12-01, which also marks
+      # the socket failed via TriggeredBy).
       startLimitIntervalSec = 0;
       serviceConfig = {
         Type = "oneshot";
-        # --no-block (measured 2026-12-01): the blocking `systemctl start`
-        # made the wake job WAIT on its transaction - and any queued
-        # transaction (a stop cycle, the switcher's restarts, another unit
-        # merged into the job) parked the wake at activating indefinitely,
-        # with the socket one failed-activation away from trigger-limit-hit.
-        # A wake trigger's contract is "queue the start", not "supervise it":
-        # the stack comes up a few seconds later on its own, exactly what the
-        # skill's `sleep 5` already accounts for.
+        # --no-block (measured 2026-12-01): a blocking `systemctl start` made the
+        # wake job wait on its transaction, and any queued transaction parked the
+        # wake at activating indefinitely. A wake trigger's contract is "queue the
+        # start", not "supervise it" - the stack comes up seconds later on its own,
+        # what the skill's `sleep 5` accounts for.
         TimeoutStartSec = "30s";
-        # COALESCER (incident 2026-12-04): Hermes' MCP reconnect loop polls
-        # the wake socket on EVERY failed tool call (~15 connects/s sustained
-        # while playwright looks unreachable - the hermes process was measured
-        # holding 8 wake fds + 381 sockets), and each connect queued a fresh
-        # full start job: systemctl start x8 units + reset-failed x8, each
-        # re-running the transient-scope machinery - ~370 mount-family
-        # syscalls/s through the audit rules, ~13K audit lines/s through
-        # audit-forward into journald (4.1 GB journald RSS, PSI memory 45-50%
-        # machine-wide) - which starved the OmniRoute event loop and produced
-        # the Bad Gateway the owner reported. The unit is a plain oneshot (no
-        # RemainAfterExit, see above) so systemd cannot dedupe repeats; the
-        # script dedupes by stamp: wakes inside 10s of the previous one are
-        # no-ops (the queued stack start is already in flight - the 5s skill
-        # sleep covers it; an operator who stops the stack and immediately
-        # re-wakes waits at most 10s).
-        # reset-failed FIRST (measured 2026-12-01): units that churned - a
-        # crash loop, or an operator stop/start cycle - carry their default
-        # 5-per-10s start limits; a wake then dies at "start request repeated
-        # too quickly" and the whole Requires= chain (xvfb -> vnc -> novnc ->
-        # playwright) fails behind it. Waking is explicitly "bring the desktop
-        # UP", so clearing accumulated failure state is the semantic, and
-        # idempotent starts make a second wake cheap. reset-failed EXITS 1 for
-        # units never loaded this boot (all of them on a fresh host - static
-        # units with no [Install]; measured 2026-12-01: the wake died at its
-        # own "reset failed state ... not loaded" and the socket followed into
-        # trigger-limit-hit) - hence `|| true` inside the script.
+        # COALESCER (incident 2026-12-04): Hermes' MCP reconnect loop polls the wake
+        # socket on EVERY failed tool call (~15 connects/s sustained), each queuing a
+        # full start job - ~13K audit lines/s into journald (4.1 GB RSS, PSI memory
+        # 45-50% machine-wide), which starved the OmniRoute event loop into the Bad
+        # Gateway the owner reported. systemd cannot dedupe a plain oneshot, so the
+        # script dedupes by stamp: wakes inside 10s of the previous are no-ops.
+        # reset-failed FIRST (measured 2026-12-01): churned units carry their
+        # 5-per-10s start limits and a wake then dies at "start request repeated too
+        # quickly", failing the whole Requires= chain behind it. reset-failed EXITS 1
+        # for units never loaded this boot (every unit on a fresh host - the wake
+        # died on it once, the socket followed into trigger-limit-hit), hence
+        # `|| true`.
         ExecStart = pkgs.writeShellScript "hermes-desktop-wake" ''
           set -u
           STAMP=/run/hermes-desktop/.last-wake
@@ -437,14 +361,14 @@ in {
         # No PrivateTmp: the /tmp/.X11-unix/X${display} socket IS the
         # cross-unit rendezvous every other desktop unit bind-mounts (see the
         # header's egress audit for why unix sockets and not TCP), so it must
-        # live on the host /tmp. And the host /tmp must be WRITABLE: the old
-        # comment here claimed ProtectSystem=strict "leaves /tmp alone" -
-        # measured WRONG on hp 2026-11-24 (systemd 260.5, and /tmp is a plain
-        # dir on zfs `/`, not a mount): strict mounts the ENTIRE hierarchy
-        # read-only except /dev /proc /sys /run, so Xvfb died in a loop ("Could
-        # not create lock file in /tmp/.tX99-lock", 1800+ restarts) and dragged
-        # every Requires= hermes-* desktop unit down with it. Xvfb needs /tmp
-        # for the lock AND the socket dir, so the wall gets exactly that hole.
+        # live on the host /tmp. And the host /tmp must be WRITABLE:
+        # ProtectSystem=strict mounts the ENTIRE hierarchy read-only except
+        # /dev /proc /sys /run (measured WRONG assumption on hp 2026-11-24,
+        # systemd 260.5, /tmp a plain dir on zfs `/`, not a mount): Xvfb died
+        # in a loop ("Could not create lock file in /tmp/.tX99-lock", 1800+
+        # restarts) and dragged every Requires= hermes-* desktop unit down
+        # with it. Xvfb needs /tmp for the lock AND the socket dir, so the
+        # wall gets exactly that hole.
         PrivateTmp = false;
         ReadWritePaths = ["/tmp"];
         # Xvfb takes no AF_INET (-nolisten tcp); AF_UNIX is the whole surface.
@@ -491,21 +415,18 @@ in {
         Restart = "always";
         RestartSec = "5s";
         PrivateTmp = true;
-        # Notes-vault bind, same spec hermes-agent composes for its own units:
-        # every namespace the hermes uid runs desktop apps in must see the
-        # vault at the SAME mount path the registry names (see notesVaultBind;
-        # writes stay mode-gated - this grants nothing the agent's bind
-        # doesn't already carry for this uid).
+        # Notes-vault bind: the mount path obsidian.json names (see
+        # notesVaultBind; grants nothing the agent's bind doesn't carry).
         BindPaths = ["/tmp/.X11-unix"] ++ lib.optionals notesCfg.enable notesVaultBind;
         ProtectSystem = "strict";
         # ProtectSystem=strict makes HOME read-only too (see the hermes-xvfb
         # unit's correction), and openbox DIES without its session cache dir
         # (hp 2026-11-24: "Unable to make directory
         # '/var/lib/hermes/.cache/openbox': Read-only file system" -> exit 1 ->
-        # everything After= it crash-looped with it). The old comment below
-        # only considered ~/.config/openbox (a soft fallback); ~/.cache is a
-        # hard failure. stateDir is hermes-owned and the WM runs as hermes, so
-        # opening exactly HOME is the same hole the agent's own units carry.
+        # everything After= it crash-looped with it). Unlike ~/.config/openbox
+        # (a soft fallback), ~/.cache is a hard failure. stateDir is
+        # hermes-owned and the WM runs as hermes, so opening exactly HOME is
+        # the same hole the agent's own units carry.
         ReadWritePaths = [hermes.stateDir];
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
@@ -579,8 +500,7 @@ in {
     systemd.services.hermes-notes-vault = mkIf notesCfg.enable {
       description = "Seed the Obsidian vault state in the notes share and register it for ${hermes.user}";
       # On-demand 2026-12-01: no wantedBy at all - the wake unit starts it
-      # alongside the display stack (Obsidian reads obsidian.json at LAUNCH,
-      # so registering it when the desktop comes up is exactly on time).
+      # alongside the display stack (on time per the LAUNCH rule above).
       # No wants= on hermes-openbox any more either (deadlock measured the
       # same day): a wake while the stack was already up queued notes-vault's
       # wants=openbox->requires=xvfb as a NEW transaction into the wake's own
@@ -650,11 +570,9 @@ in {
       };
     };
 
-    # DynamicUser ON PURPOSE: the hermes-egress OUTPUT chain is
-    # uid-owner-matched on the hermes uid, and its loopback policy REJECTs
-    # 127.0.0.1:5901 - which is exactly what the proxy must dial. The proxy
-    # has no business inside Hermes' filesystem jail anyway (it serves the
-    # noVNC static files from the store and nothing else).
+    # DynamicUser ON PURPOSE (the uid-chain reason is in the header). The
+    # proxy also has no business inside Hermes' filesystem jail - it serves
+    # the noVNC static files from the store and nothing else.
     systemd.services.hermes-novnc = {
       description = "Hermes desktop noVNC (web + websockify on 127.0.0.1:${toString config.PORTS.hermesNovnc})";
       after = ["hermes-x11vnc.service"];
@@ -767,10 +685,7 @@ in {
           RestartSec = "10s";
           ReadWritePaths = ["/run/hermes-desktop"];
         }
-        # The fleet's Hermes sandbox verbatim (paseo-hermes precedent): the
-        # browser's filesystem world equals the agent's, so screenshots saved
-        # under HERMES_HOME are readable by the agent's terminal() and
-        # nothing outside that sandbox leaks in.
+        # The fleet's Hermes sandbox verbatim; nothing outside it leaks in.
         // sandbox
         // {
           # sandbox.BindPaths already carries stateDir (rw, so the profile
@@ -848,11 +763,10 @@ in {
       ];
     };
 
-    # Attach order mirrors matrix-reader (wants/after, not requires: the
-    # gateway must boot even if a desktop unit is wedged).
-    # (was wants=+after=: wants pulled the whole stack at EVERY agent start -
-    # on-demand 2026-12-01 means the wake socket is the only trigger; after=
-    # keeps the ordering honest whenever the stack does come up.)
+    # Attach order mirrors matrix-reader (after= only, not requires/wants: the
+    # gateway must boot even if a desktop unit is wedged, and on-demand
+    # 2026-12-01 made the wake socket the only trigger - wants= would pull the
+    # whole stack at every agent start).
     systemd.services.hermes-agent = {
       after = ["hermes-xvfb.service" "hermes-playwright.service"];
     };

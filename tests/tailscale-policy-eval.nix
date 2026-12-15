@@ -3,8 +3,8 @@
 #   nix eval -f tests/tailscale-policy-eval.nix all --json   ->  everything true
 # Positive expectations read the built policy bundle (whose derivation-time jq guards are
 # themselves part of the test: a rejected bundle fails the eval); rejections are proven
-# via `assertionsFired` (evalModules has no check-options module, so a false assertion
-# does not THROW here - it must be observed, which is exactly what the helper does).
+# via `rejected` (evalModules has no check-options module, so a false assertion
+# does not THROW here - it must be observed).
 # The deterministic-bytes comparison across two independent evaluations, the mock-API
 # request-order suite and the secret-leak scan live in tests/tailscale-sync-test.py.
 # pkgs may be injected (the flake's check does exactly that, keeping eval pure); the
@@ -257,8 +257,7 @@
 
   rejectedExtra = eval: extra: let
     # tryEval catches eval errors (option type clashes, check-problem throws); the
-    # second phase reads assertions - a FALSE assertion is evalModules' only other
-    # rejection channel (no check-options module is imported here).
+    # second phase reads assertions - evalModules' only other rejection channel.
     r = builtins.tryEval (forceCfg (eval extra));
   in
     if !r.success
@@ -300,8 +299,8 @@
       policy.grants
     ) "audience grant misses a serving host";
 
-    # native tests reject autogroup:* as src (probed against the live validator
-    # 2026-12-08), so the member checks name a CONCRETE representative device instead.
+    # autogroup:* is not a valid native-test src (see autogroupTestSrc), so the
+    # member checks name a CONCRETE representative device instead.
     selfRecoveryChecks = let
       concrete = t: t.src != "autogroup:member" && t.src != "autogroup:admin";
       ssh = builtins.any (t: concrete t && builtins.elem "auth:22" (t.accept or [])) policy.tests;
@@ -691,7 +690,7 @@
           tailnet = "test0000";
           fleet.enable = true;
           checks.v6 = {
-            src = "plain"; # a concrete src: autogroup is not a valid native-test src
+            src = "plain"; # a concrete src (see autogroupTestSrc)
             accept = ["[fd7a:115c:a1e0::1]:443"];
           };
         };

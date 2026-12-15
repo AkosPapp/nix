@@ -28,9 +28,8 @@
   # when cfg.modelId is listed there - the same table opencode.nix, paseo.nix and
   # hermes-agent.nix read - and a model the catalogue does not know writes no fields at all, so
   # these values never leak onto a model they were not meant for. Without them both harnesses
-  # guess - pi assumes 128000/16384 (and then compacts at contextWindow - 16384, ~111K instead
-  # of the real window) and reports the model as unable to think, so /thinking has nothing to
-  # offer.
+  # fall back to their own guesses - what pi's are, and what they cost, is in the
+  # modelContextLength/modelOutputLength descriptions.
   modelCatalogEntry = config.MODULES.services.modelCatalog.models.${cfg.modelId} or null;
 
   modelLimitContext = cfg.modelContextLength;
@@ -247,7 +246,7 @@
                 ];
                 # When on, the pi-models-discovery extension lists every model the gateway's
                 # /v1/models serves (the gateway grows this without config edits here); the static
-                # entry above stays as the offline fallback. Discovered defaults are zero cost.
+                # entry above stays as the offline fallback.
               }
               // lib.optionalAttrs cfg.modelDiscoverModels {
                 discoverModels = true;
@@ -266,7 +265,6 @@
       configPath = ".config/opencode/opencode.json";
       settings = {};
       config = let
-        # Primary + optional backup under one map (backup entries merge at the provider level).
         ocProviders =
           {
             "${cfg.modelProvider}" = {
@@ -340,9 +338,8 @@
           fi
           ${lib.optionalString (s != {}) ''
             # pi's startup thinking level, deep-merged into a file pi also owns and writes: the
-            # user's own keys survive, the ones we name are asserted, and pi re-asserts them on
-            # every daemon start (so a level saved with Ctrl+S lasts until the next restart). An
-            # unparseable file is set aside rather than eaten.
+            # user's own keys survive, the ones we name are asserted. An unparseable file is
+            # set aside rather than eaten.
             #
             # packages gets list-appended rather than deep-merged - jq's * operator replaces
             # arrays wholesale, which would eat packages the user installs with `pi install`.

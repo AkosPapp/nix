@@ -1,43 +1,22 @@
-# vault-search: semantic (embedding) search over the fleet's Obsidian notes vault
-# (owner ask 2026-12-12). The plugin route was rejected on the facts: Obsidian's
-# own search is text-only, Copilot's embedding features drifted behind paid tiers,
-# and every candidate plugin re-indexes the vault PER DEVICE (laptop + phone each
-# needing their own embed endpoint). The doctrine instead: the vault IS the
-# syncthing notes share (hermes-agent.nix notes), hp already lands every device's
-# edits at /var/lib/notes, so ONE indexer on hp embeds each changed chunk ONCE
-# through this host's OmniRoute (futurelab/qwen3-embedding-4b - the same model
-# mnemopi embeds session memory with), and every client searches that single index.
+# vault-search: semantic (embedding) search over the fleet's Obsidian notes
+# vault (owner ask 2026-12-12). Per-device plugin indexes were rejected: every
+# candidate plugin re-embeds the vault per device (laptop + phone each needing
+# an embed endpoint). The vault IS the syncthing notes share (hermes-agent.nix),
+# so ONE indexer on hp embeds each changed chunk ONCE through the local
+# OmniRoute gateway into sqlite (incremental; the model stamp in meta rebuilds
+# all when the catalog model changes) and a loopback MCP + REST daemon
+# (:PORTS.vaultSearch) serves that single index to omp, Hermes, and - the only
+# remote face - Traefik at https://vault-search.<domain>.
 #
-# Chain (the mcp-perplexity daemon shape):
-#   vault-search-index.service  oneshot: walk share -> heading-aware chunk ->
-#                    gateway /v1/embeddings -> sqlite (incremental: unchanged
-#                    files are one stat(); the model stamp in meta rebuilds all
-#                    when the catalog model changes).
-#   vault-search-index.timer    every VS_INDEX_INTERVAL (syncthing churn is
-#                    cheap to re-walk; a real edit re-embeds only its file).
-#   vault-search.service        loopback :PORTS.vaultSearch streamable-HTTP MCP
-#                    (/mcp, tool vault_search) + REST twin (POST /search) +
-#                    GET /health; query embedded with the Qwen3 instruct prefix,
-#                    cosine top-k over the in-memory matrix (reloaded on db
-#                    mtime - re-indexing never restarts the daemon).
-#       <- omp on hp        (MODULES.services.omp.mcp feed, managed mcp.json)
-#       <- Hermes on hp     (services.hermes-agent.mcpServers url entry)
-#       <- https://vault-search.<domain> via Traefik (the ONLY remote face;
-#          tailnet clients carry the sops gate token)
+# Auth: loopback is token-free (both harness feeds live on hp's loopback; the
+# mcp-perplexity gate exists because ITS clients are off-host - ours are not).
+# Anything through Traefik carries X-Forwarded-For and must present
+# X-Vault-Token == the sops token (vault-search/token); the daemon binds
+# 127.0.0.1, so XFF cannot be forged around Traefik, and VS_REQUIRE_TOKEN=1
+# fails an unseeded token CLOSED.
 #
-# Auth: direct loopback is token-free (both harness feeds live on hp's loopback;
-# the mcp-perplexity gate exists because ITS clients are off-host - ours are not).
-# Anything arriving through Traefik carries X-Forwarded-For and must present
-# X-Vault-Token == the shared sops token (sops vault-search/token). The daemon
-# binds 127.0.0.1, so there is no tailnet path around Traefik in which to forge
-# the XFF, and VS_REQUIRE_TOKEN=1 makes an unseeded/empty token fail the daemon
-# CLOSED instead of leaving the route open.
-#
-# Service graph: NO new edge (the mcp-perplexity conclusion): the daemon never
-# leaves loopback - the gateway embedding dial is 127.0.0.1:PORTS.omniroute,
-# Traefik's proxy hop is loopback (exempt from the iifname-gated chains), and
-# tailnet clients dial Traefik's 443, which is the builtin `https-tailnet` edge,
-# not this port. No SG-DRIFT entry in either role.
+# Service graph: NO new edge - every dial is loopback or Traefik's builtin
+# `https-tailnet` edge, so no SG-DRIFT entry in either role.
 {
   config,
   lib,
@@ -69,11 +48,10 @@
   '';
   zoteroServer = lib.findFirst (h: h.config.MODULES.services.vaultSearch.zotero.receive) null (builtins.attrValues nixosConfigurations);
 
-  # The Obsidian client plugin (obsidian/main.js + manifest.json): plain
-  # CommonJS, no build step - Obsidian loads exactly these two files from
-  # <vault>/.obsidian/plugins/<id>/. Staged through the /etc mount doctrine
-  # (agent-documents' office_mcp.py precedent): a tmpfiles/unit source naming a
-  # bare /nix/store path is not realized by the toplevel; /etc is.
+  # The Obsidian client plugin: Obsidian loads exactly main.js + manifest.json
+  # from <vault>/.obsidian/plugins/<id>/. Staged through the /etc mount doctrine
+  # (a unit source naming a bare /nix/store path is not realized by the toplevel;
+  # /etc is - the agent-documents office_mcp.py precedent).
   obsidianPluginFiles = pkgs.linkFarm "vault-search-obsidian" [
     {
       name = "manifest.json";
@@ -85,10 +63,9 @@
     }
   ];
 
-  # The minted gateway key is root-only (keysDir 0700, audit #7), so each unit
-  # gets it copied into the SHARED StateDirectory by the same root-side script;
-  # VS_KEY_RETRIES bounds how long the unit waits for the omniroute seed unit's
-  # first mint (a fresh host indexes ~2 min after boot either way - the timer).
+  # The minted gateway key is root-only (keysDir 0700, audit #7); each unit
+  # copies it into the shared StateDirectory. VS_KEY_RETRIES bounds the wait
+  # for the omniroute seed unit's first mint.
   keyCopy = pkgs.writeShellScript "vault-search-gateway-key" ''
     set -u
     for _ in $(seq 1 "''${VS_KEY_RETRIES:-60}"); do
@@ -97,9 +74,8 @@
     done
     # || true: a serve daemon with no key yet still answers /health and reports
     # the key error per query; the switch must not wait on a broken gateway.
-    # flock: both units' preStart write the SAME copy; a torn read would look
-    # like a 401 forever (the daemon re-reads per embed, so it would survive a
-    # later rewrite, but the lock keeps the window at zero).
+    # flock: both units' preStart write the SAME copy; the lock keeps a torn
+    # read (which would look like a 401) impossible.
     ${pkgs.util-linux}/bin/flock /var/lib/vault-search/.keylock \
       install -m 0600 -o vault-search -g vault-search \
       ${config.MODULES.services.omniroute.keys.${cfg.keyName}.filePath} \
@@ -118,46 +94,30 @@
       VS_EMBED_BATCH = toString cfg.embedBatch;
       VS_SKIP_DIRS = lib.concatStringsSep ":" cfg.skipDirs;
       # Qwen3-Embedding is asymmetric: passages embed bare, queries ride the
-      # "Instruct: <task>\nQuery: <q>" prefix (omp.nix's mnemopi block names the
-      # task for memories; this is the vault-task twin). The task is passed bare -
-      # the daemon composes the prefix - because a real newline in a systemd
-      # Environment= line is not portable.
+      # "Instruct: <task>\nQuery: <q>" prefix. The task is passed bare (the
+      # daemon composes the prefix) - a real newline is not portable in a
+      # systemd Environment= line.
       VS_QUERY_TASK = "Retrieve relevant passages from the notes vault";
     }
     // lib.optionalAttrs zotero.receive {
       VS_ZOTERO_ROOT = zoteroMirror;
     };
 
-  # The fleet server's URL for client hosts: the Traefik route of the ONE host
-  # that runs the service (the amp.nix/mcpPerplexity cross-host derivation).
-  # Lazy: only forced when a client host leaves client.url unset.
-  serverUrl = builtins.head (
-    map (
-      hc:
-        hc.config.MODULES.networking.traefik.urlOf "vault-search" + "/mcp"
-    ) (
-      builtins.attrValues (
-        lib.filterAttrs (
-          _: hc: (hc.config.MODULES.services.vaultSearch.enable or false) && (hc.config.MODULES.services.vaultSearch.exposeTailnet or false)
-        )
-        nixosConfigurations
+  # The ONE host that runs the server (the amp.nix/mcpPerplexity cross-host
+  # derivation); lazy, so a client that sets client.url never forces it.
+  serverHost = builtins.head (
+    builtins.attrValues (
+      lib.filterAttrs (
+        _: hc: (hc.config.MODULES.services.vaultSearch.enable or false) && (hc.config.MODULES.services.vaultSearch.exposeTailnet or false)
       )
+      nixosConfigurations
     )
   );
 
-  # Same route without the /mcp suffix: the Obsidian plugin dials REST /search
-  # (serverBaseUrl derives the fleet route for CLIENT hosts too - the plugin
-  # feed must not force the local Traefik options on a client box).
-  serverBaseUrl = builtins.head (
-    map (hc: hc.config.MODULES.networking.traefik.urlOf "vault-search") (
-      builtins.attrValues (
-        lib.filterAttrs (
-          _: hc: (hc.config.MODULES.services.vaultSearch.enable or false) && (hc.config.MODULES.services.vaultSearch.exposeTailnet or false)
-        )
-        nixosConfigurations
-      )
-    )
-  );
+  # The fleet server's Traefik route for clients; the Obsidian plugin dials the
+  # /mcp-less REST twin.
+  serverUrl = serverHost.config.MODULES.networking.traefik.urlOf "vault-search" + "/mcp";
+  serverBaseUrl = serverHost.config.MODULES.networking.traefik.urlOf "vault-search";
 in {
   options.MODULES.services.vaultSearch.zotero = {
     receive = mkEnableOption "Zotero semantic search over a private synced snapshot";
@@ -171,11 +131,10 @@ in {
 
   options.MODULES.services.vaultSearch = {
     enable = mkEnableOption ''
-      semantic embedding search over the notes vault: a timer-driven indexer on
-      this host embeds changed markdown chunks through the local OmniRoute
-      gateway into a local sqlite index, and a loopback MCP + REST daemon serves
-      it to the harness feeds (omp, Hermes) and, through Traefik as
-      https://vault-search.<domain>, to tailnet clients carrying the sops gate
+      semantic embedding search over the notes vault: a timer-driven indexer
+      embeds changed markdown chunks through the local OmniRoute gateway into a
+      sqlite index, and a loopback MCP + REST daemon serves it to the harness
+      feeds and (with exposeTailnet) to tailnet clients carrying the sops gate
       token. Requires MODULES.services.omniroute on this host.
     '';
 
@@ -209,8 +168,7 @@ in {
       description = ''
         The MODULES.services.omniroute.keys entry this service calls the gateway
         with (audit #7: nix-minted, scoped to `model`, revocable as one
-        dashboard row). The module declares the row itself - one host `enable`
-        line is the whole duty.
+        dashboard row). The module declares the row itself.
       '';
     };
 
@@ -243,10 +201,9 @@ in {
       example = [".obsidian"];
       description = ''
         Directory NAMES pruned anywhere in the vault tree. The defaults:
-        Obsidian's per-device state (config churn, not notes); the attachment
-        tree (Obsidian's binary blobs - text extraction is out of scope here);
-        and logseq's `bak` history (stale duplicates of every edited note would
-        split the top-k between a note and its own tombstones).
+        Obsidian's per-device state; the attachment tree (binary blobs, text
+        extraction out of scope); and logseq's `bak` history (stale duplicates
+        would split the top-k).
       '';
     };
 
@@ -268,17 +225,14 @@ in {
       description = ''
         Vault directories to install the Obsidian client plugin into: a
         root-side activation unit copies /etc/vault-search-obsidian/* into
-        <vault>/.obsidian/plugins/vault-search/, adds "vault-search" to that
-        vault's community-plugins.json (jq merge - hand-managed entries
-        survive) and seeds data.json (server URL + gate token from the sops
-        mount) so the plugin works with zero manual config. Files land owned
-        as the vault's existing owner:group (stat'd, never hardcoded), mode
-        0664; on hp that is the syncthing share, so the plugin reaches
-        hermes-desktop's Obsidian and - through the share's synced .obsidian
-        (hosts/hp's ignorePatterns) - the phone too. A device whose .obsidian
-        is syncthing-ignored (legion5) names its own vault path here instead.
-        Missing vault dirs (fresh host, folder not landed yet) are a logged
-        skip, retried at the next switch/boot.
+        <vault>/.obsidian/plugins/vault-search/, jq-merges "vault-search" into
+        community-plugins.json and seeds data.json (server URL + gate token
+        from the sops mount). Files land owned as the vault's stat'd
+        owner:group, mode 0664; on hp that is the syncthing share, so the
+        plugin reaches the phone too (its .obsidian syncs - hosts/hp's
+        ignorePatterns). A device whose .obsidian is syncthing-ignored
+        (legion5) names its own vault path here. Missing vault dirs are a
+        logged skip, retried at the next switch/boot.
       '';
     };
 
@@ -288,15 +242,12 @@ in {
         default = [];
         example = ["akos"];
         description = ''
-          LOCAL omp users to connect to the fleet's vault-search server (the
-          gateway host runs the server; a client host like legion5 points at
-          it): an activation unit merges a vault-search server entry (URL =
-          `client.url`, header token from the sops mount) into each user's
-          ~/.omp/agent/mcp.json - root-side, the token never enters the Nix
-          store (the mcp-perplexity client doctrine: omp sends header values
-          verbatim, so there is no env-indirection option). Requires the token
-          sops secret on this host. Does NOT imply `enable` (no indexer, no
-          daemon, no gateway assertion here).
+          LOCAL omp users to connect to the fleet's vault-search server: an
+          activation unit merges a server entry (URL = `client.url`, header
+          token from the sops mount) into each user's ~/.omp/agent/mcp.json,
+          root-side so the token never enters the Nix store (omp sends header
+          values verbatim - no env indirection). Requires the token sops
+          secret here; does NOT imply `enable`.
         '';
       };
 
@@ -315,9 +266,8 @@ in {
       example = ["root"];
       description = ''
         LOCAL omp users to wire the vault_search MCP server for, via
-        MODULES.services.omp.mcp (the managed mcp.json feed). Loopback URL,
-        token-free by the daemon's loopback rule, so no secret enters the
-        world-readable /etc JSON. Empty = no omp feed.
+        MODULES.services.omp.mcp. Loopback URL, token-free, so no secret enters
+        the world-readable /etc JSON. Empty = no omp feed.
       '';
     };
 
@@ -327,10 +277,9 @@ in {
       defaultText = literalExpression "MODULES.services.hermes-agent.enable";
       description = ''
         Register the loopback MCP server with this host's Hermes
-        (services.hermes-agent.mcpServers, the matrix-reader url pattern) and
-        add PORTS.vaultSearch to the unit's loopback egress allowlist
-        (extraAllowedLoopbackPorts - hermes-agent's own firewall rejects loopback
-        dials not listed there; the trilium precedent).
+        (services.hermes-agent.mcpServers) and add PORTS.vaultSearch to the
+        unit's loopback egress allowlist (hermes-agent's firewall rejects
+        unlisted loopback dials; the trilium precedent).
       '';
     };
 
@@ -515,8 +464,7 @@ in {
         };
       };
 
-      # Kick the first pass at activation instead of waiting out the boot timer
-      # (a fresh enable should be searchable in minutes, not "whenever").
+      # Kick the first pass at activation instead of waiting out the boot timer.
       # --no-block: the oneshot is NOT in this unit's transaction - a 45-minute
       # first pass must never hang multi-user.target.
       systemd.services.vault-search-index-start = {
@@ -544,8 +492,8 @@ in {
           ProtectSystem = "strict";
           ProtectHome = true;
           StateDirectory = "vault-search";
-          # Short key wait: with no db AND no key yet the daemon still serves and
-          # reports honestly (the indexer-start pass follows within minutes).
+          # Short key wait: with no db AND no key the daemon still serves and
+          # reports honestly.
           ExecStartPre = "+${keyCopy}";
           Restart = "on-failure";
           RestartSec = "2s";
@@ -558,19 +506,16 @@ in {
           }
           // lib.optionalAttrs cfg.exposeTailnet {
             # FastMCP's DNS-rebinding guard checks the Host header on /mcp; the
-            # tailnet face arrives through Traefik with the service hostname
-            # (loopback hosts are the daemon's own default, see vault_search.py).
+            # tailnet face arrives with the Traefik service hostname.
             VS_ALLOWED_HOSTS = config.MODULES.networking.traefik.hostOf "vault-search";
-            # The route is live, so an unloaded gate token must KILL the daemon,
-            # not leave it serving token-free (vault_search.py's closed-fail).
+            # The route is live, so an unloaded gate token must KILL the daemon
+            # (vault_search.py's closed-fail), not leave it serving token-free.
             VS_REQUIRE_TOKEN = "1";
           };
       };
 
       # --- harness feeds ------------------------------------------------------------
-      # omp: the managed-mcp.json entry (omp-mcp-merge deep-merges; user servers
-      # survive). Plain http URL, loopback, no header secret (the daemon's XFF
-      # rule makes loopback token-free).
+      # omp: the managed-mcp.json feed (omp-mcp-merge deep-merges; user servers survive).
       MODULES.services.omp.mcp.servers = mkIf (cfg.ompUsers != []) {
         vault-search = {
           type = "http";
@@ -580,16 +525,15 @@ in {
       };
 
       # Hermes: the fork's remote-MCP dialect (the mcpServers.matrix-reader url
-      # pattern). No credential rides this entry: loopback is token-free, so
-      # nothing new enters $HERMES_HOME/.env and there is nothing to rotate.
+      # pattern).
       services.hermes-agent.mcpServers = mkIf cfg.hermesFeed {
         vault-search = {
           url = "http://127.0.0.1:${toString config.PORTS.vaultSearch}/mcp";
         };
       };
 
-      # Hermes' egress filter REJECTs loopback dials outside its allowlist (the
-      # trilium precedent): the MCP URL above is unreachable without this.
+      # hermes-agent's egress filter (see hermesFeed): the MCP URL above is
+      # unreachable without this.
       MODULES.services.hermes-agent.extraAllowedLoopbackPorts = mkIf cfg.hermesFeed [
         config.PORTS.vaultSearch
       ];
@@ -601,21 +545,16 @@ in {
     })
 
     # -------------------------------------------------------- Obsidian plugin ----
-    # Its OWN branch, not inside `enable`: a client host (legion5 - the laptop
-    # whose Obsidian the owner actually uses) installs the plugin into its local
-    # vault without running the indexer/daemon. /etc mount (the office_mcp.py
-    # realization doctrine) + a root-side installer per named vault. The token
-    # comes from the sops mount; the unit runs as root (no User=). The gate
+    # Its OWN branch, not inside `enable`: a client host (legion5) installs the
+    # plugin into its local vault without running the indexer/daemon. The gate
     # token rides the SHARE by design on hp (the phone's Obsidian needs its own
-    # copy; per hosts/hp's ignorePatterns comment .obsidian syncs there
-    # deliberately); on a syncthing-ignored device (legion5) the files are
-    # simply local.
+    # copy - .obsidian syncs there deliberately per hosts/hp's ignorePatterns);
+    # on a syncthing-ignored device the files are simply local.
     # NOTE (measured on the 1.15.1 bundle): community-plugins.json is the
     # enable-list, but the plugin manager only LOADS it when the vault's
     # restricted mode is off, and that flag lives in Electron localStorage
-    # ("enable-plugin-<vaultId>", vault-keyed, outside the vault) - Nix cannot
-    # honestly seed it. The owner turns restricted mode off once per device per
-    # vault; from then on every activation re-asserts plugin files + enable.
+    # ("enable-plugin-<vaultId>", outside the vault) - Nix cannot seed it.
+    # The owner turns restricted mode off once per device per vault.
     (mkIf (cfg.obsidianVaults != []) {
       sops.secrets."vault-search-token" = {
         key = cfg.tokenSecret;
@@ -629,12 +568,10 @@ in {
         description = "Install the vault-search Obsidian plugin into the named vaults";
         wantedBy = ["multi-user.target"];
         after = ["systemd-tmpfiles-setup.service" "syncthing.service" "syncthing@akos.service"];
-        # The plugin bytes changed but the /etc path and the unit script did
-        # NOT - the RemainAfterExit oneshot would sit out the switch and leave
-        # every vault on the previous main.js (measured 2026-12-12: the
-        # debounce ship activated a new /etc mount while the vault copy stayed
-        # from 12:43 until the unit was restarted by hand). The mount itself
-        # as trigger: any plugin edit re-runs the installer on the next switch.
+        # A plugin-bytes change moves neither the /etc path nor the unit
+        # script, so the RemainAfterExit oneshot would sit out the switch
+        # (measured 2026-12-12: vault copy stale until restarted by hand) -
+        # the mount itself is the trigger.
         restartTriggers = [obsidianPluginFiles];
         serviceConfig = {
           Type = "oneshot";
@@ -643,9 +580,7 @@ in {
         script = ''
           set -eu
           tok="$(cat ${config.sops.secrets."vault-search-token".path})"
-          # The FLEET server's route (never this box's localhost on a client;
-          # a host with both enable+exposeTailnet IS the server, so the same
-          # derivation answers correctly).
+          # The FLEET server's route (a host that IS the server derives its own).
           url=${lib.escapeShellArg serverBaseUrl}
           ${lib.concatMapStringsSep "\n" (vault: ''
               # ${vault}
@@ -656,9 +591,8 @@ in {
                 ${pkgs.coreutils}/bin/mkdir -p "$vd/plugins/vault-search"
                 owner=$(${pkgs.coreutils}/bin/stat -c '%U:%G' "${vault}")
                 ${pkgs.coreutils}/bin/cp /etc/vault-search-obsidian/manifest.json /etc/vault-search-obsidian/main.js "$vd/plugins/vault-search/"
-                # data.json: re-assert ONLY baseUrl+token+topK; a user's own plugin
-                # settings (keys added by hand) survive the merge. 0660 - the token
-                # lives here, and .obsidian is group hermes on the share.
+                # data.json: re-assert only baseUrl+token (user settings survive).
+                # 0660 - the token lives here, and .obsidian is group hermes on the share.
                 cfgf="$vd/plugins/vault-search/data.json"
                 tmp="$(mktemp)"
                 if [ -s "$cfgf" ] && ${pkgs.jq}/bin/jq -e . "$cfgf" >/dev/null 2>&1; then
@@ -694,11 +628,9 @@ in {
     })
 
     # ---------------------------------------------------------------- client ----
-    # A host whose omp talks to the fleet server over the tailnet (legion5):
-    # the mcp-perplexity client doctrine - root-side merge of the entry + token
-    # into each user's ~/.omp/agent/mcp.json, never through /etc
-    # (omp/mcp-managed.json is world-readable + attic-cached; the token would
-    # enter the Nix store, which audit #7 forbids).
+    # The mcp-perplexity client doctrine: root-side merge of the entry + token
+    # into each user's ~/.omp/agent/mcp.json, never through /etc (world-readable
+    # + attic-cached; the token would enter the Nix store, which audit #7 forbids).
     (mkIf (cfg.client.users != []) {
       sops.secrets."vault-search-token" = {
         key = cfg.tokenSecret;
@@ -709,17 +641,14 @@ in {
       systemd.services."vault-search-client-merge" = {
         description = "Merge the fleet vault-search MCP server into omp users' mcp.json";
         wantedBy = ["multi-user.target"];
-        # Same serialization as mcp-perplexity-client-merge: every installer of
-        # ~/.omp/agent/mcp.json is a read-modify-write on ONE file (the
-        # legion5 "cannot change ownership" activation race of 2026-11-15);
-        # ordering after a unit that does not exist here is a systemd no-op.
+        # Every installer of ~/.omp/agent/mcp.json is a read-modify-write on
+        # ONE file (the legion5 "cannot change ownership" activation race of
+        # 2026-11-15) - serialized on purpose; ordering after a unit that does
+        # not exist here is a systemd no-op.
         after = [
           "local-fs.target"
           "systemd-tmpfiles-setup.service"
           "omp-mcp-merge.service"
-          # The perplexity client merges the SAME file on the same hosts
-          # (legion5); read-modify-write, serialized on purpose - after a unit
-          # that does not exist here is a systemd no-op (same doctrine).
           "mcp-perplexity-client-merge.service"
         ];
         serviceConfig = {

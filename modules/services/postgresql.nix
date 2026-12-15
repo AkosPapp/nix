@@ -166,10 +166,8 @@ in {
       )
     );
 
-    # Own the preload leaf (see MODULES.services.postgres.preloadLibraries' description):
-    # mkForce beats nixpkgs-immich's plain definition of the same option instead of
-    # colliding with it; skipped when the host declares nothing, so hosts without a
-    # preload need keep whatever nixpkgs wires by default.
+    # Skipped when the host declares nothing, so hosts without a preload need keep
+    # whatever nixpkgs wires by default (mkForce rationale: preloadLibraries' description).
     services.postgresql.settings.shared_preload_libraries = mkIf (cfg.preloadLibraries != []) (
       mkForce (
         lib.unique

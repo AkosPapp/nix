@@ -30,8 +30,7 @@
 # - A terminal whose recovered shell is busy with anything else by the time the restore
 #   reaches it (the user resumed the session by hand) is left alone.
 # - `--restore` by default (omp's crash-recovery flag): it continues the interrupted turn
-#   and the subagents the session had running - the "I would not have to remember what I
-#   was doing" half of the ask. Set restoreArgs = "--resume" to only reopen the
+#   and the subagents the session had running; restoreArgs = "--resume" only reopens the
 #   conversation. `--continue` (latest session in that cwd) is the fallback when the
 #   recorded session file is gone or was never openable as an fd.
 #
@@ -72,8 +71,7 @@
     # Never START a core just to snapshot: no socket, nothing running, nothing to record.
     sock="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/herdr-core/''${HC_SESSION:-default}.sock"
     [ -S "$sock" ] || exit 0
-    # A previous boot's restore is still replaying; writing now would clobber the snapshot
-    # it is working from.
+    # A restore may still be replaying the previous boot's snapshot (age rule below).
     [ -f "$state/pending" ] && exit 0
     lsout="$("$HC" ls --json 2>/dev/null)" || exit 0
     boot="$(cat /proc/sys/kernel/random/boot_id)"
@@ -156,16 +154,12 @@
     # Same boot: nothing restarted, nothing to replay (also the guard for restartTriggers
     # re-running this unit and for a failed-start retry).
     [ "$("$JQ" -r .boot "$snap")" = "$boot" ] && exit 0
-    # Only a real restore reaches here - and its sessions start with a gateway round
-    # trip (omp's embedding recall, model calls). On a laptop the first thing after boot
-    # is split-DNS still waiting for the tailnet: the *.hp zone only lands in dnsmasq's
-    # dynamic include once tailscale reports connected (measured boot 2026-12-10: replay
-    # at 08:06:46, include at 08:06:55 - the sessions' first recall died with getaddrinfo
-    # ENOTFOUND, warned once, and keyword-only recall served whatever it did until the
-    # name resolved). Hold the replay until a gateway name resolves, up to a minute,
-    # then replay anyway -
-    # tailscale may genuinely be down, and the sessions are worth starting regardless of
-    # how degraded.
+    # A replayed session's first act is a gateway round trip (embedding recall, model
+    # calls), but after boot split-DNS only lands the *.hp zone once tailscale is up
+    # (measured boot 2026-12-10: replay 08:06:46, include 08:06:55 - first recall died
+    # with getaddrinfo ENOTFOUND). Hold until a gateway name resolves, up to a minute,
+    # then replay anyway: tailscale may genuinely be down and the sessions are worth
+    # starting regardless of how degraded.
     for _ in $(seq 1 30); do
       getent hosts omniroute.hp >/dev/null 2>&1 && break
       sleep 2
@@ -173,13 +167,11 @@
     ${lib.optionalString cfg.waitForDisplay ''
       # ...and hold until the graphical session has registered its display env with the
       # user manager. herdr-core stamps a pane's env from `systemctl --user
-      # show-environment` at terminal-creation time, and niri imports WAYLAND_DISPLAY/DISPLAY
-      # there only when the session starts (measured boot 2026-12-12: core + recovered panes
-      # at 00:14:15-00:14:39, wayland-1 socket and env import at 00:14:19). A pane created
-      # before that never carries the display vars for its whole life, and agents that read
-      # the clipboard themselves - omp's image paste shells out to wl-paste/xclip, both of
-      # which need them - come up clipboard-dead in every boot-restored terminal
-      # (legion5 report 2026-12-12: pasting an image into omp inside herdr did nothing).
+      # show-environment` at terminal-creation time, and niri imports
+      # WAYLAND_DISPLAY/DISPLAY only when the session starts (measured boot
+      # 2026-12-12: panes 00:14:15-00:14:39, env import 00:14:19) - a pane created
+      # before that never carries them, and clipboard-reading agents (omp's image
+      # paste = wl-paste/xclip) come up clipboard-dead (legion5 report 2026-12-12).
       # Bounded at two minutes: a host nobody logs into graphically replays anyway.
       for _ in $(seq 1 60); do
         systemctl --user show-environment 2>/dev/null | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)=' && break
@@ -226,8 +218,7 @@
         case "$fg" in
         zsh | bash | fish | nu | sh | dash) break ;;
         "") sleep 2 ;;
-        # Something already runs here (the user got in first, or the terminal is not the
-        # recovered shell we expect) - hands off.
+        # Anything else already runs here (user got in first, wrong shell) - hands off.
         *)
           fg="occupied:$fg"
           break

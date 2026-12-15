@@ -13,22 +13,16 @@
 
   hermesHome = "${hermes.stateDir}/.hermes";
 
-  # The reader runs as its own singleton service (systemd.services.matrix-reader below) and both
-  # Hermes units reach it as a URL-based MCP server over loopback. It must be a singleton: the
-  # E2EE state is one device per account plus one sqlite crypto store per session, and two
-  # processes logging in as the same device invalidate each other and race on that store.
+  # Singleton service (matrix-reader.service below), reached over loopback MCP URLs: two
+  # processes logged in as the same E2EE device invalidate each other and race on its
+  # sqlite crypto store.
   matrixReader = pkgs.writeShellScriptBin "matrix-reader" ''
     exec ${hermes.package.passthru.hermesVenv}/bin/python3 ${./hermes-agent/matrix-reader.py} "$@"
   '';
 
-  # One-time self-heal of the mkIf-repr leak (see the activation script using
-  # it): the fork's activation merge is ADDITIVE, so a webapp block an old
-  # generation wrote as {_type,condition,content} survives every later clean
-  # deploy - and a settings-only change does not move the restart trigger,
-  # leaving the gateway booted on poisoned config forever (measured on hp
-  # 2026-12-12). Strips exactly those three keys from the on-disk webapp block;
-  # the activation merge re-asserts the clean nix-managed keys immediately
-  # after (activation runs the fork's merge before any unit starts).
+  # Strips the fork's conditional-repr keys from the on-disk webapp block;
+  # incident and mechanics at the hermes-webapp-strip-legacy activation script
+  # below.
   stripLegacyWebapp = pkgs.writeShellScriptBin "hermes-webapp-strip-legacy" ''
     exec ${hermes.package.passthru.hermesVenv}/bin/python3 ${./hermes-agent/strip_legacy_webapp.py} "$@"
   '';
@@ -47,7 +41,9 @@
     # make for DynamicUser services (homepage's gateway key among them).
     TemporaryFileSystem = ["/var/lib:ro"];
     BindPaths = [hermes.stateDir];
-    InaccessiblePaths = ["-/run/secrets.d" "-/run/secrets" "-/run/docker.sock" "-/run/postgresql" "-/srv" "-/mnt" "-/media"];
+    InaccessiblePaths =
+      ["-/run/secrets.d" "-/run/secrets" "-/run/docker.sock" "-/run/postgresql" "-/srv" "-/mnt" "-/media"]
+      ++ lib.optionals cfg.sshAccess.linger ["/run/user"];
 
     PrivateTmp = true;
     PrivateDevices = true;
@@ -73,16 +69,12 @@
     DevicePolicy = "closed";
     CapabilityBoundingSet = "";
     AmbientCapabilities = "";
-    # @system-service carries ptrace/clone3 on systemd 262 but NO pkey_* at
-    # all (measured hp 2026-12-12: `systemd-analyze syscall-filter` group scan
-    # - @pkey exists, pkey_alloc is in no other group). Chromium >= 140 calls
-    # pkey_alloc from its allocator at startup and hard-aborts (status=6/ABRT,
-    # "NOTREACHED hit. Did not receive ping from zygote child") when seccomp
-    # kills it - which is exactly how the agent's browser tool died under this
-    # filter (kernel audit: SECCOMP uid=971 syscall=330). The desktop unit
-    # (hermes-playwright) already widened for a full Chrome; the gateway needs
-    # @pkey too now that the fork's browser tool launches the same binary.
-    # Three local memory-protection-key syscalls; no fs/net capability.
+    # @pkey needed: @system-service carries no pkey_* on systemd 262 (measured
+    # hp 2026-12-12 via `systemd-analyze syscall-filter`) and Chromium >= 140
+    # hard-aborts at startup (status=6/ABRT) when its allocator's pkey_alloc is
+    # seccomp-killed - how the agent's browser tool died here (kernel audit:
+    # SECCOMP uid=971 syscall=330). Three local memory-protection-key
+    # syscalls; no fs/net capability.
     SystemCallFilter = ["@system-service" "@pkey"];
     SystemCallArchitectures = "native";
     RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
@@ -93,11 +85,10 @@
   # it) but counts as "not local" to Hermes, so the gate - and the password - are enforced.
   dashboardHost = "127.0.0.2";
 
-  # Loopback ports Hermes (and every command it runs) may connect to; everything else on this
-  # host, the tailnet and the LAN is refused - see the firewall block below. OmniRoute, Synapse
-  # (its compat splitter when MAS owns the auth, which is where matrix.clientUrl points and
-  # /login actually lives), and the Matrix reader MCP server (matrix-reader.service, also on
-  # the hermes uid). (The LiteLLM entry left with phase 3, 2026-11-09.)
+  # The loopback ports Hermes (and every command it runs) may dial; everything else
+  # on this host, the tailnet and the LAN is refused - see the firewall block below.
+  # Synapse's compat splitter when MAS owns the auth: that is where matrix.clientUrl
+  # points and /login actually lives.
   allowedLocalPorts =
     [
       config.PORTS.omniroute
@@ -111,45 +102,34 @@
     ++ cfg.extraAllowedLoopbackPorts;
   privateRanges = ["127.0.0.0/8" "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "169.254.0.0/16"];
 
-  # Hermes >= the "restart-safe cron" build: every agent cron run is a worker that attaches to the
-  # gateway's own loopback API (gateway/run_api.py: bind port 0 = EPHEMERAL, no config knob). The
-  # egress filter below REJECTs loopback except the static allowlist, so cron died with
-  # "GatewayClientError: Gateway connection failed; no local fallback". Fix: a sub-chain carrying
-  # the gateway's CURRENT api port, re-synced by a PATH-TRIGGERED ONEWOT (see the
-  # hermes-gateway-api-egress-sync units) whenever the gateway rewrites gateway_state.json, plus a
-  # slow timer backstop. It must NOT live in the gateway's ExecStartPost: with Type=simple the
-  # start transaction (post included) is bounded by TimeoutStartSec, and a post that waits for a
-  # slow gateway boot crash-looped hermes-agent on 2026-10-19.
-  # Empty chain = no-op (falls through), so an absent/stale sync only degrades cron.
+  # Cron workers attach to the gateway's loopback API, which binds an EPHEMERAL port, so the
+  # egress filter below killed cron ("GatewayClientError: no local fallback"). This sub-chain
+  # carries the current port, re-synced by the path-triggered hermes-gateway-api-egress-sync
+  # units on gateway_state.json writes, plus a timer backstop. Never in the gateway's
+  # ExecStartPost: with Type=simple the whole start transaction is bounded by
+  # TimeoutStartSec and a waiting post crash-looped hermes-agent on 2026-10-19.
+  # Empty chain = no-op, so a stale sync only degrades cron.
   gatewayApiEgressChain = "hermes-gateway-api";
 
-  # audit #7 (2026-11-14): refresh the minted gateway key into $HERMES_HOME/.env,
-  # root-side, before any reader loads it. Delete-then-append keeps the line
-  # unique (the fork rewrites .env from activation inputs at every switch, and
-  # its docs warn a secret file must not enter .env twice); a not-yet-minted file
-  # is a warning not a failure (the omniroute seed unit mints it in the same
-  # switch's start phase; the NEXT run picks it up). This is the restart-fresh
-  # channel the fork's .env semantics force: its loader makes .env OVERRIDE the
-  # process environment, so a systemd EnvironmentFile= would be masked by the
-  # stale activation-time line - rewrite the line instead.
+  # audit #7: refresh the minted gateway key into $HERMES_HOME/.env root-side
+  # before any reader loads it. Delete-then-append keeps the line unique (the fork's
+  # docs warn a secret file must not enter .env twice); a not-yet-minted file is a
+  # warning not a failure (the seed unit mints it in the same switch's start phase).
+  # This rewrite channel is what the fork's .env semantics force: .env OVERRIDES the
+  # process environment, so a systemd EnvironmentFile= would be masked by the stale
+  # activation-time line.
   #
-  # The apiKeyFile twin is a DOTENV file: its content is already the full
-  # `OMNIROUTE_API_KEY=sk-...` line (keys.<name>.envFilePath, omniroute.nix), so the
-  # line is appended VERBATIM. (Incident note, measured on hp 2026-11-26: an earlier
-  # version treated the file as a bare key and printf-prefixed it, double-keying the
-  # line into `OMNIROUTE_API_KEY=OMNIROUTE_API_KEY=sk-...` -> every omniroute request
-  # 401'd ("key_env set but variable empty" / custom rejected the API key); the
-  # interactive `hermes` CLI died with it.)
+  # The apiKeyFile twin is a DOTENV file - its content is already the full
+  # `OMNIROUTE_API_KEY=sk-...` line, appended VERBATIM. (Measured hp 2026-11-26: an
+  # earlier version printf-prefixed it, double-keying the line -> every omniroute
+  # request 401'd; the interactive `hermes` CLI died with it.)
   #
-  # It runs at EVERY hermes-agent start (ExecStartPre below) AND after every
-  # activation (the refresh service further down). The second hook is load-
-  # bearing, not belt-and-braces: the fork's activation rewrites .env from the
-  # sops template at each switch, and with apiKeyFile set that template carries
-  # no OMNIROUTE line - so any switch that does not restart the unit (a change
-  # to anything else in the config silently deletes the key line; measured on
-  # hp 2026-11-26 with a two-switch deploy: switch #2 dropped the line, the
-  # running gateway degraded, the CLI lost its provider until the next unit
-  # start). ExecStartPre alone only heals at the next restart.
+  # Runs at EVERY hermes-agent start (ExecStartPre below) AND after every activation
+  # (the refresh service further down). The second hook is load-bearing: the fork's
+  # activation rewrites .env from the sops template, which with apiKeyFile set
+  # carries no OMNIROUTE line - any switch that does not restart the unit silently
+  # deletes the key (measured hp 2026-11-26: switch #2 of a deploy dropped it and
+  # the gateway degraded until the next unit start).
   gatewayKeyRefresh = pkgs.writeShellScript "hermes-gateway-key-refresh" ''
     set -u
     envf="${hermesHome}/.env"
@@ -214,19 +194,13 @@
         exit 0
   '';
 
-  # PDF and JSON tooling for the Hermes agent, its cron jobs, and admin shells. These land on
-  # the units' PATH and in systemPackages; the tesseract language list stays pinned because the
-  # wrapper's default is *every* language (~1 GB of traineddata).
-  #
-  # The capability modules that OWN agent-side tools feed theirs through options this module
-  # reads (a consumer writing `systemd.services.hermes-agent.path` directly would replace the
-  # whole list, and `path =` is already merged exactly once here): agentDocuments' office CLI
-  # set (the `python`/`office-python` shims the bundled document skills' probe needs, docx/xlsx/
-  # pdfdo/soffice) and hermes-desktop's X tools (xdotool/xclip/scrot = hands on the display).
-  # Both are inert while disabled.
+  # The agent's + cron's + admin shells' tool set, merged exactly once here: a
+  # consumer writing `systemd.services.hermes-agent.path` directly would replace
+  # the whole list. Capability modules feed their tools through the options this
+  # module reads (extraPackages / agentToolFeeds).
   agentTools = with pkgs;
     [
-      poppler-utils # pdftotext, pdfimages, pdfinfo (attr renamed from poppler_utils)
+      poppler-utils # pdftotext, pdfimages, pdfinfo
       pdfgrep
       jq
       (tesseract.override {enableLanguages = cfg.ocrLanguages;}) # scanned-PDF OCR
@@ -236,9 +210,9 @@
     ]
     ++ cfg.extraPackages;
 
-  # The notes share bind (see the notes options): the agent's sandbox sees hermes.stateDir and
-  # nothing else, so the share has to be bind-mounted into it. "-" = keep the units up when the
-  # folder is missing (e.g. syncthing hasn't materialised it yet on a fresh host).
+  # The notes share bind (see the notes options): the sandbox sees stateDir and nothing
+  # else, so the share is bind-mounted into it. "-" = keep the unit up when the folder
+  # is not materialised yet.
   notes-bind = "-${cfg.notes.shareDir}:${hermes.stateDir}/notes";
 
   # systemd unit name of the hostView bind's .mount (see notes.hostView).
@@ -256,11 +230,9 @@ in {
       type = types.str;
       default = "futurelab/qwen3.8-flash-next";
       description = ''
-        Default model, spelled the way the OmniRoute gateway lists it (the
-        connection-prefixed id; "futurelab/..." is the nix-seeded Aqueduct route,
-        the same id every harness uses). Any other model the API key may use can
-        be picked per chat with `/model` - Hermes lists them from the gateway's
-        /v1/models.
+        Default model, spelled the way the OmniRoute gateway lists it (the same
+        connection-prefixed id every harness uses). Any other model the API key
+        may use can be picked per chat with `/model`.
       '';
     };
 
@@ -269,13 +241,10 @@ in {
       default = (config.MODULES.services.modelCatalog.lookup cfg.model).contextLength or null;
       defaultText = lib.literalExpression "the fleet model catalogue's contextLength for MODULES.services.hermes-agent.model";
       description = ''
-        Context window pinned for `model` in Hermes' provider config. The gateway's
-        /v1/models reports one for the seeded futurelab row (omniroute.nix's
-        provider-models seeding), but the pin stays authoritative here so Hermes
-        compresses at the catalogue's number instead of drifting toward whatever a
-        wildcard route guesses (1M, which is also Aqueduct's max_model_len); the
-        same entry is what omp/paseo use, so Hermes stays in step with them.
-        null omits the pin.
+        Context window pinned for `model` in Hermes' provider config. Authoritative
+        over whatever the gateway reports, so Hermes compresses at the fleet
+        catalogue's number (the same entry omp/paseo use) instead of a wildcard
+        route's guess. null omits the pin.
       '';
     };
 
@@ -288,18 +257,14 @@ in {
         lib.attrNames (lib.filterAttrs (_: m: chatModel m && m.contextLength != null) catalog);
       defaultText = lib.literalExpression "every chat model in MODULES.services.modelCatalog that states a contextLength";
       description = ''
-        Model ids Hermes' provider config gets a per-model context_length pin for,
-        on TOP of live /model discovery (discover_models stays true - the whole
-        gateway listing stays switchable; these rows just arrive pre-described).
-        The picker's custom-provider probe is disk-cached with a non-blocking read
-        (measured in the fork's models.py 2026-12-12: the GUI serves a
-        same-credential cache row of ANY age and warms it in the background - hp's
-        row was 30 days old and predated the gpt-6.2 family entirely), so without
-        pins a fresh gateway model shows up in /model with Hermes' name-guess
-        window until that cache happens to refresh. Defaults to the fleet model
-        catalogue (embedding rows excluded: no text output; Rule 2 - the numbers
-        stay in model-catalog.nix); a host that wants one more id names it here
-        and adds it to the catalogue to give it a window.
+        Model ids that get a per-model context_length pin in Hermes' provider
+        config, on TOP of live /model discovery (the whole gateway listing stays
+        switchable; these rows just arrive pre-described). Needed because the
+        picker's probe is disk-cached and served at any age (measured in the
+        fork's models.py 2026-12-12: hp's cache row was 30 days old), so without
+        pins a fresh gateway model compresses at Hermes' name-guess window.
+        Defaults to the fleet model catalogue (chat rows with a stated
+        contextLength; Rule 2 - the numbers stay in model-catalog.nix).
       '';
     };
 
@@ -308,15 +273,9 @@ in {
       default = "omniroute_api_key";
       description = ''
         sops secret holding the OmniRoute inference key Hermes authenticates with
-        (a sk-... key from the gateway's dashboard API-Keys page; the models that
-        key's dashboard ACL allows are the models Hermes can switch between).
-        Defaults to the shared fleet key so the enable stays self-contained; a
-        dedicated per-agent key is the cheap scoping step whenever you mint one
-        (Dashboard -> API Keys, then point this at it). (Replaced
-        hermes/litellm_api_key at litellm phase 3, 2026-11-09 - the old sops
-        entry is dead weight then.) Superseded on the gateway host by
-        `apiKeyFile`, which sources the key from a nix-minted per-service key
-        instead (audit #7).
+        (its dashboard ACL scopes the switchable models). Defaults to the shared
+        fleet key; a dedicated per-agent key is the cheap scoping step. Superseded
+        on the gateway host by `apiKeyFile` (audit #7).
       '';
     };
 
@@ -325,18 +284,14 @@ in {
       default = null;
       example = lib.literalExpression "config.MODULES.services.omniroute.keys.hermes.envFilePath";
       description = ''
-        Path to a dotenv file holding the OmniRoute inference key as one
-        `OMNIROUTE_API_KEY=sk-...` line. Set on the GATEWAY host to Hermes ride a
-        per-service key the omniroute seed unit mints (MODULES.services.omniroute.keys -
-        audit #7): the file is handed to the fork's environmentFiles, whose activation
-        copies it into $HERMES_HOME/.env as root (the hermes units' sandboxes never read
-        /var/lib/omniroute). null (default) = the apiKeySecret sops behavior above,
-        unchanged for non-gateway hosts. The shared key's sops mount is dropped when
-        this is set, so Hermes no longer decrypts the fleet-wide credential.
-        Rotation note: the mint unit logs "*** KEY VALUE CHANGED ***" when the value
-        re-mints; the fork rewrites .env on EVERY activation, so pick the new value up
-        with another switch (or mint-time: first activation after enabling this runs
-        BEFORE the seed unit's first mint - restart hermes-agent once after that mint).
+        Path to a dotenv file holding the OmniRoute key as one
+        `OMNIROUTE_API_KEY=sk-...` line. Set on the GATEWAY host to ride a
+        nix-minted per-service key (MODULES.services.omniroute.keys - audit #7);
+        the shared key's sops mount is then dropped. null (default) = the
+        apiKeySecret sops behavior.
+        Rotation: the fork rewrites .env on EVERY activation, so a re-minted value
+        lands with another switch; the first activation after enabling runs BEFORE
+        the seed unit's first mint - restart hermes-agent once after that mint.
       '';
     };
 
@@ -387,13 +342,11 @@ in {
         }
       ];
       description = ''
-        Loopback TCP PORT RANGES (inclusive) the hermes uid may dial, beyond the
-        single-port allowlist: the agent's own dev-loop (it builds web apps and
-        must curl them end-to-end, owner handoff 2026-12-12 - arbitrary 127.0.0.1
-        ports die REJECT icmp-port-unreachable from the private-range rule). The
-        chain is owner-uid-matched, so this can never widen another user's
-        reach; keep ranges narrow and prefer a port on the service's own module
-        when one exists.
+        Loopback TCP PORT RANGES (inclusive) the hermes uid may dial beyond the
+        single-port allowlist - the agent's own dev-loop (it builds web apps and
+        must curl them end-to-end, owner handoff 2026-12-12). The chain is
+        owner-uid-matched so this cannot widen another user's reach; keep ranges
+        narrow and prefer a service's own single port when one exists.
       '';
     };
 
@@ -414,13 +367,10 @@ in {
       example = ["/tmp/.X11-unix"];
       description = ''
         Extra systemd BindPaths specs (host:container[:flags]) applied to BOTH Hermes
-        units alongside the stateDir, notes share and apiKeyFile binds. The consumer is
-        modules/services/hermes-desktop.nix, which binds the X socket directory and the
-        desktop's runtime dir into the sandbox so the agent's terminal() can reach the
-        virtual display; it lives here (not as a direct serviceConfig edit from that
-        module) because two modules writing the same serviceConfig leaf is an eval-time
-        conflict, and BindPaths composition already belongs to this module's sandbox.
-        `-`-prefixed specs are allowed (keep the unit up when the source is absent).
+        units alongside the stateDir, notes share and apiKeyFile binds (consumers:
+        hermes-desktop's X socket + runtime dir). A `-` prefix keeps the unit up when
+        the source is absent. This feed option exists because two modules writing the
+        same serviceConfig BindPaths leaf is an eval-time conflict.
       '';
     };
 
@@ -430,11 +380,9 @@ in {
       example = lib.literalExpression ''[ "@coroot:''${config.MODULES.services.matrix.serverName}" ]'';
       description = ''
         Additional Matrix IDs the gateway authorizes as senders, appended to
-        MATRIX_ALLOWED_USERS (which is the admin account). Consumers that legitimately wake the
-        agent with agent turns use this instead of widening GATEWAY_ALLOW_ALL_USERS:
-        modules/services/coroot-alerts.nix admits the @coroot alert bot (its messages - a
-        webhook-shaped prompt plus an explicit @mention - are the alert-diagnosis trigger, and
-        its credential lives only in the sops mount of the receiver unit).
+        MATRIX_ALLOWED_USERS (the admin account). Consumers that legitimately wake
+        the agent with agent turns use this instead of widening
+        GATEWAY_ALLOW_ALL_USERS (coroot-alerts.nix admits the @coroot alert bot).
       '';
     };
 
@@ -462,27 +410,21 @@ in {
       }));
       default = [];
       description = ''
-        Pinned tailnet egress holes for the agent: each entry is ONE destination ip:port
-        RETURNed BEFORE the private-range REJECTs, the same shape as the one paseo-hermes
-        rule its comment documents (publicDefault=allow jail, destination pinned, no range
-        widening). Consumers that give Hermes a tailnet data source append theirs -
-        modules/services/coroot-alerts.nix pins the Coroot server's API port this way so the
-        agent can actually query the alerting stack during a diagnosis.
+        Pinned tailnet egress holes for the agent: each entry is ONE destination
+        ip:port RETURNed BEFORE the private-range REJECTs (publicDefault=allow
+        jail, destination pinned, never a range widening). Consumers that give
+        Hermes a tailnet data source append theirs (coroot-alerts.nix pins the
+        Coroot server's API port).
       '';
     };
 
     backgroundReview = mkEnableOption ''
-      Hermes' background self-review fork (upstream default: on). After a turn,
-      Hermes spawns a `bg-review` thread that re-reads the whole conversation
-      (~30K-250K tokens) to curate skills/memory. On this fleet every hermes
-      call rides the single 4-slot futurelab gateway semaphore, and measured
-      2026-11-27: the review calls queue behind interactive traffic, time out
-      as 503 SEMAPHORE_TIMEOUTs, and their retries (attempt 1/3, 120s queue
-      budget each) triple the offered load they were supposed to amortize -
-      the thread never completed a review between 03:30 and 12:00 while
-      producing ~115 failed/retry lines. Off fleet-wide (owner ask 2026-11-27:
-      keep the gateway's cap at 4, trim hermes' own load instead); flip true
-      per-host if the curation is ever wanted back.
+      Hermes' background self-review thread (re-reads the whole conversation after a
+      turn to curate skills/memory). Off fleet-wide: measured 2026-11-27 the review
+      calls queue behind interactive traffic on the gateway's 4-slot semaphore, time
+      out as 503 SEMAPHORE_TIMEOUTs, and their retries triple the offered load - zero
+      reviews completed 03:30-12:00 while producing ~115 failed/retry lines (owner
+      ask: keep the cap at 4, trim hermes' load).
     '';
 
     ocrLanguages = mkOption {
@@ -498,11 +440,9 @@ in {
       type = types.listOf types.package;
       default = [];
       description = ''
-        Packages appended to the agent's tool set (poppler-utils, pdfgrep, jq, tesseract,
-        ffmpeg): put on the Hermes units' PATH and in environment.systemPackages.
-        Capability modules that OWN agent-side tools feed through it this way too
-        (agent-documents' office CLI set, hermes-desktop's X tools) - both are inert
-        while those modules are disabled.
+        Packages appended to the agent's tool set: on the Hermes units' PATH and in
+        environment.systemPackages. Capability modules that OWN agent-side tools
+        feed through it (agent-documents' office CLI set, hermes-desktop's X tools).
       '';
     };
 
@@ -512,28 +452,20 @@ in {
       internal = true;
       example = lib.literalExpression "config.MODULES.services.agentDocuments.unitToolFeeds";
       description = ''
-        Packages on the UNITS' closed PATH (`path =`), NOT in agentTools/
-        environment.systemPackages - the escape hatch for tool names that
-        collide with an existing system-profile provider. That is not
-        theoretical: the akos profile ships a jupyter python3 env providing
-        bin/python in the system profile (users/akos.nix), so agent-documents'
-        `python` shim for Hermes' bundled skills (whose probe is literally
-        `python -c "import docx, ..."`, answered by the jupyter env otherwise)
-        can only live on the units' PATH, where systemd's `path =` prepends
-        and it shadows the system one. Keep this internal; extraPackages
-        stays the host-facing knob.
+        Packages on the UNITS' closed PATH (`path =`) only, NOT in
+        environment.systemPackages - for tool names that collide with a
+        system-profile provider (agent-documents' `python` shim vs the akos
+        profile's jupyter python3, users/akos.nix; `path =` prepends and shadows).
       '';
     };
 
     notes = {
       enable = mkEnableOption ''
         a Syncthing-maintained notes share inside the agent's sandbox: bind-mounted into
-        <stateDir>/notes, writable through the file modes - by default the WHOLE vault
-        (share root and everything under it 2775, files pulled 0664 by syncthing's UMask),
-        because the agent is the owner's co-editor, not a guest with a playpen (owner call
-        2026-11-27, replacing the old 2755-root + agent-only `hermes/` folder + grant/revoke
-        doctrine; the same day the vault was restructured into the Joplin-style tree, so no
-        `hermes/` folder exists to scope to). The share itself is wired up per-host through
+        <stateDir>/notes, writable by file modes - the WHOLE vault (share root 2775, pulls
+        0664), because the agent is the owner's co-editor, not a guest with a playpen
+        (owner call 2026-11-27, replacing the old agent-only `hermes/` folder +
+        grant/revoke doctrine). The share itself is wired up per-host through
         MODULES.services.syncthing.shares
       '';
 
@@ -542,12 +474,11 @@ in {
         default = [];
         example = ["attachments"];
         description = ''
-          Share-relative directory names that ALSO get the agent-write treatment (create/
-          replace, not just in-place edit): tmpfiles creates them 2775, and new files
-          syncthing lands in them inherit group-write via UMask=0002. Only needed for
-          trees arriving from devices without the fleet umask (e.g. Obsidian's attachment
-          folder written by a phone/laptop whose umask 022 lands 0644); everything created
-          by syncthing or the agent on this host is 0664 anyway.
+          Share-relative directory names that ALSO get the agent-write treatment
+          (tmpfiles creates them 2775; new files inherit group-write via syncthing's
+          UMask=0002). Only needed for trees arriving from devices without the fleet
+          umask (e.g. a phone whose umask 022 lands 0644); everything created on this
+          host is 0664 anyway.
         '';
       };
 
@@ -555,12 +486,12 @@ in {
         type = types.str;
         default = "/var/lib/notes";
         description = ''
-          Where this host's syncthing keeps the notes share. Deliberately next to the other
-          /var/lib shares rather than inside the hermes state dir: reaching a share under
-          /var/lib/hermes would mean either the hermes group being group-writable (2770 = a
-          network-facing daemon could delete the agent's own state) or an execute-only POSIX
-          ACL, which these ZFS datasets do not support. The folder is world-readable for the
-          same reason dashboardsDir is: the agent runs in a user namespace, where foreign uids
+          Where this host's syncthing keeps the notes share. Deliberately next to the
+          other /var/lib shares rather than inside the hermes state dir: a share under
+          /var/lib/hermes would mean either a group-writable hermes home (a
+          network-facing daemon could delete the agent's state) or an execute-only
+          POSIX ACL, which these ZFS datasets do not support. World-readable for the
+          same reason dashboardsDir is: inside the agent's user namespace foreign uids
           show up as nobody and only the `other` bits carry.
         '';
       };
@@ -576,29 +507,23 @@ in {
       };
 
       hostView = mkEnableOption ''
-        a host-side bind of the notes share onto <stateDir>/notes, so a plain shell on the host
-        (root ssh, `ls /var/lib/hermes/notes`) sees the vault too. Without it that path is only
-        the empty bind MOUNTPOINT - the merged view exists solely inside the Hermes units' mount
-        namespaces (their BindPaths entry) - and on hp 2026-11-26 the owner read the empty dir
-        as data loss. The bind is the same source the units already stack there, so agent-side
-        nothing changes; the units keep their own namespace copies either way. (The units' own
-        binds need the mountpoint at that path - tmpfiles below creates it.)
+        a host-side bind of the notes share onto <stateDir>/notes, so a plain shell on the
+        host (root ssh, `ls /var/lib/hermes/notes`) sees the vault too. Without it that path
+        is only the empty mountpoint - the merged view exists solely inside the Hermes units'
+        mount namespaces - and on hp 2026-11-26 the owner read the empty dir as data loss.
+        The bind stacks the same source the units already use, so agent-side nothing changes.
       '';
     };
 
-    # The Webapp: the gateway process serves the full browser workspace
-    # itself (sessions, agents, capabilities, messaging, artifacts, scheduled
-    # jobs, the host file tree, Git review, previews, terminal rail) - the
-    # fork's replacement for the deprecated web dashboard (gateway/
-    # webapp_listener.py). ONE stable listener on PORTS.hermesWebapp inside
-    # hermes-agent.service, bundle from the store (nix/hermes-agent.nix builds
-    # it; the read-only store is exactly why `hermes webapp`'s build step must
-    # never run). Unlike the backend's dashboard, the Webapp IS the gateway,
-    # so the browser and Matrix/cron share one conversation and one queue.
+    # The Webapp: the gateway process serves the full browser workspace itself -
+    # the fork's replacement for the deprecated web dashboard
+    # (gateway/webapp_listener.py). ONE stable listener on PORTS.hermesWebapp
+    # inside hermes-agent.service, bundle from the store (the read-only store is
+    # exactly why `hermes webapp`'s build step must never run). The Webapp IS the
+    # gateway, so browser and Matrix/cron share one conversation and one queue.
     # Sign-in (web_server_boundary.should_require_auth): loopback binds are
     # local-only, a non-loopback `webapp.public_url` engages the gate - served
-    # through Traefik (tailnet) we set it and ride the SAME basic-auth provider
-    # dashboard.public_url already uses (HERMES_DASHBOARD_BASIC_AUTH_* env).
+    # through Traefik we set it and ride the dashboard's basic-auth provider.
     webapp = {
       enable = mkEnableOption ''
         the gateway's browser workspace (Webapp) on 127.0.0.1:PORTS.hermesWebapp,
@@ -614,23 +539,24 @@ in {
     };
 
     # Interactive (SSH) terminal access for the agent's OWN service account.
-    # Why the account and not root: the gateway's interactive client authenticates
-    # its control socket by peer uid (upstream hermes_cli/gateway_runtime_discovery.py
-    # connect_private: SO_PEERCRED must equal the caller's uid, anything else is
-    # 'unsafe_control_peer') and resolves its config through $HOME/.hermes - so only
-    # the hermes uid can ATTACH to the gateway that chats over Matrix, runs the crons
-    # and holds the memory. A root CLI can never join it (and root's own ~/.hermes
-    # would only seed a second, keyless brain). Measured on hp 2026-11-10:
-    # `hermes gateway attach` as hermes returns state:"ready" + a ws ticket against
-    # the systemd gateway; as root there is not even a `hermes` on PATH.
-    # The pane/terminal story on top of it is herdr - see MODULES.services.herdr
-    # (users.hermes + a machines row dialing this account; hosts/hp wires both).
+    # Why that account and not root: the gateway's interactive client authenticates
+    # its control socket by peer uid (hermes_cli/gateway_runtime_discovery.py:
+    # SO_PEERCRED must equal the caller's uid) and resolves config through
+    # $HOME/.hermes - so only the hermes uid can ATTACH to the live agent (measured
+    # on hp 2026-11-10: `hermes gateway attach` as hermes returns state:"ready";
+    # as root there is not even a `hermes` on PATH). The pane/terminal story on top
+    # of it is herdr - see MODULES.services.herdr (hosts/hp wires both).
     sshAccess = {
       enable = mkEnableOption ''
         SSH login for the Hermes service account itself (authorized keys via
         sshAccess.authorizedKeys), so an interactive terminal - ssh/mosh from the
         laptop, or a hub-dialed herdr session from the phone - runs `hermes` AS the
         gateway's uid and attaches to the live agent
+      '';
+
+      linger = mkEnableOption ''
+        a persistent user manager for SSH-launched tools such as herdr-core.
+        Hermes services keep the user bus masked so scheduled workers stay in their sandbox
       '';
 
       authorizedKeys = mkOption {
@@ -645,14 +571,11 @@ in {
         description = ''
           Public keys the account authenticates with (public material; the host names
           its own trust set - hub key, phone key, laptop key). NixOS writes them to
-          /etc/ssh/authorized_keys.d/<user>, NOT into $HOME/.ssh: the home IS the
-          stateDir and upstream creates it 2770 (setgid), and sshd's StrictModes
-          rejects pubkey auth through a group-writable home - the authorized_keys.d
-          lookup path skips that check entirely (measured on hp 2026-11-10: login OK
-          against the untouched 2770). What still applies to this account is exactly
-          what bounds the agent itself: uid 971 egress through the hermes-egress
-          chain (no tailnet/LAN lateral moves), no sudo, no linger (the
-          restart-safety knob is deliberately off - see the users block).
+          /etc/ssh/authorized_keys.d/<user>, NOT $HOME/.ssh: the home IS the stateDir
+          and upstream creates it 2770, which sshd's StrictModes rejects for pubkey
+          auth - the .d lookup skips that check (measured on hp 2026-11-10: login OK
+          against the untouched 2770). What bounds this account is exactly what bounds
+          the agent: uid egress through the hermes-egress chain and no sudo.
         '';
       };
     };
@@ -676,7 +599,6 @@ in {
         message = "MODULES.services.hermes-agent needs MODULES.services.matrix and MODULES.services.omniroute on the same host.";
       }
       {
-        # sshAccess is meaningless without a daemon to authenticate against.
         assertion = !cfg.sshAccess.enable || config.services.openssh.enable;
         message = "MODULES.services.hermes-agent.sshAccess needs services.openssh (MODULES.networking.sshd) enabled on this host.";
       }
@@ -690,9 +612,9 @@ in {
 
     services.hermes-agent = {
       enable = true;
-      # mautrix[encryption] for the Matrix adapter and for the matrix-reader MCP server (both run
-      # on this venv). The gateway's own E2EE stays off (MATRIX_E2EE_MODE below); the reader is
-      # the one that decrypts.
+      # mautrix[encryption] for the Matrix adapter and the matrix-reader MCP server (both
+      # run on this venv). The gateway's own E2EE stays off (MATRIX_E2EE_MODE below);
+      # the reader is the one that decrypts.
       extraDependencyGroups = ["matrix"];
 
       settings = {
@@ -715,21 +637,17 @@ in {
             # Per-model metadata pins (NOT an allowlist - the fork's
             # _models_config_is_allowlist treats a mapping as metadata, only
             # list/string shapes pin the picker; verified against hp's live
-            # config.yaml, which carried just the futurelab row here while the
-            # picker listed 1300+ discovered ids). Every pickerModels id gets
-            # the catalogue's context window so a model the 1.5s picker probe
-            # never cached still compresses correctly from its first message.
+            # config.yaml). Every pickerModels id gets the catalogue's context
+            # window; see pickerModels for why the pins exist.
             models =
               lib.listToAttrs (map (n: {
                 name = n;
                 value.context_length =
                   (config.MODULES.services.modelCatalog.lookup n).contextLength or null;
               }) (lib.filter (n: (config.MODULES.services.modelCatalog.lookup n).contextLength or null != null) cfg.pickerModels))
-              # cfg.model's pin, last: modelContextLength's default IS the
-              # catalogue window (same number), but a host override must win
-              # over the catalogue-derived pickerModels row for the same id -
-              # and a modelContextLength for a model the catalogue does not
-              # list (a host picking an id outside the table) still gets its.
+              # cfg.model's pin last: a host modelContextLength override must win
+              # over the catalogue-derived pickerModels row for the same id (and a
+              # model outside the catalogue still gets its pin).
               // lib.optionalAttrs (cfg.modelContextLength != null) {
                 ${cfg.model}.context_length = cfg.modelContextLength;
               };
@@ -739,11 +657,9 @@ in {
         # the Google skills work by running commands, and a rootless container
         # runtime would need the setuid helpers and user namespaces the sandbox takes away.
         terminal.backend = "local";
-        # Hermes' review fork reads its switch from auxiliary.background_review.enabled
-        # (fail-OPEN when the key is absent - agent/background_review.py's
-        # task.get("enabled", default=True)), so this must be written explicitly;
-        # deepConfigType merges via plain recursiveUpdate, so a bare false is what
-        # lands in config.yaml. Measured rationale on the option.
+        # The switch must be written explicitly: the fork fail-OPENS when the key is
+        # absent (agent/background_review.py's task.get("enabled", default=True)).
+        # Measured rationale on the option.
         auxiliary.background_review.enabled = cfg.backgroundReview;
       };
 
@@ -765,9 +681,8 @@ in {
         };
       environmentFiles = [config.sops.templates."hermes.env".path];
 
-      # Loopback HTTP, not stdio: stdio would make every Hermes unit spawn its own reader, and
-      # two readers can't share one E2EE device/crypto store. The singleton is
-      # matrix-reader.service below.
+      # Loopback HTTP, not stdio: stdio would give every Hermes unit its own reader
+      # (see the matrix-reader let binding for the singleton reason).
       mcpServers.matrix-reader = {
         url = "http://127.0.0.1:${toString config.PORTS.matrixReader}/mcp";
       };
@@ -787,14 +702,11 @@ in {
       basic_auth.username = "akos";
     };
 
-    # The gateway reads providers/model from config.yaml AT START ONLY (the
-    # fork carries no config-change reload - the hermes.env restartUnits cover
-    # the SECRETS path only), and config.yaml lives under /var/lib, so a
-    # settings-only switch never touches the unit file and a running gateway
-    # would sit on the OLD default model forever. Trigger narrowly on the
-    # model identity (the same scoping lesson as the webapp trigger below: a
-    # trigger over the whole rendered settings would restart the gateway on
-    # every unrelated settings switch).
+    # The gateway reads providers/model from config.yaml AT START ONLY (the fork
+    # carries no config-change reload), and config.yaml lives under /var/lib, so a
+    # settings-only switch never touches the unit file. Trigger narrowly on the
+    # model identity - a trigger over the whole rendered settings would restart the
+    # gateway on every unrelated settings switch (same lesson as the webapp trigger).
     systemd.services.hermes-agent.restartTriggers =
       [
         (pkgs.writeText "hermes-model-trigger" (builtins.toJSON [
@@ -803,55 +715,40 @@ in {
           cfg.pickerModels
         ]))
       ]
-      # The webapp block's own trigger (its comment below), merged here because
-      # both write this same list leaf.
+      # The webapp trigger (below), merged here because both write this same list leaf.
       ++ lib.optionals cfg.webapp.enable [
         (pkgs.writeText "hermes-webapp-trigger" (builtins.toJSON cfg.webapp))
       ];
 
-    # --- MODULES.services.hermes-agent.webapp (the option block above) --------------
-    # The listener decides its bind at gateway START, and the fork carries no
-    # config-change restart at all (settings merge into disk at activation, the
-    # long-lived gateway never rereads; the hermes.env restartUnits cover the
-    # SECRETS path only) - so enabling the Webapp needs its own trigger (it
-    # rides the model-identity trigger's list, merged above). Scoped to the
-    # webapp options on purpose: a restartTriggers of the whole rendered
-    # config would restart the gateway on every unrelated settings switch.
-    # NOT mkIf: services.hermes-agent.settings is a deepConfigType whose merge
-    # folds RAW attrsets (recursiveUpdate), so a nested conditional is just a
-    # plain value to it - its internal repr (`_type: if`) landed in config.yaml
-    # verbatim and the listener saw no enabled block (measured on hp 2026-12-12).
-    # The fork's own settings consumers use lib.optionalAttrs for exactly this
-    # reason (hermes-agent.nix's matrix.environment is the in-repo precedent).
+    # The webapp listener decides its bind at gateway START, so enabling it needs
+    # its own trigger (rides the list above; scoped to the webapp options for the
+    # same reason as the model trigger).
+    # NOT mkIf: services.hermes-agent.settings is a deepConfigType that folds RAW
+    # attrsets (recursiveUpdate), so a nested conditional's internal repr
+    # (`_type: if`) landed in config.yaml verbatim and the listener saw no enabled
+    # block (measured on hp 2026-12-12). The fork's own consumers use
+    # lib.optionalAttrs for exactly this reason.
     services.hermes-agent.settings.webapp =
       lib.optionalAttrs cfg.webapp.enable {
         enabled = true;
         host = "127.0.0.1";
-        # The PORTS registry row IS the fork's DEFAULT_PORT (9120); naming it
-        # here keeps config + registry one fact (a moved registry entry moves
-        # the listener, and hosts never restate the number).
+        # The PORTS registry row IS the fork's DEFAULT_PORT (9120).
         port = config.PORTS.hermesWebapp;
       }
       // lib.optionalAttrs (cfg.webapp.enable && cfg.webapp.exposeTailnet) {
-        # The non-loopback public URL is what ENGAGES the sign-in gate (a pure
-        # loopback bind would serve unauthenticated to anything that reaches the
-        # port - here that's only Traefik, but the fork's June-2026 hardening
-        # refuses to trust that, and neither do we). The gate is the dashboard's
-        # own provider: basic_auth above, akos + the dashboard.password sops
-        # secret, the same credential hermes.hp already asks for.
+        # The non-loopback public URL ENGAGES the sign-in gate (the fork's
+        # June-2026 hardening refuses to trust a loopback-only bind); the gate is
+        # the dashboard's basic_auth above - the same credential hermes.hp asks for.
         public_url = traefik.urlOf "hermes-app";
       };
 
     # Self-heal the additive-merge trap the mkIf leak left behind (measured
-    # 2026-12-12): the fork's activation merge deep-merges nix-OVER disk but
-    # NEVER deletes, so a webapp block polluted by an old generation's `_type:
-    # if` repr survives every future fixed deploy, and a settings-only change
-    # does not move the restart trigger - the gateway then boots poisoned
-    # forever. Strip the conditional-repr keys from disk whenever the nix value
-    # is a plain attrs block (the current module always is). Runs in the
-    # activation script: the fork merges config.yaml at activation (before ANY
-    # unit starts) and a start does NOT rewrite the file, so strip-then-start is
-    # deterministic; the merge re-adds the clean nix keys right after.
+    # 2026-12-12): the fork's activation merge never deletes, so a poisoned webapp
+    # block survives every later fixed deploy, and a settings-only change does not
+    # move the restart trigger - the gateway boots poisoned forever. The fork merges
+    # config.yaml at activation (before any unit starts) and a start does NOT
+    # rewrite it, so strip-then-start is deterministic and the merge re-adds the
+    # clean nix keys right after.
     system.activationScripts.hermes-webapp-strip-legacy = lib.mkIf cfg.webapp.enable (lib.stringAfter
       ["users"]
       ''
@@ -866,26 +763,19 @@ in {
     MODULES.networking.traefik.services.hermes-app =
       mkIf (cfg.webapp.enable && cfg.webapp.exposeTailnet) "127.0.0.1:${toString config.PORTS.hermesWebapp}";
 
-    # The host-header defence (_is_accepted_host): the loopback bind accepts
-    # loopback Hosts plus the listener's own trusted public hosts, but the
-    # dashboard precedent (passHostHeader=false above, hermes-agent's Traefik
-    # block) is the belt - Traefik sends the backend address, the defence's
-    # first branch, instead of trusting which set webapp.public_url lands in.
+    # The host-header defence (_is_accepted_host): Traefik sends the backend address
+    # (the defence's first branch) instead of trusting which set webapp.public_url
+    # lands in - the dashboard precedent above.
     services.traefik.dynamicConfigOptions.http.services.hermes-app.loadBalancer.passHostHeader =
       mkIf (cfg.webapp.enable && cfg.webapp.exposeTailnet) false;
 
     # The gateway key + the bot's password (same underlying value as in matrix.nix),
     # rendered into the env file the module copies into $HERMES_HOME/.env at
-    # activation (root does the copy, so root-owned).
-    # audit #7 (2026-11-14): with apiKeyFile set, the shared fleet key drops out of
-    # this path entirely - no sops mount, no placeholder line. The minted key enters
-    # $HERMES_HOME/.env at every GATEWAY START instead (the ExecStartPre refresh on the
-    # unit below): the fork rewrites .env from activation-time inputs only, and its
-    # loader makes .env OVERRIDE the process environment ("stale shell exports" -
-    # env_loader.py), so a systemd EnvironmentFile= of the minted path would be masked
-    # by the activation snapshot, and the fork's environmentFiles would freeze it until
-    # the next switch. Start-time refresh by root is the one channel that is both
-    # correct and restart-fresh: the key value rides no sops material at all.
+    # activation. audit #7 (2026-11-14): with apiKeyFile set the shared fleet key
+    # drops out of this path entirely; the minted key enters .env at every GATEWAY
+    # START instead (the ExecStartPre refresh on the unit below) - the only channel
+    # both correct and restart-fresh under the fork's .env semantics (see the
+    # gatewayKeyRefresh let binding).
     sops.secrets.${cfg.apiKeySecret} = mkIf (cfg.apiKeyFile == null) {};
     sops.secrets.${cfg.dashboardPasswordSecret} = {};
     sops.secrets.${cfg.dashboardSessionSecret} = {};
@@ -893,11 +783,10 @@ in {
       content =
         lib.concatStringsSep "\n"
         (
-          # The gateway key rides here only on the sops path; with apiKeyFile set the minted
-          # key enters .env via the fork's environmentFiles copier above (exactly one
-          # OMNIROUTE_API_KEY line per source - the fork documents a secret file cannot go
-          # into .env twice, and a stale placeholder line would win over the real value
-          # against a not-yet-minted file).
+          # The gateway key rides here only on the sops path; with apiKeyFile set the
+          # minted key enters .env via the ExecStartPre refresh (exactly one
+          # OMNIROUTE_API_KEY line per source - a stale placeholder would win over
+          # the real value against a not-yet-minted file).
           lib.optionals (cfg.apiKeyFile == null) [
             ''OMNIROUTE_API_KEY=${config.sops.placeholder.${cfg.apiKeySecret}}''
           ]
@@ -911,8 +800,8 @@ in {
       restartUnits = ["hermes-agent.service" "hermes-backend.service"];
     };
 
-    # The agent's tool set is also handy in admin shells (the units get the tools via their
-    # PATH above; systemPackages is not on their closed PATH).
+    # The agent's tool set is also handy in admin shells; the units run a closed
+    # PATH and do not use this.
     environment.systemPackages = agentTools;
 
     systemd.tmpfiles.rules = lib.optionals cfg.notes.enable (
@@ -922,34 +811,26 @@ in {
         # world-readable still carries reads inside the agent's user namespace, where foreign
         # uids show up as nobody).
         "d ${cfg.notes.shareDir} 2775 ${cfg.notes.shareOwner} ${hermes.group} - -"
-        # ...and a recursive OWNERSHIP fix (modes untouched): the `d` rules only cover
-        # the root + named shares, but folders the AGENT creates land in the vault are
-        # hermes:hermes - and syncthing (deliberately NOT in the hermes group, least
-        # privilege, see syncthing.nix's UMask comment) then can't write its
-        # .syncthing.<name>.tmp into them: "opening temp file: permission denied"
-        # (hp Miscellaneous/ 2026-11-30, vault drift since the 11-27 restructure).
-        # Z re-asserts shareOwner over the whole tree on every boot/switch; no ACLs
-        # here - hp's zroot is acltype=off and setfacl EOPNOTSUPP'd. Between an agent
-        # mkdir and the next activation the drift can bite again - the continuous
-        # version of these rules is the hermes-notes-perms timer below.
+        # Recursive OWNERSHIP fix (modes untouched): folders the AGENT creates are
+        # hermes:hermes, and syncthing (deliberately not in the hermes group, least
+        # privilege - see syncthing.nix's UMask comment) then can't write its
+        # .syncthing.<name>.tmp into them (hp 2026-11-30, vault drift since the
+        # 11-27 restructure). Z re-asserts shareOwner over the whole tree on every
+        # boot/switch; no ACLs - hp's zroot is acltype=off and setfacl EOPNOTSUPP'd.
+        # The continuous version of this rule is the hermes-notes-perms timer below.
         "Z ${cfg.notes.shareDir} - ${cfg.notes.shareOwner} ${hermes.group} - -"
       ]
       ++ map (d: "d ${cfg.notes.shareDir}/${d} 2775 ${cfg.notes.shareOwner} ${hermes.group} - -") cfg.notes.editableShares
     );
 
-    # The standing version of the tmpfiles rules above, on a timer. The Z line only runs
-    # at boot/switch, and hp 2026-12-12 proved the gap is real: the agent (units run
-    # UMask=0077) created Recipes/ + Workouts/ as hermes:hermes 0700, syncthing scans as
-    # `syncthing` (never in the hermes group, least privilege) and the whole folder stuck
-    # at "scan: open /var/lib/notes/Recipes: permission denied" until the next activation.
-    # Every few minutes: ownership back to shareOwner:hermes over the tree (same -
-    # modes-untouched recursion as the Z rule) and 2775 on EVERY directory (the `d`
-    # rules only ever reach the root + editableShares; setgid keeps pulling in new dirs
-    # group=hermes, and 0775 group bits are what make agent-created folders writable by
-    # syncthing again). File modes are deliberately untouched: 0600 files the agent
-    # hasn't chmod'ed 644 yet are its drafts, and syncthing replaces files by
-    # rename-through-the-directory, so directory perms are all the sync needs.
-    # Root-side (+) like every other chmod/chown here; idempotent, so no restartUnits.
+    # The standing version of the tmpfiles rules above, on a timer: the Z line only
+    # runs at boot/switch and hp 2026-12-12 proved the gap is real (the agent created
+    # folders 0700, syncthing's scans stuck at "permission denied" until the next
+    # activation). Every few minutes: ownership back to shareOwner:hermes over the
+    # tree and 2775 on EVERY directory (the `d` rules only reach the root +
+    # editableShares). File modes stay untouched: 0600 files are the agent's drafts,
+    # and syncthing replaces files by rename-through-the-directory, so directory
+    # perms are all the sync needs. Root-side (+); idempotent, so no restartUnits.
     systemd.services.hermes-notes-perms = lib.mkIf cfg.notes.enable {
       description = "Re-assert syncthing/hermes ownership and 2775 dir modes on the notes vault";
       serviceConfig = {
@@ -975,22 +856,16 @@ in {
         OnUnitInactiveSec = "5min";
       };
     };
-    # NOTE (hostView): deliberately NO tmpfiles rule for the <stateDir>/notes mountpoint.
-    # systemd creates a .mount unit's mountpoint itself, while tmpfiles `d` would run AFTER
-    # local-fs (so, once the bind is live) and its mode/owner would apply to the MOUNTED
-    # share root - the same inode - re-chmod/chown it out from under syncthing. Evaluated
-    # the same day this shipped: the first draft's `d <stateDir>/notes 0755 hermes hermes`
-    # line would have made 2775 syncthing-owned share read-only for the sync daemon.
-
-    # See notes.hostView: a real bind so the HOST sees the vault at the agent's path, not just
-    # the empty mountpoint. Ordered before the units so their namespace copies mount on the
-    # same source regardless of who gets there first. wantedBy multi-user + After tmpfiles:
-    # the share root (the bind's SOURCE) is created by the tmpfiles rules above, which run in
-    # sysinit - mounting at local-fs time would race them on a fresh host. A declared .mount
-    # unit carries no [Install] section, so a companion oneshot creates its mountpoint: the
-    # tmpfiles `d` alternative was evaluated and dropped - once the bind is live the mountpoint
-    # IS the share root, and tmpfiles would re-chmod/chown the mounted vault out from under
-    # syncthing (the first draft's 0755-hermes line would have done exactly that).
+    # See notes.hostView: a real bind so the HOST sees the vault at the agent's path,
+    # not just the empty mountpoint. Ordered before the Hermes units so their
+    # namespace copies mount on the same source regardless of who gets there first;
+    # wantedBy multi-user + After tmpfiles because the bind's SOURCE is created by
+    # the tmpfiles rules above (a local-fs-time mount would race them on a fresh
+    # host). Deliberately NO tmpfiles rule for the mountpoint: once the bind is live
+    # the mountpoint IS the share root, and tmpfiles `d` runs after local-fs - its
+    # 0755-hermes first draft would have re-chmod'd the mounted vault out from under
+    # syncthing. A declared .mount carries no [Install] section, so the companion
+    # oneshot below creates the mountpoint instead.
     systemd.mounts = lib.optionals (cfg.notes.enable && cfg.notes.hostView) [
       {
         name = notesViewMountUnit;
@@ -1009,11 +884,9 @@ in {
 
     systemd.services."var-lib-hermes-notes-mountpoint" = lib.mkIf (cfg.notes.enable && cfg.notes.hostView) {
       description = "Create the mountpoint of ${notesViewMountUnit}";
-      # CAPITAL keys: the unit schema options are Type=/ExecStart= - lowercase
-      # rendered them verbatim into the [Service] section and systemd refused
-      # the unit outright ("Unknown key 'execStart'... Refusing", seen by
-      # systemd-analyze verify on hp 2026-12-12 during the playwright triage).
-      # It survived unnoticed because tmpfiles creates the mountpoint anyway.
+      # CAPITAL keys: lowercase execStart renders verbatim into [Service] and
+      # systemd refuses the unit ("Unknown key 'execStart'... Refusing" -
+      # systemd-analyze verify on hp 2026-12-12).
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.coreutils}/bin/mkdir -p ${hermes.stateDir}/notes";
@@ -1022,37 +895,26 @@ in {
       before = [notesViewMountUnit];
     };
 
-    # Lingering (a systemd user manager, for restart-safe cron) is not wanted: cron jobs launched
-    # in a user manager would run outside every restriction below; without it cron falls back to
-    # plain child processes of the gateway, inside the sandbox. The login shell, however, MUST be
-    # real: Paseo's daemon (node) exports the passwd shell as $SHELL into every agent it spawns,
-    # and Hermes' terminal tool executes commands through $SHELL - a forced nologin there killed
-    # every terminal() call ("This account is currently not available"). bash as login shell
-    # opens nothing: the account has no password, no groups, linger stays false, and keys only
-    # exist if the host turns sshAccess on.
+    # The SSH account can keep a user manager for Herdr. The service sandbox hides
+    # its sockets so cron falls back to plain children of the gateway. The login shell,
+    # however, MUST be real: Paseo exports the passwd shell as $SHELL into every agent
+    # it spawns and Hermes' terminal tool runs commands through it - a forced nologin
+    # killed every terminal() call. bash as login shell opens nothing: no password, no
+    # groups, and keys only if sshAccess is on.
     users.users.${hermes.user} =
       {
         shell = mkForce "${pkgs.bash}/bin/bash";
-        linger = mkForce false;
+        linger = mkForce cfg.sshAccess.linger;
         extraGroups = mkForce [];
-        # Put the hermes CLI on the service user's profile (/etc/profiles/per-user/<user>/bin,
-        # PATH-independent when referenced by absolute path) so Paseo terminal profiles can launch
-        # `hermes chat`/`--tui` as this user. Same package the gateway unit runs; HERMES_HOME and
-        # the gateway key in $HERMES_HOME/.env are picked up from the environment of the daemon.
+        # The hermes CLI on the service user's per-user profile so Paseo terminal
+        # profiles can launch `hermes chat`/`--tui` as this user (HERMES_HOME and
+        # the gateway key come from the daemon's environment).
         packages = [hermes.package];
       }
       // lib.optionalAttrs cfg.sshAccess.enable {
-        # sshAccess (see the option docs): NixOS renders these into
-        # /etc/ssh/authorized_keys.d/${hermes.user} (this nixpkgs line has no
-        # checkAuthKeys knob - the .d file IS the mechanism, which is what
-        # root's own entry already is on every fleet host). That path is the
-        # ONLY key lookup that works here: %h/.ssh/authorized_keys would fall
-        # to StrictModes through the group-writable 2770 stateDir home, while
-        # the .d file is read root-side (live-tested on hp 2026-11-10: login OK
-        # against the untouched 2770). The login shell/PATH the terminal needs
-        # already exist for this uid (shell forced to bash above, hermes.package
-        # on the per-user profile, $HOME/.hermes = the live HERMES_HOME). The
-        # hub's ssh hop is pinned by modules/services/herdr.nix.
+        # Rendered to /etc/ssh/authorized_keys.d/${hermes.user} - the only key
+        # lookup that works through the group-writable 2770 stateDir home (see the
+        # option docs). The hub's ssh hop is pinned by modules/services/herdr.nix.
         openssh.authorizedKeys.keys = cfg.sshAccess.authorizedKeys;
       };
 
@@ -1060,42 +922,30 @@ in {
       after = [config.services.matrix-synapse.serviceUnit "omniroute.service" "matrix-provision-users.service" "matrix-reader.service"];
       wants = ["matrix-provision-users.service" "matrix-reader.service"];
 
-      # The Hermes units run with a closed PATH; environment.systemPackages is NOT in
-      # it, so every tool the agent's terminal() or cron shells may execute has to be
-      # listed on the unit itself (the systemd module appends these to the unit PATH).
+      # The Hermes units run with a closed PATH (systemPackages is not in it), so
+      # every tool terminal() or cron may execute must be listed on the unit.
       path = agentTools ++ cfg.agentToolFeeds;
 
       serviceConfig =
         sandbox
         // optionalAttrs (cfg.notes.enable || cfg.apiKeyFile != null || cfg.extraSandboxBinds != []) {
-          # The two Hermes units get the notes share read-write at the mount, but write access is
-          # carried by the file modes: the whole share is 2775 (owner call 2026-11-27 - the agent
-          # edits the vault wherever the owner edits it; the old agent-only <share>/hermes folder
-          # and its grant/revoke escalation tool are gone, the vault lives in the Joplin-style
-          # tree now), syncthing keeps pulls at 0664, and the kernel still denies the hermes uid
-          # anything outside the group bits.
+          # The notes share is bound read-write; write access is carried by the file
+          # modes (2775 everywhere since the owner call of 2026-11-27, pulls 0664 -
+          # the kernel still denies the hermes uid anything outside the group bits).
+          # What modes cannot enforce: the units run UMask=0077, so agent-written
+          # files are 0600 and invisible to syncthing as `other` - the agent's notes
+          # workflow chmods its own files 644 as it writes them.
           #
-          # One agent-side rule this trades away nothing on but cannot be enforced by modes: the
-          # units run UMask=0077, so a file the agent writes is 0600 and syncthing, reading as
-          # `other`, would never see it. The agent's notes workflow chmods its own files 644 as
-          # it writes them.
+          # audit #7: the minted key gets a READ-ONLY bind (TemporaryFileSystem masks
+          # /var/lib, so without it the root-side ExecStartPre could not see the key;
+          # ro + 0600-root means only that pre-step reads it). `-` prefix: absent yet
+          # = start anyway.
           #
-          # audit #7: the minted key's file gets a READ-ONLY bind for the same reason the
-          # share does - TemporaryFileSystem=/var/lib:ro masks the whole state tree, so
-          # without the bind the root-side ExecStartPre below could not see the key file.
-          # ro + 0600-root means only that pre-step (running +root) ever reads it; the
-          # gateway uid sees a path it cannot open. `-` prefix: absent yet = start anyway
-          # (first boot before the mint; the pre-step logs it).
-          #
-          # It MUST be BindReadOnlyPaths, NOT `BindPaths=<src>:<dst>:ro`: systemd 260.5
-          # (measured hp 2026-11-26) parses the trailing field of a three-part BindPaths
-          # entry as flags it never accepts - "Invalid option string, ignoring setting:
-          # ro" - and DROPS THE WHOLE BIND (systemctl show -p BindPaths omits it; the
-          # sandbox's mountinfo has no omniroute line; the pre-step logged "key … not
-          # readable yet" on every start since at least Nov 24, so the rotation channel
-          # was dead and .env carried only activation-time values). BindReadOnlyPaths is
-          # the single-field form that survives, and the only BindPaths entries that ever
-          # mounted here are the flagless ones (stateDir, notes src:dst, X11, desktop).
+          # It MUST be BindReadOnlyPaths, NOT `BindPaths=<src>:<dst>:ro`: systemd
+          # 260.5 (measured hp 2026-11-26) rejects the trailing `ro` flag and DROPS
+          # THE WHOLE BIND - the rotation channel was silently dead since at least
+          # Nov 24 until this spelling. The flagless BindPaths entries (stateDir,
+          # notes src:dst, X11, desktop) mount fine.
           BindPaths =
             sandbox.BindPaths
             ++ lib.optionals cfg.notes.enable [notes-bind]
@@ -1107,23 +957,18 @@ in {
           # Flush-only, instant, exit-0-always - nothing here may ever block a transition.
           ExecStopPost = "+${syncGatewayApiEgress}/bin/hermes-egress-sync-gateway-api flush";
         }
-        # audit #7: refresh the minted gateway key into $HERMES_HOME/.env at EVERY
-        # start, root-side, before the gateway's env loads (why start-time is not
-        # enough - and the whole incident history - see the gatewayKeyRefresh let
-        # binding). The apiKeyFile != null guard lives on the binding itself.
+        # audit #7: root-side refresh into .env before the gateway's env loads.
         // lib.optionalAttrs (cfg.apiKeyFile != null) {
           ExecStartPre = "+${gatewayKeyRefresh}";
         };
     };
 
-    # Re-assert the minted key line AFTER every activation. switch-to-configuration
-    # restarts sysinit-reactivation.target at the END of every successful switch
-    # (measured on hp 2026-11-10, doctrine documented in modules/services/herdr.nix:
-    # WantedBy + RemainAfterExit there re-runs units on every activation - same
-    # pattern here), and the fork's own activation - which REWRITES .env without
-    # the OMNIROUTE line on the apiKeyFile path - runs in the earlier activation
-    # script phase, so this unit always sees the file after the fork touched it.
-    # The running gateway re-reads .env per request, so no restart is needed.
+    # Re-assert the minted key line AFTER every activation: switch-to-configuration
+    # restarts sysinit-reactivation.target at the end of every successful switch
+    # (herdr.nix doctrine), and the fork's own activation - which rewrites .env
+    # WITHOUT the OMNIROUTE line on the apiKeyFile path - runs earlier, so this unit
+    # always sees the file after the fork touched it. The gateway re-reads .env per
+    # request, so no restart is needed.
     systemd.services."hermes-gateway-key-refresh" = lib.mkIf (cfg.apiKeyFile != null) {
       description = "Re-assert the minted gateway key in $HERMES_HOME/.env after activation";
       wantedBy = ["multi-user.target" "sysinit-reactivation.target"];
@@ -1134,11 +979,11 @@ in {
       };
     };
 
-    # The gateway records its freshly-bound loopback api port in gateway_state.json on every
-    # start. Sync the egress allow-rule OUT of the gateway's own start transaction (a waiting
-    # ExecStartPost there exceeded TimeoutStartSec and crash-looped the gateway, 2026-10-19):
-    # a oneshot triggered whenever that file changes, with a timer as self-healing backstop.
-    # Each sync run is one non-blocking check.
+    # The gateway records its freshly-bound loopback api port in gateway_state.json on
+    # every start; sync the egress allow-rule OUT of the gateway's start transaction
+    # (a waiting ExecStartPost exceeded TimeoutStartSec and crash-looped the gateway,
+    # 2026-10-19): a oneshot triggered on that file's changes, timer as backstop.
+    # Each run is one non-blocking check.
     systemd.services.hermes-gateway-api-egress-sync = {
       description = "Allow hermes egress to the gateway's current loopback API port";
       after = ["firewall.service"];
@@ -1146,21 +991,18 @@ in {
         Type = "oneshot";
         ExecStart = "${syncGatewayApiEgress}/bin/hermes-egress-sync-gateway-api";
       };
-      # Fail-soft by design (empty chain = no-op; the timer backstops), so the
-      # default start-limit must not weaponize that softness: measured on
-      # 2026-12-12, a deploy that restarted the gateway twice in one activation
-      # had gateway_state.json churn fast enough to trip the limit, the FAILED
-      # unit then rolled back the whole activation. A sync check is two iptables
-      # commands; it cannot merit a rollback.
+      # Fail-soft by design, so the default start-limit must not weaponize that
+      # softness: measured 2026-12-12, a double gateway restart churned
+      # gateway_state.json fast enough to trip it and the FAILED unit rolled back
+      # the whole activation. Two iptables commands cannot merit a rollback.
       unitConfig.StartLimitIntervalSec = 0;
     };
 
     systemd.paths.hermes-gateway-api-egress-sync = {
       description = "Sync hermes egress rule when the gateway advertises a new API port";
       wantedBy = ["multi-user.target"];
-      # The start-limit below is the PATH's own counter of the triggered-unit
-      # starts - this is where the limit that latched lived (unit-start-limit-hit
-      # at 15:15:47 on 2026-12-12, see the service note).
+      # The PATH's own counter of triggered-unit starts - where the limit that
+      # latched on 2026-12-12 lived (see the service note).
       unitConfig.StartLimitIntervalSec = 0;
       pathConfig = {
         PathModified = "${hermesHome}/gateway_state.json";
@@ -1190,23 +1032,20 @@ in {
     systemd.services.hermes-backend.wants = ["matrix-reader.service"];
     systemd.services.hermes-backend.after = ["matrix-reader.service"];
 
-    # The Matrix reader: both E2EE sessions (@hermes read+DM-to-admin, @akos read-only), served
-    # as one MCP server over loopback HTTP so it can stay the single owner of those devices and
-    # their crypto stores. Runs as the hermes user, so the egress chain below covers it too
-    # (it may only reach Synapse on loopback, like everything else here).
+    # The Matrix reader: both E2EE sessions (@hermes read+DM-to-admin, @akos
+    # read-only) as one loopback MCP server - the single owner of those devices and
+    # crypto stores. Runs as the hermes user, so the egress chain below covers it too.
     systemd.services.matrix-reader = {
       description = "Hermes Matrix reader (E2EE MCP server on loopback)";
       after = [config.services.matrix-synapse.serviceUnit];
       requires = [config.services.matrix-synapse.serviceUnit];
       wantedBy = ["multi-user.target"];
-      # Keep Synapse itself on the hook for this unit, not just the (once-active, then never
-      # re-triggered) multi-user.target: stopping Synapse pulls this down as a Requires= dependent,
-      # but a NixOS activation only (re)starts units *it* changed - an unchanged dependent stays
-      # dead across every later switch too (hp 2026-10-26 22:54: a switch stopped the reader mid
-      # Synapse churn and four further switches never brought it back; Hermes was chat-blind for
-      # 21 h). UpheldBy re-starts the reader whenever Synapse is up and finds it down; the reader
-      # already backs off against a still-warming homeserver, so no crash-loop while Synapse
-      # catches up.
+      # UpheldBy, not just wantedBy: stopping Synapse pulls this down as a Requires=
+      # dependent, but a NixOS activation only (re)starts units *it* changed - an
+      # unchanged dependent stays dead across every later switch (hp 2026-10-26 22:54:
+      # a switch stopped the reader mid Synapse churn and four further switches never
+      # brought it back; Hermes was chat-blind for 21 h). The reader backs off against
+      # a warming homeserver, so no crash-loop.
       upheldBy = [config.services.matrix-synapse.serviceUnit];
       environment = {
         MATRIX_HOMESERVER = matrix.clientUrl;
@@ -1227,15 +1066,14 @@ in {
         ExecStart = "${matrixReader}/bin/matrix-reader";
         Restart = "always";
         RestartSec = "10s";
-        # The Hermes sandbox (see above), minus what is specific to running the agent itself.
+        # The Hermes sandbox shape, minus agent-specific parts.
         # MemoryDenyWriteExecute stays off: python-olm's cffi glue does libffi calls at runtime.
         UMask = "0077";
         ProtectSystem = "strict";
         ProtectHome = true;
         TemporaryFileSystem = ["/var/lib:ro"];
         BindPaths = [hermes.stateDir];
-        # The notes share, hard read-only for the reader - it only ever reads notes (the Hermes
-        # units get the read-write bind, see above).
+        # Notes share, hard read-only: the reader only ever reads notes.
         BindReadOnlyPaths = lib.optionals cfg.notes.enable [notes-bind];
         InaccessiblePaths = ["-/run/secrets.d" "-/run/secrets" "-/run/docker.sock" "-/run/postgresql" "-/srv" "-/mnt" "-/media"];
         PrivateTmp = true;
@@ -1272,11 +1110,9 @@ in {
     services.traefik.dynamicConfigOptions.http.services.hermes.loadBalancer.passHostHeader = false;
 
     # Per-uid egress filter: the sandbox can't express "these loopback ports only", the
-    # firewall can. Applies to the gateway and every command the agent runs (same uid), plus
-    # the matrix-reader service. OmniRoute, Synapse and the reader on loopback, DNS anywhere,
-    # and the public internet (Google,
-    # Microsoft, the providers behind the gateway's key never see this host directly anyway).
-    # Nothing else on this host, the tailnet or the LAN.
+    # firewall can. Applies to the gateway, every command the agent runs (same uid),
+    # and the matrix-reader: loopback allowlist + DNS + the public internet; nothing
+    # else on this host, the tailnet or the LAN.
     networking.firewall.extraCommands = ''
       iptables -w -N hermes-egress 2>/dev/null || iptables -w -F hermes-egress
       iptables -w -C OUTPUT -m owner --uid-owner ${hermes.user} -j hermes-egress 2>/dev/null \
@@ -1288,9 +1124,8 @@ in {
       iptables -w -A hermes-egress -d 127.0.0.1 -p tcp --dport ${toString config.PORTS.dns} -j RETURN
       ${lib.concatMapStringsSep "\n" (p: "iptables -w -A hermes-egress -d 127.0.0.1 -p tcp --dport ${toString p} -j RETURN") allowedLocalPorts}
       ${lib.concatMapStringsSep "\n" (r: "iptables -w -A hermes-egress -d 127.0.0.1 -p tcp --dport ${toString r.start}:${toString r.end} -j RETURN") cfg.extraAllowedLoopbackPortRanges}
-      # Pinned tailnet destinations consumers declared (extraAllowedTailnetPeers): one
-      # ip:port each, RETURNed before the private-range REJECTs - the same deliberate
-      # single-hole shape as the paseo funnel rule below, never a range widening.
+      # Pinned tailnet destinations consumers declared (extraAllowedTailnetPeers):
+      # one ip:port each, RETURNed before the private-range REJECTs.
       ${lib.concatMapStringsSep "\n" (p: ''
           iptables -w -A hermes-egress -d ${p.address} -p tcp --dport ${toString p.port} -m comment --comment "${p.name}" -j RETURN
         '')
@@ -1299,7 +1134,7 @@ in {
         # paseo-hermes.nix: the Hermes-owned Paseo daemon (uid hermes) dials this host's own
         # relay through the Funnel - the funnel FQDN resolves to this machine's tailnet IP
         # here, so the destination is pinned to hostIP:tcp/${toString config.PORTS.paseoRelayFunnel} instead
-        # of widening 100.64.0.0/10. The one and only deliberate hole in the private-range block.
+        # of widening 100.64.0.0/10. A deliberate hole in the private-range block.
         iptables -w -A hermes-egress -d ${config.MODULES.networking.tailscale.hostIP} -p tcp --dport ${toString config.PORTS.paseoRelayFunnel} -j RETURN
       ''}
       # Gateway api-port sub-chain (port rules filled in by hermes-gateway-api-egress-sync before

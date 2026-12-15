@@ -859,8 +859,7 @@
   # Positive + negative assertions for the whitelist. The deny tests are the part a
   # whitelist always forgets: they are what makes "leaf" and "server" a guarantee
   # Tailscale itself re-checks on every future change, console included.
-  # Test src/dst must be CONCRETE (ipsets are not valid test selectors - verified against
-  # the targets-and-selectors reference 2026-12-08), hence alias-pairwise everywhere.
+  # Test src/dst must be CONCRETE (see the serverMesh note), hence alias-pairwise.
   deviceChecks = builtins.listToAttrs (concatLists (map (
       d:
         if d.role == "management"
@@ -937,8 +936,8 @@
               })
               mgmtPeers
             )
-            # server isolation: each mesh server must NOT dial this LEAF device (concrete
-            # src/dst; ipsets are invalid in tests). Management devices are deliberately NOT
+            # server isolation: each mesh server must NOT dial this LEAF device.
+            # Management devices are deliberately NOT
             # pinned here - the ops back-reach (replication ports) is a real server->device
             # dial the owner's flows need; leaves have no such exception.
             ++ lib.optionals (cfg.serverMesh.enable && d.role == "inbound-only") (map (m: {
@@ -1041,8 +1040,7 @@
     "tests"
   ];
 
-  # The authority's typed view; shared by both config blocks (Nix `let` is recursive, so
-  # forward references are fine).
+  # The authority's typed view; shared by both config blocks.
   # NB: lib.optionals (plural) - `optional` would wrap the whole list as ONE element.
   # defaultGrants=false (hp since 2026-12-08's explicit whitelist) drops the legacy
   # member-reachability grants and their acceptance tests; aliases, audience machinery,
@@ -1657,10 +1655,9 @@ in {
           then "ambiguous selector (bare IPv6?) in destination ${d} - bracket it"
           else null;
 
-        # A native-test SRC, unlike a grant src, must be a concrete user/host/tag: the
-        # validator rejects `autogroup:*` there ("unknown user or host" - probed against
-        # acl/validate 2026-12-08, both autogroup:member and autogroup:admin). Grants keep
-        # the wide selectorOk; checks/tests use this.
+        # A native-test SRC, unlike a grant src, must be a concrete user/host/tag (the
+        # validator rejects `autogroup:*` as a test src - see the memberTestSrcs note
+        # above). Grants keep the wide selectorOk; checks/tests use this.
         testSrcProblems = where: s:
           lib.optionals (builtins.match mAutogroup s != null) [
             "${where}: \"${s}\" is not a valid native-test src (autogroup is grant-only; use a concrete device alias, tag or user)"
