@@ -1228,6 +1228,62 @@ in {
       };
     };
 
+    # Background services stay off to avoid the gateway stalls above. Refresh
+    # active account catalogs sequentially through the management API.
+    # On 2026-12-15, five accounts were skipped for a missing Astra entry.
+    # A live sync added it for two of them.
+    systemd.timers.omniroute-model-catalog = mkIf cfg.seed.enable {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnActiveSec = "5m";
+        OnUnitInactiveSec = "1h";
+      };
+    };
+
+    systemd.services.omniroute-model-catalog = mkIf cfg.seed.enable {
+      description = "Refresh provider account model catalogs in OmniRoute";
+      after = ["omniroute.service"];
+      requisite = ["omniroute.service"];
+      path = [pkgs.curl pkgs.jq];
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = "15m";
+      };
+      script = ''
+        set -eu
+        token=$(cat "${config.sops.secrets."omniroute-management-access-token".path}")
+        api="http://127.0.0.1:${toString config.PORTS.omniroute}"
+        request() {
+          curl --silent --show-error --fail-with-body --max-time 30 --config - "$@" <<EOF
+        header = "Authorization: Bearer $token"
+        EOF
+        }
+        connections=$(request "$api/api/providers")
+        accounts=$(jq -r '.connections[] | select(
+          .isActive == true
+          and .providerSpecificData.autoSync != false
+          and .providerSpecificData.autoFetchModels != false
+        ) | [.provider, .id] | @tsv' <<< "$connections")
+        status=0
+        while IFS=$'\t' read -r provider id; do
+          [ -n "$id" ] || continue
+          connection="$api/api/providers/$id"
+          if result=$(request -X POST "$connection/sync-models?quiet=1" 2>/dev/null) \
+            && jq -e '.ok == true' <<< "$result" >/dev/null; then
+            echo "$provider ($id): catalog refreshed"
+          elif jq -e '.source == "local_catalog" and .error == "EMPTY_CATALOG"' <<< "$result" >/dev/null \
+            && catalog=$(request "$connection/models") \
+            && jq -e '.source == "local_catalog" and .intentional == true and (.models | length > 0)' <<< "$catalog" >/dev/null; then
+            echo "$provider ($id): using its configured local catalog"
+          else
+            echo "$provider ($id): catalog refresh failed" >&2
+            status=1
+          fi
+        done <<< "$accounts"
+        exit "$status"
+      '';
+    };
+
     # Weekly history prune (owner ask 2026-11-30 "make omniroute as fast as
     # possible"). The manual pass that day: storage.sqlite 209->129 MB (151k rows
     # of job_runs/quota_snapshots/xp_audit_log/conversation_turn_nodes older than

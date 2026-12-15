@@ -46,6 +46,7 @@
     ;
 
   cfg = config.MODULES.services.omp;
+  caBundle = "/etc/ssl/certs/ca-certificates.crt";
 
   catalog = config.MODULES.services.modelCatalog.models;
 
@@ -1199,7 +1200,7 @@
   );
 
   ompWrapper = pkgs.writeShellScriptBin "omp" ''
-    export NODE_EXTRA_CA_CERTS="''${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}"
+    export NODE_EXTRA_CA_CERTS="''${NODE_EXTRA_CA_CERTS:-${caBundle}}"
     ${lib.concatMapStringsSep "\n" (
         pname: let
           p = cfg.providers.${pname};
@@ -1805,6 +1806,9 @@ in {
       # The wrapped omp (OMPI_* exports + overlay pin + nodejs on PATH; see
       # ompWrapper).
       environment.systemPackages = [ompWrapper];
+      # On 2026-12-15 a Herdr pane ran omp without the fleet wrapper's
+      # environment. Give new login sessions the fleet CA for Bun too.
+      environment.variables.NODE_EXTRA_CA_CERTS = lib.mkDefault caBundle;
 
       # Keyless catalogue + settings overlay, world-readable under /etc: they
       # name secret PATHS and env-var NAMES, never secrets.
