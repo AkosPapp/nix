@@ -179,10 +179,15 @@ jobs:
           # loop (first draft) built the ten targets serially.
           # NOTE: on PARTIAL failure nix prints NO out-paths at all (verified on
           # 2.35.6) - that is fine here, watch-store already pushed what landed.
+          # stderr goes to the job log, NOT a temp file: the act runner executes
+          # steps under `set -e`, so a bare failing nix build killed the script
+          # before it could print the redirect file - run 5016 died 13 min into
+          # the build with exit 1 and ZERO diagnostic output (2026-12-16). The
+          # `|| rc=$?` keeps the failure survivable; nix's own error lines are
+          # then in the log by construction.
+          rc=0
           nix build --no-link --keep-going --print-out-paths $targets \
-            > "$RUNNER_TEMP/out-paths" 2> "$RUNNER_TEMP/nix-stderr"
-          rc=$?
-          tail -30 "$RUNNER_TEMP/nix-stderr"
+            > "$RUNNER_TEMP/out-paths" || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error::at least one target failed (nix exit $rc); already-built paths were streamed to attic"
           fi
