@@ -27,7 +27,11 @@ on:
     - cron: "17 5 * * *"
   workflow_dispatch:
 
-concurrency: nix-cache-main
+# Latest HEAD always wins: a newer push cancels the in-flight build (a finished
+# container's store is gone with the job anyway, nothing to inherit).
+concurrency:
+  group: nix-cache-main
+  cancel-in-progress: true
 
 jobs:
   build-and-push:
@@ -99,6 +103,7 @@ jobs:
           {
             echo "NIX_CONFIG<<EOFNX"
             echo 'experimental-features = nix-command flakes'
+            echo 'max-jobs = auto'
             echo "substituters = $ATTIC_URL/$CACHE https://cache.nixos.org"
             echo "trusted-public-keys = $ATTIC_PUBLIC_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
             echo "netrc-file = $RUNNER_TEMP/netrc"
@@ -108,10 +113,35 @@ jobs:
             fi
             echo 'EOFNX'
           } >> "$GITHUB_ENV"
+          # attic config for the watcher/push: written directly instead of
+          # `attic login --access-token`, which takes the token on argv (the job
+          # log can echo process listings). $XDG_CONFIG_HOME/attic/config.toml is
+          # where attic reads it.
+          mkdir -p "$RUNNER_TEMP/xdg/attic"
+          cat > "$RUNNER_TEMP/xdg/attic/config.toml" <<EOF
+          default-server = "airlab"
 
-      - name: build every flake output
+          [servers.airlab]
+          endpoint = "$ATTIC_URL/"
+          token = "$ATTIC_TOKEN"
+          EOF
+          chmod 700 "$RUNNER_TEMP/xdg" "$RUNNER_TEMP/xdg/attic"
+          chmod 600 "$RUNNER_TEMP/xdg/attic/config.toml"
+
+      - name: build every flake output, pushing to attic as it goes
         run: |
           set -u
+          # attic from the PUBLIC nixpkgs registry (same reason as sops above).
+          ATTICBIN="$(nix build --no-link --print-out-paths $NIXFLAKES \
+            github:NixOS/nixpkgs/nixos-26.11#attic-client)"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/xdg"
+          # watch-store pushes each store path the moment it lands (owner ask
+          # 2026-12-16): the upload overlaps the build instead of queueing behind
+          # it, and a later failure still leaves everything already built cached.
+          # Same mechanism the fleet runs 24/7 on hp/akos01 (modules/nix/
+          # substituters/airlab-attic.nix's attic-watch-store unit).
+          "$ATTICBIN/bin/attic" watch-store "$CACHE" > "$RUNNER_TEMP/watch.log" 2>&1 &
+          watch_pid=$!
           # Targets, derived from the flake so a new host/package/check needs no
           # workflow edit: every machine system (hp/akos01/legion5 + the ISO image
           # + the microVM guest) and every x86_64-linux package/check. deploy-rs'
@@ -137,43 +167,30 @@ jobs:
                          (builtins.filter (c: builtins.match "deploy-.*" c == null) checks))
               )')"
           echo "building: $targets"
-          : > "$RUNNER_TEMP/out-paths"
-          failed=""
-          for t in $targets; do
-            # Keep going: one broken target must not strand the cache push of the
-            # paths already built. The job still fails at the end listing them.
-            # stdout of --print-out-paths IS the path list (no grep needed);
-            # stderr is per-target progress, kept only for the failing tail.
-            if nix build --no-link --print-out-paths "$t" >> "$RUNNER_TEMP/out-paths" 2> "$RUNNER_TEMP/nix-stderr"; then
-              :
-            else
-              echo "::error::build failed: $t"; tail -20 "$RUNNER_TEMP/nix-stderr"
-              failed="$failed $t"
-            fi
-          done
-          sort -u "$RUNNER_TEMP/out-paths" -o "$RUNNER_TEMP/out-paths"
-          echo "built paths: $(wc -l < "$RUNNER_TEMP/out-paths")"
-          [ -z "$failed" ] || { echo "failed targets:$failed"; exit 1; }
-
-      - name: push to attic
-        run: |
-          set -eu
-          ATTICBIN="$(nix build --no-link --print-out-paths $NIXFLAKES \
-            github:NixOS/nixpkgs/nixos-26.11#attic-client)"
-          # Write the attic config directly instead of `attic login --access-token`:
-          # login takes the token on argv, which the job log's process listing can
-          # echo. $XDG_CONFIG_HOME/attic/config.toml is where attic reads it.
-          mkdir -p "$RUNNER_TEMP/xdg/attic"
-          cat > "$RUNNER_TEMP/xdg/attic/config.toml" <<EOF
-          default-server = "airlab"
-
-          [servers.airlab]
-          endpoint = "$ATTIC_URL/"
-          token = "$ATTIC_TOKEN"
-          EOF
-          chmod 700 "$RUNNER_TEMP/xdg" "$RUNNER_TEMP/xdg/attic"
-          chmod 600 "$RUNNER_TEMP/xdg/attic/config.toml"
-          # attic push computes each closure and uploads only the store paths the
-          # cache lacks, so a warm re-run is one narinfo probe per root, not a
-          # re-upload. Paths come on stdin (a full build is thousands of roots).
-          XDG_CONFIG_HOME="$RUNNER_TEMP/xdg" "$ATTICBIN/bin/attic" push "$CACHE" --stdin < "$RUNNER_TEMP/out-paths"
+          # ONE nix invocation for all targets, --keep-going: one evaluator drives
+          # the whole derivation graph across max-jobs, so shared closures between
+          # the hosts dedupe and independent builds fill the machine; a per-target
+          # loop (first draft) built the ten targets serially.
+          # NOTE: on PARTIAL failure nix prints NO out-paths at all (verified on
+          # 2.35.6) - that is fine here, watch-store already pushed what landed.
+          nix build --no-link --keep-going --print-out-paths $targets \
+            > "$RUNNER_TEMP/out-paths" 2> "$RUNNER_TEMP/nix-stderr"
+          rc=$?
+          tail -30 "$RUNNER_TEMP/nix-stderr"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::at least one target failed (nix exit $rc); already-built paths were streamed to attic"
+          fi
+          # Flush the roots synchronously too (cheap: existing paths are skipped
+          # server-side), THEN stop the watcher - order matters, kill first would
+          # drop in-flight uploads.
+          if [ -s "$RUNNER_TEMP/out-paths" ]; then
+            "$ATTICBIN/bin/attic" push "$CACHE" --stdin < "$RUNNER_TEMP/out-paths"
+          fi
+          # watch-store finishes any queued path before the TERM is honored; give
+          # it a grace, then stop.
+          kill "$watch_pid" 2>/dev/null
+          i=0
+          while kill -0 "$watch_pid" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 5; i=$((i + 1)); done
+          kill -9 "$watch_pid" 2>/dev/null
+          tail -5 "$RUNNER_TEMP/watch.log"
+          exit "$rc"
