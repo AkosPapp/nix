@@ -1,0 +1,169 @@
+# Build every flake output and push the closures to the fleet's attic cache
+# (attic.airlab.at/akos) on each push to main. Runs on the forgejo runner
+# robo4you-01 (label nixos-unstable -> a nix-bearing container image). Triggered
+# automatically when Forgejo's 8h GitHub mirror-sync lands new commits (a mirror
+# sync emits a push event; the repo itself is a read-only mirror, so nothing is
+# ever pushed by hand here).
+#
+# Secrets design (owner ask 2026-12-16): exactly ONE Actions secret, SOPS_AGE_KEY
+# - the private half of the age key enrolled in sops/.sops.yaml as
+# `forgejo-runner` in the 2026-12-16 rekey. Everything else this workflow needs
+# (the attic push token, the GitHub token for the private gymlog flake input) is
+# read from sops/secrets.yaml, which that key decrypts. Revoking the runner =
+# drop *forgejo-runner from key_groups + `sops updatekeys` + replace the secret.
+#
+# No actions/checkout: it is a node action and the nix runner image may not
+# carry node - git clone via nixpkgs' git works everywhere.
+name: nix-cache
+
+on:
+  push:
+    branches: [main]
+  # Fallback if a mirror-sync push ever fails to fire Actions on this instance.
+  # No per-sha guard exists (a mirror repo is read-only: nothing can record the
+  # last built commit), so this rebuilds daily regardless - with attic wired as a
+  # substituter an unchanged rebuild is downloads, not compilation.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency: nix-cache-main
+
+jobs:
+  build-and-push:
+    runs-on: nixos-unstable
+    timeout-minutes: 360
+    env:
+      CACHE: akos
+      ATTIC_URL: https://attic.airlab.at
+      ATTIC_PUBLIC_KEY: akos:Ns/5p5/VFeYPqQBWuolbgUspQ+05OChiBMhrLXM9Sxw=
+      NIXFLAKES: --extra-experimental-features nix-command --extra-experimental-features flakes
+    steps:
+      - name: checkout
+        run: |
+          set -eu
+          command -v nix >/dev/null || { echo "no nix on this runner image (label nixos-unstable?)"; exit 1; }
+          nix --version
+          # git from nixpkgs (the nix image is minimal); pinned only by the
+          # nixpkgs channel, which the registry resolves, not by our flake.lock.
+          GITOUT="$(nix build --no-link --print-out-paths $NIXFLAKES nixpkgs#git)"
+          export PATH="$GITOUT/bin:$PATH"
+          git init -q .
+          # act_runner reuses the workspace dir: the remote may already exist.
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 2>/dev/null \
+            || git remote set-url origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # --depth=1 on the synced ref; FETCH_HEAD is the tip the event fired on.
+          git -c advice.detachedHead=false fetch -q --depth=1 origin "$GITHUB_REF_NAME"
+          git reset -q --hard "$GITHUB_SHA" || git reset -q --hard FETCH_HEAD
+          git log --oneline -1
+
+      - name: decrypt fleet secrets
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: |
+          set -eu
+          test -n "$SOPS_AGE_KEY" || { echo "SOPS_AGE_KEY secret is not set on this repo"; exit 1; }
+          # sops from the PUBLIC nixpkgs registry, NOT via getFlake ./.: our own
+          # flake's input closure includes the private gymlog repo, whose token
+          # only exists after this step decrypts (chicken/egg). Any current sops
+          # decrypts the rekeyed age file the same.
+          SOPSBIN="$(nix build --no-link --print-out-paths $NIXFLAKES \
+            github:NixOS/nixpkgs/nixos-26.11#sops)"
+          "$SOPSBIN/bin/sops" -d sops/secrets.yaml > "$RUNNER_TEMP/secrets.yaml"
+          chmod 600 "$RUNNER_TEMP/secrets.yaml"
+          # Pull just the two values this workflow needs into the job env.
+          {
+            echo "ATTIC_TOKEN=$(awk '/^attic:/{f=1} f&&/token:/{print $2; exit}' "$RUNNER_TEMP/secrets.yaml")"
+            echo "CI_GITHUB_TOKEN=$(awk '/^ci:/{f=1} f&&/github_token:/{print $2; exit}' "$RUNNER_TEMP/secrets.yaml")"
+          } >> "$GITHUB_ENV"
+
+      - name: configure nix (cache substituter + private input)
+        run: |
+          set -eu
+          test -n "${ATTIC_TOKEN:-}" || { echo "attic/akos/token missing from sops"; exit 1; }
+          # A fresh job container runs nix as root/trusted, so everything rides
+          # NIX_CONFIG - no daemon config to edit.
+          cat > "$RUNNER_TEMP/netrc" <<EOF
+          machine attic.airlab.at
+          password $ATTIC_TOKEN
+          EOF
+          chmod 600 "$RUNNER_TEMP/netrc"
+          {
+            echo "NIX_CONFIG<<EOFNX"
+            echo 'experimental-features = nix-command flakes'
+            echo "substituters = $ATTIC_URL/$CACHE https://cache.nixos.org"
+            echo "trusted-public-keys = $ATTIC_PUBLIC_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+            echo "netrc-file = $RUNNER_TEMP/netrc"
+            # The private AkosPapp/gymlog flake input: nix's own github auth.
+            if [ -n "${CI_GITHUB_TOKEN:-}" ]; then
+              echo "access-tokens = github.com=$CI_GITHUB_TOKEN"
+            fi
+            echo 'EOFNX'
+          } >> "$GITHUB_ENV"
+
+      - name: build every flake output
+        run: |
+          set -u
+          # Targets, derived from the flake so a new host/package/check needs no
+          # workflow edit: every machine system (hp/akos01/legion5 + the ISO image
+          # + the microVM guest) and every x86_64-linux package/check. deploy-rs'
+          # deploy-* checks are EXCLUDED: they dry-activate inside a VM and the
+          # runner container has no /dev/kvm.
+          targets="$(nix eval --impure --raw $NIXFLAKES --expr '
+            let
+              flake = builtins.getFlake (toString ./.);
+              sys = "x86_64-linux";
+            in
+              builtins.concatStringsSep " " (
+                map (h: ".#nixosConfigurations.${h}.config.system.build.toplevel")
+                  (builtins.attrNames flake.nixosConfigurations)
+                ++ (if flake.nixosConfigurations ? iso
+                    then [ ".#nixosConfigurations.iso.config.system.build.isoImage" ]
+                    else [ ])
+                ++ map (h: ".#microvmConfigurations.${h}.config.system.build.toplevel")
+                  (builtins.attrNames (flake.microvmConfigurations or {}))
+                ++ map (p: ".#packages.${sys}.${p}")
+                  (builtins.attrNames (flake.packages.${sys} or {}))
+                ++ (let checks = builtins.attrNames (flake.checks.${sys} or {});
+                    in map (c: ".#checks.${sys}.${c}")
+                         (builtins.filter (c: builtins.match "deploy-.*" c == null) checks))
+              )')"
+          echo "building: $targets"
+          : > "$RUNNER_TEMP/out-paths"
+          failed=""
+          for t in $targets; do
+            # Keep going: one broken target must not strand the cache push of the
+            # paths already built. The job still fails at the end listing them.
+            if p="$(nix build --no-link --print-out-paths "$t" 2>&1)"; then
+              echo "$p" | grep '^/nix/store/' >> "$RUNNER_TEMP/out-paths"
+            else
+              echo "::error::build failed: $t"; echo "$p" | tail -20
+              failed="$failed $t"
+            fi
+          done
+          sort -u "$RUNNER_TEMP/out-paths" -o "$RUNNER_TEMP/out-paths"
+          wc -l < "$RUNNER_TEMP/out-paths" | xargs echo "built paths:"
+          [ -z "$failed" ] || { echo "failed targets:$failed"; exit 1; }
+
+      - name: push to attic
+        run: |
+          set -eu
+          ATTICBIN="$(nix build --no-link --print-out-paths $NIXFLAKES \
+            github:NixOS/nixpkgs/nixos-26.11#attic-client)"
+          # Write the attic config directly instead of `attic login --access-token`:
+          # login takes the token on argv, which the job log's process listing can
+          # echo. $XDG_CONFIG_HOME/attic/config.toml is where attic reads it.
+          mkdir -p "$RUNNER_TEMP/xdg/attic"
+          cat > "$RUNNER_TEMP/xdg/attic/config.toml" <<EOF
+          default-server = "airlab"
+
+          [servers.airlab]
+          endpoint = "$ATTIC_URL/"
+          token = "$ATTIC_TOKEN"
+          EOF
+          chmod 700 "$RUNNER_TEMP/xdg" "$RUNNER_TEMP/xdg/attic"
+          chmod 600 "$RUNNER_TEMP/xdg/attic/config.toml"
+          # attic push computes each closure and uploads only the store paths the
+          # cache lacks, so a warm re-run is one narinfo probe per root, not a
+          # re-upload. Paths come on stdin (a full build is thousands of roots).
+          XDG_CONFIG_HOME="$RUNNER_TEMP/xdg" "$ATTICBIN/bin/attic" push "$CACHE" --stdin < "$RUNNER_TEMP/out-paths"

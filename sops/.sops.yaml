@@ -5,6 +5,12 @@ keys:
   - &legion5old age1u57z2k07r7cajz0507z4tgltgq5jwt7dfaks0z7cdgnn7pvqkg2qzv4l7u
   - &legion5new age1us2yyr0rde2xx2qmrajg6nfckrsqscw2u9q2vc5lsegn8m38q5aq43jlu7
   - &akos01 age1ueg0ptynzw8lc7tkmjw89jfjlx3dg9x53cc5n30ygm8py5eljq7ql7yjr9
+  # Forgejo Actions runner (robo4you-01): the nix build+attic-push CI (owner ask
+  # 2026-12-16). Its private key lives ONLY in the forgejo runner secret
+  # (SOPS_AGE_KEY), never on disk or in the repo; generated locally with
+  # `age-keygen -pq=false` (classic X25519: the runner's sops build has no
+  # post-quantum age). Remove from key_groups + rekey to revoke.
+  - &forgejo-runner age1t0fef703x7sjcekudhllwm5pv5y3l3j3fz0rkmtn47605wqv599qd5cusp
 creation_rules:
   - path_regex: secrets.yaml$
     key_groups:
@@ -15,4 +21,5 @@ creation_rules:
       - *legion5old
       - *legion5new
       - *akos01
+      - *forgejo-runner
 
