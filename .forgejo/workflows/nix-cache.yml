@@ -146,10 +146,19 @@ jobs:
           # it, and a later failure still leaves everything already built cached.
           # Same mechanism the fleet runs 24/7 on hp/akos01 (modules/nix/
           # substituters/airlab-attic.nix's attic-watch-store unit).
+          # GC pins: `nix store gc` (the per-target disk reclaim below) deletes
+          # anything unrooted - between invocations even the container image's
+          # own lix and the attic client are unrooted, and their closures are
+          # exactly what the next build step needs. Pin both as gcroots.
+          PIN=/nix/var/nix/gcroots/ci-pins
+          mkdir -p "$PIN"
+          ln -sfn "$ATTICBIN" "$PIN/attic"
+          NIXBIN="$(readlink -f "$(command -v nix)")"
+          ln -sfn "${NIXBIN%/*/*}" "$PIN/nix"
           "$ATTICBIN/bin/attic" watch-store "$CACHE" > "$RUNNER_TEMP/watch.log" 2>&1 &
           watch_pid=$!
           # Targets, derived from the flake so a new host/package/check needs no
-          # workflow edit: every machine system (hp/akos01/legion5 + the ISO image
+          # workflow edit: every machine system (hp/akos01/legion5/iso toplevels
           # + the microVM guest) and every x86_64-linux package/check. deploy-rs'
           # deploy-* checks are EXCLUDED: they dry-activate inside a VM and the
           # runner container has no /dev/kvm.
@@ -177,30 +186,42 @@ jobs:
                          (builtins.filter (c: builtins.match "deploy-.*" c == null) checks))
               )')"
           echo "building: $targets"
-          # ONE nix invocation for all targets, --keep-going: one evaluator drives
-          # the whole derivation graph across max-jobs, so shared closures between
-          # the hosts dedupe and independent builds fill the machine; a per-target
-          # loop (first draft) built the ten targets serially.
-          # NOTE: on PARTIAL failure nix prints NO out-paths at all (verified on
-          # 2.35.6) - that is fine here, watch-store already pushed what landed.
-          # stderr goes to the job log, NOT a temp file: the act runner executes
-          # steps under `set -e`, so a bare failing nix build killed the script
-          # before it could print the redirect file - run 5016 died 13 min into
-          # the build with exit 1 and ZERO diagnostic output (2026-12-16). The
-          # `|| rc=$?` keeps the failure survivable; nix's own error lines are
-          # then in the log by construction.
+          # PER-TARGET build + blocking push + gc (replaces one whole-graph
+          # invocation): the runner's job-container store volume is far smaller
+          # than the sum of all closures - runs 5017 AND 5018 both died with
+          # hundreds of No-space-left errors ~30 min in, 5018 even without the
+          # ISO image (2026-12-16). Per target the peak is one closure: nix
+          # parallelizes WITHIN a target (max-jobs=auto still fills the box), the
+          # blocking `attic push` guarantees every path is on the cache BEFORE
+          # `nix store gc` may delete it, and the gcroots pinned above keep gc
+          # from eating the nix/attic binaries later targets still need.
           rc=0
-          nix build --no-link --keep-going --print-out-paths $targets \
-            > "$RUNNER_TEMP/out-paths" || rc=$?
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::at least one target failed (nix exit $rc); already-built paths were streamed to attic"
-          fi
-          # Flush the roots synchronously too (cheap: existing paths are skipped
-          # server-side), THEN stop the watcher - order matters, kill first would
-          # drop in-flight uploads.
-          if [ -s "$RUNNER_TEMP/out-paths" ]; then
-            "$ATTICBIN/bin/attic" push "$CACHE" --stdin < "$RUNNER_TEMP/out-paths"
-          fi
+          : > "$RUNNER_TEMP/out-paths"
+          for t in $targets; do
+            echo "::group::$t"
+            if nix build --no-link --keep-going --print-out-paths "$t" \
+                 > "$RUNNER_TEMP/target.out" 2> "$RUNNER_TEMP/target.err"; then
+              cat "$RUNNER_TEMP/target.out" >> "$RUNNER_TEMP/out-paths"
+              if "$ATTICBIN/bin/attic" push "$CACHE" --stdin \
+                   < "$RUNNER_TEMP/target.out" >> "$RUNNER_TEMP/watch.log" 2>&1; then
+                echo "pushed roots: $(wc -l < "$RUNNER_TEMP/target.out")"
+              else
+                # Loud, not soft: gc below deletes these paths, so a failed push
+                # means the target's built content would vanish silently.
+                echo "::error::attic push FAILED for $t (paths may still stream via watch-store, but gc runs anyway)"
+                rc=1
+              fi
+            else
+              tail -25 "$RUNNER_TEMP/target.err"
+              echo "::error::build failed: $t"
+              rc=1
+            fi
+            nix store gc >/dev/null 2>&1 || true
+            df -h /nix | tail -1
+            echo "::endgroup::"
+          done
+          sort -u "$RUNNER_TEMP/out-paths" -o "$RUNNER_TEMP/out-paths"
+          echo "root paths: $(wc -l < "$RUNNER_TEMP/out-paths")"
           # watch-store finishes any queued path before the TERM is honored; give
           # it a grace, then stop.
           kill "$watch_pid" 2>/dev/null
