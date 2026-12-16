@@ -384,6 +384,16 @@
     }
     // lib.optionalAttrs (cfg.fallbackChains != {}) {fallbackChains = cfg.fallbackChains;};
 
+  # Fullscreen keeps the composer visible and resumes by drawing the viewport.
+  # Disable the transcript dump on exit for clients on slow terminal links.
+  terminalPreferences = {
+    tui = {
+      screen = "fullscreen";
+      exitTranscript = false;
+    };
+    composer.tokenRate = true;
+  };
+
   overlayYaml =
     {
       modelRoles =
@@ -394,6 +404,7 @@
         // lib.optionalAttrs (cfg.webSearchModel != null) {web = cfg.webSearchModel;};
     }
     // onboardingGate
+    // terminalPreferences
     // {
       # The overlay layer outranks ~/.omp/agent/config.yml (PI_CONFIG_FILES
       # precedence), so /settings edits hold for the session and reset to the
@@ -547,6 +558,7 @@
         // lib.optionalAttrs (cfg.bootstrap.smallModel != null) {smol = cfg.bootstrap.smallModel;};
     }
     // onboardingGate # the installer must produce a fully-set-up ~/.omp too (owner ask 2026-11-28)
+    // terminalPreferences
     // {defaultThinkingLevel = cfg.defaultThinkingLevel;} # the fleet effort pin, installed boxes included
     // {
       # 2026-12-10: the gateway->direct chain for the fleet default model ships
@@ -950,11 +962,10 @@
     # --- 2c. the codex quota gate ------------------------------------------------------
     # The fleet's codex-quota-gate extension (modules/services/omp-codex-quota-gate.ts
     # is the single source - the SAME bytes nix links onto NixOS users' ~/.omp):
-    # colored 5h Codex quota bar in the status line + invisible pacing of codex
-    # sessions against a budget line, so one box cannot drain the ChatGPT window
-    # the whole fleet shares. /codex-usage shows it, /codex-usage on|off toggles
-    # the session hold. Written into the agent's NATIVE extensions dir (omp scans
-    # ~/.omp/agent/extensions at startup); the quoted heredoc makes the file's
+    # colored 5h Codex quota bar in the status line and opt-in pacing against a
+    # budget line. /codex-usage shows the bar, and /codex-usage on|off toggles
+    # pacing for the whole session, including subagents. omp scans its native
+    # ~/.omp/agent/extensions dir at startup. The quoted heredoc makes the file's
     # backticks/$ sequences land verbatim. An installer-owned file: re-runs
     # rewrite it (and omp-deploy pre-cleans it), hand edits are expected to be
     # lost - disable with omp's disabledExtensions setting instead of editing.
@@ -963,7 +974,7 @@
     ${codexQuotaGateSource}
     OMPI_GATE_EOF
     chmod 644 "$HOME/.omp/agent/extensions/codex-quota-gate.ts"
-    log "codex quota gate installed: /codex-usage shows the 5h bar, /codex-usage on|off toggles pacing"
+    log "codex quota gate installed: pacing defaults to off, /codex-usage on|off toggles it for the session and its subagents"
     # --- 2d. the cooldown watchdog -----------------------------------------------------
     # The fleet's cooldown-watch extension (modules/services/omp-cooldown-watch.ts
     # is the single source - the SAME bytes nix links onto NixOS users' ~/.omp):

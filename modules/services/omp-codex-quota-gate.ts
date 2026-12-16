@@ -27,9 +27,9 @@
  *   - everywhere else (print/rpc, subagents): capped at MAX_INLINE_MS
  *     (default 30 min) per tool call — a throttle, never a stop.
  *
- * Session hold on/off: `/codex-usage on|off` toggles whether THIS session
- * waits; `off` also cancels a wait that is currently held. The colored usage
- * bar keeps working either way.
+ * Pacing starts off. `/codex-usage on|off` applies to the session and its
+ * subagents, including workers that are already running. Switching off
+ * releases existing waits. The colored usage bar keeps working either way.
  *
  * Data source preference (both need the omniroute key to carry the
  * `self:account-quota` scope — the fleet grants it nix-side via
@@ -45,7 +45,7 @@
  *   CODEX_GATE_LINE_HOURS                     budget line length (default 4.5)
  *   CODEX_GATE_MAX_SLEEP_MIN                  per-call inline ceiling (default 30)
  *   CODEX_GATE_MODEL_REGEX                    which model ids count as codex
- *   CODEX_GATE_HOLD=off                       start the session with pacing off
+ *   CODEX_GATE_HOLD=on                        opt in to pacing at startup
  *   CODEX_GATE_FORCE=1                        pace any model (testing)
  *   CODEX_GATE_WATCH=off                      disable the quota-wall auto-resume
  *   CODEX_GATE_MAX_WAIT_H                     longest wall-wait to accept (default 6)
@@ -77,6 +77,7 @@
  * is a real entitlement change and must surface loudly.
  */
 import { readFileSync } from "node:fs";
+import { BroadcastChannel } from "node:worker_threads";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
@@ -388,6 +389,7 @@ function gauge(used: number): string {
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	signal?.throwIfAborted();
 	const { promise, resolve, reject } = Promise.withResolvers<void>();
 	const onAbort = () => {
 		clearTimeout(timer);
@@ -413,11 +415,10 @@ export default function (pi: ExtensionAPI) {
 	let routedForModel: string | undefined;
 	let samples: { t: number; used: number }[] = [];
 	let pacedMsTotal = 0;
-	// Module-scope state: the factory re-runs for every (sub)session of the
-	// process but the module itself is evaluated once, so the operator's
-	// `/codex-usage off` toggle is inherited by subagents spawned after it.
-	// CODEX_GATE_HOLD=off starts a process off.
-	let holdEnabled = process.env.CODEX_GATE_HOLD !== "off";
+	let holdEnabled = process.env.CODEX_GATE_HOLD === "on";
+	let holdAbort = new AbortController();
+	let holdChannel: BroadcastChannel | undefined;
+	let initialHoldState: Promise<void> | undefined;
 	let cancelHold: (() => void) | undefined;
 	// Recent per-tool wall times, so a slow tool is not paced twice.
 	const durations = new Map<string, number>();
@@ -440,6 +441,17 @@ export default function (pi: ExtensionAPI) {
 	// Bumped on every cancel: an in-flight fetch that lands after an Esc or a
 	// clean end must not arm a stale resume.
 	let wallGen = 0;
+
+	function setHold(enabled: boolean) {
+		if (enabled === holdEnabled) return;
+		holdEnabled = enabled;
+		if (enabled) {
+			holdAbort = new AbortController();
+		} else {
+			holdAbort.abort();
+			cancelHold?.();
+		}
+	}
 
 	function predictedMs(toolName: string): number {
 		const seen = durations.get(toolName);
@@ -599,9 +611,11 @@ export default function (pi: ExtensionAPI) {
 	/** Idle before the tool runs, then let it run normally; returns nothing —
 	 * no block, no context, no result edit — so the seam stays invisible. */
 	async function pace(ctx: ExtensionContext, toolName: string, modelId: string | undefined, signal?: AbortSignal): Promise<void> {
+		if (initialHoldState) await initialHoldState;
 		if (!holdEnabled) return;
+		const holdSignal = signal ? AbortSignal.any([holdAbort.signal, signal]) : holdAbort.signal;
 		const q = await quota(false, pinnedConnection(modelId));
-		if (!q || Date.now() - q.fetchedAt > MAX_SNAPSHOT_AGE_MS) return;
+		if (holdSignal.aborted || !q || Date.now() - q.fetchedAt > MAX_SNAPSHOT_AGE_MS) return;
 		const p = project(q);
 		// The absolute target self-corrects the residue (header: slow tools are
 		// not slowed twice).
@@ -619,7 +633,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		const held = Math.min(outstanding + PAD_MS, maxInlineMs());
 		try {
-			await sleep(held, signal);
+			await sleep(held, holdSignal);
 			pacedMsTotal += held;
 		} catch {
 			/* aborted: run the tool, the next step is re-evaluated anyway */
@@ -628,6 +642,31 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		// OMP subagents have separate Bun worker globals but share the PID.
+		// New workers ask the main session for its state. Keep startup bounded
+		// when there is no parent instance of this extension.
+		const channel = new BroadcastChannel(`${STATE_TYPE}.hold.${process.pid}`);
+		channel.unref();
+		holdChannel = channel;
+		const isSubagent = ctx.agent?.kind === "sub";
+		const ready = Promise.withResolvers<void>();
+		channel.onmessage = ({ data }) => {
+			if (data === "get") {
+				if (!isSubagent) channel.postMessage(holdEnabled);
+			} else if (typeof data === "boolean") {
+				setHold(data);
+				ready.resolve();
+				renderStatus(ctx);
+			}
+		};
+		if (isSubagent) {
+			const timeout = setTimeout(ready.resolve, 250);
+			initialHoldState = ready.promise.finally(() => {
+				clearTimeout(timeout);
+				initialHoldState = undefined;
+			});
+			channel.postMessage("get");
+		}
 		restoreSamples(ctx.sessionManager.getBranch());
 		void updateStatus(ctx);
 		ctx.setInterval(() => void updateStatus(ctx), POLL_MS);
@@ -802,22 +841,26 @@ export default function (pi: ExtensionAPI) {
 		})();
 	});
 
-	pi.on("session_shutdown", () => wallCancel());
+	pi.on("session_shutdown", () => {
+		holdChannel?.close();
+		setHold(false);
+		wallCancel();
+	});
 
 	pi.registerCommand("codex-usage", {
-		description: "Codex 5h quota: colored bar, budget line, reset, burn rate; `on|off` toggles the session hold",
+		description: "Codex 5h quota; `on|off` toggles pacing for this session and its subagents",
 		handler: async (args, ctx) => {
 			const arg = String(args ?? "")
 				.trim()
 				.toLowerCase();
 			if (arg === "on" || arg === "off") {
-				holdEnabled = arg === "on";
-				if (!holdEnabled) cancelHold?.(); // release a live hold right now
+				setHold(arg === "on");
+				holdChannel?.postMessage(holdEnabled);
 				renderStatus(ctx);
 				ctx.ui.notify(
 					holdEnabled
-						? "codex-quota-gate: session hold ON — codex steps pace against the budget line"
-						: "codex-quota-gate: session hold OFF — the bar keeps updating, nothing waits",
+						? "codex-quota-gate: hold ON for this session and its subagents"
+						: "codex-quota-gate: hold OFF for this session and its subagents",
 					"info",
 				);
 				return;

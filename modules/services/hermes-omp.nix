@@ -207,8 +207,9 @@
     # per-profile). The renderer rewrites the gateway to the loopback port the
     # jail DOES RETURN (same process Traefik fronts) and injects the memory
     # block; see the script's header for both proofs.
+    # Store inputs make fleet settings changes trigger this renderer on switch.
     ${hermes.package.passthru.hermesVenv}/bin/python3 ${./hermes-omp/render-config.py} \
-      /etc/omp/models.yml /etc/omp/config.yml \
+      ${config.environment.etc."omp/models.yml".source} ${config.environment.etc."omp/config.yml".source} \
       ${ompHome}/models.yml.tmp ${ompHome}/config.yml.tmp \
       "http://127.0.0.1:${toString config.PORTS.omniroute}/v1" "${cfg.embeddingModel}" \
       ${lib.escapeShellArg (
