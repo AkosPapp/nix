@@ -149,7 +149,7 @@
           jq -e '.tagOwners["tag:management"] | length > 0' ${bundle}/policy.json >/dev/null
           jq -e '.tagOwners["tag:dns"] | length > 0' ${bundle}/policy.json >/dev/null
           jq -e '.hosts | length >= 3' ${bundle}/policy.json >/dev/null
-          jq -e '[.tests[].src] | all(startswith("autogroup:") or startswith("group:") or startswith("tag:") or startswith("svc:") or test("^?@"))' ${bundle}/policy.json >/dev/null
+          jq -e '(.hosts | keys) as $h | [.tests[].src] | all(startswith("autogroup:") or startswith("group:") or startswith("tag:") or startswith("svc:") or startswith("@") or IN($h[]))' ${bundle}/policy.json >/dev/null
           jq -e --slurpfile names ${bundle}/check-names.json '
             ($names[0] | length) >= ((.tests // []) | length)' ${bundle}/policy.json >/dev/null
           cmp <(sha256sum ${bundle}/policy.json | cut -d" " -f1) ${bundle}/sha256

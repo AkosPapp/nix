@@ -103,6 +103,10 @@ jobs:
           {
             echo "NIX_CONFIG<<EOFNX"
             echo 'experimental-features = nix-command flakes'
+            # nix 2.35 warns on nixpkgs' own lib (`or`/`and` as identifiers) and on
+            # the flake's pre-escape nixos-version regex; both are benign and flood
+            # the log, so opt back into the deprecated features to stay quiet.
+            echo 'extra-deprecated-features = or-as-identifier broken-string-escape'
             echo 'max-jobs = auto'
             # The SAME non-default substituters the fleet hosts run
             # (profiles/global.nix: cachix + cuda modules; airlab-attic per host) -
@@ -146,6 +150,21 @@ jobs:
           # it, and a later failure still leaves everything already built cached.
           # Same mechanism the fleet runs 24/7 on hp/akos01 (modules/nix/
           # substituters/airlab-attic.nix's attic-watch-store unit).
+          # Run 5019 lesson: it NEVER uploaded anything ("push evidence: 0" in the
+          # log) - watch-store polls the DB and likely fights the per-target
+          # `nix store gc` for it. It rides as a best-effort overlay now: the
+          # blocking per-target `attic push` below is the load-bearing uploader,
+          # and the watcher is killed around every gc.
+          watch_store() {
+            "$ATTICBIN/bin/attic" watch-store "$CACHE" >> "$RUNNER_TEMP/watch.log" 2>&1 &
+            watch_pid=$!
+          }
+          stop_watch() {
+            kill "$watch_pid" 2>/dev/null
+            i=0
+            while kill -0 "$watch_pid" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 5; i=$((i + 1)); done
+            kill -9 "$watch_pid" 2>/dev/null
+          }
           # GC pins: `nix store gc` (the per-target disk reclaim below) deletes
           # anything unrooted - between invocations even the container image's
           # own lix and the attic client are unrooted, and their closures are
@@ -155,8 +174,7 @@ jobs:
           ln -sfn "$ATTICBIN" "$PIN/attic"
           NIXBIN="$(readlink -f "$(command -v nix)")"
           ln -sfn "${NIXBIN%/*/*}" "$PIN/nix"
-          "$ATTICBIN/bin/attic" watch-store "$CACHE" > "$RUNNER_TEMP/watch.log" 2>&1 &
-          watch_pid=$!
+          watch_store
           # Targets, derived from the flake so a new host/package/check needs no
           # workflow edit: every machine system (hp/akos01/legion5/iso toplevels
           # + the microVM guest) and every x86_64-linux package/check. deploy-rs'
@@ -212,21 +230,32 @@ jobs:
                 rc=1
               fi
             else
-              tail -25 "$RUNNER_TEMP/target.err"
+              # Run 5019 lesson: the builder error lines rode OUTSIDE a
+              # tail -25 window buried under parallel fetch noise. Grep the
+              # diagnostics explicitly, then keep a small tail for context.
+              grep -E "^error:|builder for .* failed|No space left|error: writing" \
+                "$RUNNER_TEMP/target.err" | head -20 || true
+              tail -15 "$RUNNER_TEMP/target.err"
               echo "::error::build failed: $t"
               rc=1
             fi
-            nix store gc >/dev/null 2>&1 || true
-            df -h /nix | tail -1
+            # gc output visible (run 5019: `>/dev/null 2>&1 || true` hid a gc
+            # that reclaimed NOTHING - df flatlined at 63G across ALL targets,
+            # so the loop's disk premise needs proof, not silence). The watcher
+            # stops first: it holds the store DB, and gc is the load-bearing
+            # disk step (paths are already on attic at this point).
+            stop_watch
+            nix store gc 2>&1 | tail -3 || true
+            watch_store
+            df -h / /nix/store /tmp | tail -4
+            # Run 5019: legion5 died ENOSPC at 52% used - a full fs cannot do
+            # that, but an INODE- or thin-pool-metadata-full one can.
+            df -i / /nix/store /tmp | tail -4
             echo "::endgroup::"
           done
           sort -u "$RUNNER_TEMP/out-paths" -o "$RUNNER_TEMP/out-paths"
           echo "root paths: $(wc -l < "$RUNNER_TEMP/out-paths")"
-          # watch-store finishes any queued path before the TERM is honored; give
-          # it a grace, then stop.
-          kill "$watch_pid" 2>/dev/null
-          i=0
-          while kill -0 "$watch_pid" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 5; i=$((i + 1)); done
-          kill -9 "$watch_pid" 2>/dev/null
+          stop_watch
+          echo "watch-store log lines: $(grep -c . "$RUNNER_TEMP/watch.log" 2>/dev/null || echo 0)"
           tail -5 "$RUNNER_TEMP/watch.log"
           exit "$rc"
