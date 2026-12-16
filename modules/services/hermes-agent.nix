@@ -974,7 +974,13 @@ in {
       wantedBy = ["multi-user.target" "sysinit-reactivation.target"];
       serviceConfig = {
         Type = "oneshot";
-        RemainAfterExit = true;
+        # NO RemainAfterExit (hp incident 2026-12-16): with it the unit stays
+        # `active (exited)` across activations, and re-reaching
+        # sysinit-reactivation.target never starts an already-active unit - the
+        # 12:14 switch's fork-side .env rewrite therefore dropped the OMNIROUTE
+        # line with no re-assert, and Hermes 401'd on every request ("custom
+        # rejected the credentials" on the phone). Plain oneshot ends inactive,
+        # so every reactivation runs it for real.
         ExecStart = gatewayKeyRefresh;
       };
     };

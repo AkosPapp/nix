@@ -919,13 +919,12 @@
 
   MODULES.services.hermes-agent = {
     enable = true;
-    # Owner ask 2026-12-12: Hermes rides the gateway's codex OAuth connection
-    # (ChatGPT subscription, dashboard-seeded). codex/ is the connection prefix
-    # the gateway routes on - bare "gpt-6.2-sol" misroutes to the openai API-key
-    # connection (omniroute.nix header). Context/output/effort facts come from
-    # the model-catalog row (500k window), and every other gateway model stays
-    # switchable via /model (discover_models) with its catalogue window pinned.
-    model = "codex/gpt-6.2-sol";
+    # Default model = the module's futurelab/qwen3.8-flash-next (owner ask
+    # 2026-12-16, superseding the 2026-12-12 codex/gpt-6.2-sol pin: the codex
+    # pool's quota wall made Hermes idle for hours at a time; flash-next rides
+    # the API-key connection instead). Every gateway model - codex/gpt-6.2-sol
+    # included - stays switchable per chat via /model (discover_models) with its
+    # catalogue window pinned.
     # The agent's dev-loop (owner handoff 2026-12-12): it builds Flask/web apps
     # as uid hermes and must curl them end-to-end; every non-allowlisted
     # 127.0.0.1 port died REJECT icmp-port-unreachable from the private-range

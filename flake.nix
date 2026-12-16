@@ -50,8 +50,10 @@
     # with `nix flake update hermes-agent` (take whatever THEIR flake.lock locks).
     # Pin the upstream parent of the former fork to keep the runtime and Nix
     # module unchanged apart from its downstream package-manager warning suppression.
+    # Bumped to main@442afe9d (2026-12-16, owner ask: newest version) - their
+    # flake.lock still locks the same nixpkgs 02c087f3f, so the override stays.
     hermes-agent = {
-      url = "github:NousResearch/hermes-agent/4ad61cee29316e21e03c4585bb4ececfa52385fe";
+      url = "github:NousResearch/hermes-agent/442afe9d70fbc069a830e6c4bb652530dbf833c7";
       inputs.nixpkgs.url = "github:NixOS/nixpkgs/02c087f3fe673c9e317f206a627cb6b910336dbe";
     };
     # gpu-unlock (tensor-core throttle removal) as of 2026-10-28 only carries Nix packaging in

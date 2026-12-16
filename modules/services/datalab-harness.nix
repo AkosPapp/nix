@@ -125,6 +125,26 @@
     exec ${pkgs.openssh}/bin/ssh "$@"
   '';
 
+  # hcBootstrap (owner ask 2026-12-16): prefix the remote tmux command with the
+  # herdr-core bootstrap, delivered through the SAME pinned ssh (base64 of the
+  # script baked at build time - datalab needs no public installer endpoint and
+  # no second trust path). It installs the pinned static hc into ~/.local/bin,
+  # arms the session-idle watchdog (core dies when the user's last terminal/agent
+  # session dies, per the TU no-outliving constraint), and drops the herdr-core
+  # skill into ~/.omp/agent/skills so datalab's omp agents can spawn subagents.
+  # Runs once per tmux-session CREATION (a re-attach skips it); the script is
+  # idempotent and the hc wrapper re-arms the watchdog on every call anyway.
+  # Two sq() levels: the inner one quotes the script as printf's argument, the
+  # outer one (in remoteCmdFor) quotes the whole command for the remote tmux.
+  # The script MUST sit inside '...' - unquoted it starts as a `#` comment and
+  # silently feeds sh nothing (caught by a byte-exact round-trip test 2026-12-16).
+  # No base64: builtins.base64Encode is not in this nix (2.35), and a
+  # runCommand to encode at eval time would force a build on every hp eval.
+  bootPrefix =
+    if cfg.hcBootstrap.enable
+    then "printf '%s' '" + sq (builtins.readFile cfg.hcBootstrap.script) + "' | sh; "
+    else "";
+
   # name -> the REMOTE command string the pinned ssh runs (its own nested quote for the
   # remote tmux's shell word). Kept per-name so runtime never assembles quotes: the
   # literal lands in the wrapper's case arms and is handed to ssh as ONE argv element
@@ -143,7 +163,7 @@
   # + a Traefik subdomain under `datalab.hp` (see the web-tunnel block in the config).
   webHarnesses = lib.filterAttrs (_: hc: hc.port != null) cfg.harness;
 
-  remoteCmdFor = name: cmd: "exec tmux new -As harness-${name} '${lib.replaceStrings ["'"] ["'\\''"] cmd}'";
+  remoteCmdFor = name: cmd: "exec tmux new -As harness-${name} '${sq (bootPrefix + cmd)}'";
 
   # Nix-time single-quote escape for embedding strings into the wrapper's quoted arms.
   sq = s: lib.replaceStrings ["'"] ["'\\''"] s;
@@ -447,6 +467,29 @@ in {
         one remote tmux session each. Names must match hc's terminal-name charset
         (a-z 0-9 - _, <= 29 chars so the dl- prefix fits hc's 32-byte cap).
       '';
+    };
+
+    hcBootstrap = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Prefix every NON-empty harness's remote tmux command with the herdr-core
+          bootstrap (owner ask 2026-12-16): installs the pinned static hc binary,
+          arms the session-idle watchdog that stops the core when this user's last
+          terminal AND tmux session die (the TU no-outliving constraint), and lays
+          down the herdr-core skill for omp at ~/.omp/agent/skills. The script is
+          shipped inline over the SAME pinned ssh (base64, hashed at build time);
+          datalab reaches no endpoint of ours. Harmless to disable for an existing
+          install (the hc wrapper keeps re-arming the watchdog).
+        '';
+      };
+
+      script = mkOption {
+        type = types.path;
+        default = ./datalab-hc-bootstrap.sh;
+        description = "The bootstrap script the harnesses deliver to datalab (version/sha pins live in its header).";
+      };
     };
 
     terminalAccess = {

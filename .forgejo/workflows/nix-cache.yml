@@ -161,9 +161,13 @@ jobs:
               builtins.concatStringsSep " " (
                 map (h: ".#nixosConfigurations.${h}.config.system.build.toplevel")
                   (builtins.attrNames flake.nixosConfigurations)
-                ++ (if flake.nixosConfigurations ? iso
-                    then [ ".#nixosConfigurations.iso.config.system.build.isoImage" ]
-                    else [ ])
+                # The ISO IMAGE is deliberately NOT built: run 5017 died ENOSPC
+                # (36x No space left on device) inside the job-container store,
+                # and the installer image dominates that closure (firmware + the
+                # full installer package set, ~88GB unpacked). The iso toplevel
+                # still builds. Re-add the isoImage target when the runner gets
+                # a bigger volume. (No apostrophes in this expr: it rides inside
+                # a bash single-quoted --expr argument.)
                 ++ map (h: ".#microvmConfigurations.${h}.config.system.build.toplevel")
                   (builtins.attrNames (flake.microvmConfigurations or {}))
                 ++ map (p: ".#packages.${sys}.${p}")
