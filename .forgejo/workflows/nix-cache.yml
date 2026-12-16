@@ -104,8 +104,14 @@ jobs:
             echo "NIX_CONFIG<<EOFNX"
             echo 'experimental-features = nix-command flakes'
             echo 'max-jobs = auto'
-            echo "substituters = $ATTIC_URL/$CACHE https://cache.nixos.org"
-            echo "trusted-public-keys = $ATTIC_PUBLIC_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+            # The SAME non-default substituters the fleet hosts run
+            # (profiles/global.nix: cachix + cuda modules; airlab-attic per host) -
+            # NIX_CONFIG replaces the image's list entirely, so every cache we
+            # actually depend on has to be listed here: attic first (our own
+            # builds + watch-store stream), then the CUDA binaries immich
+            # consumes, then nix-community, then the default.
+            echo "substituters = $ATTIC_URL/$CACHE https://cache.nixos-cuda.org https://nix-community.cachix.org https://cache.nixos.org"
+            echo "trusted-public-keys = $ATTIC_PUBLIC_KEY cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
             echo "netrc-file = $RUNNER_TEMP/netrc"
             # The private AkosPapp/gymlog flake input: nix's own github auth.
             if [ -n "${CI_GITHUB_TOKEN:-}" ]; then
