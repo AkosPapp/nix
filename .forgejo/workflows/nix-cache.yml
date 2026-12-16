@@ -155,15 +155,25 @@ jobs:
           # `nix store gc` for it. It rides as a best-effort overlay now: the
           # blocking per-target `attic push` below is the load-bearing uploader,
           # and the watcher is killed around every gc.
+          # Every kill is `|| true`: the runner executes steps under `set -e`
+          # (cf. run 5016), and watch-store DIES IMMEDIATELY in this container -
+          # run 5020's step aborted at the first stop_watch kill of the dead pid,
+          # right after the first target's push, no gc/df line ever printed.
+          # watch-store stays registered as the streaming overlay the owner asked
+          # for, but the per-target blocking push is the load-bearing uploader.
           watch_store() {
             "$ATTICBIN/bin/attic" watch-store "$CACHE" >> "$RUNNER_TEMP/watch.log" 2>&1 &
             watch_pid=$!
+            sleep 2
+            kill -0 "$watch_pid" 2>/dev/null \
+              && echo "watch-store alive" \
+              || echo "watch-store died at once (streaming off; per-target push covers uploads): $(tail -2 "$RUNNER_TEMP/watch.log" 2>/dev/null | tr '\n' ' ')"
           }
           stop_watch() {
-            kill "$watch_pid" 2>/dev/null
+            kill "$watch_pid" 2>/dev/null || true
             i=0
             while kill -0 "$watch_pid" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 5; i=$((i + 1)); done
-            kill -9 "$watch_pid" 2>/dev/null
+            kill -9 "$watch_pid" 2>/dev/null || true
           }
           # GC pins: `nix store gc` (the per-target disk reclaim below) deletes
           # anything unrooted - between invocations even the container image's
