@@ -69,18 +69,26 @@ jobs:
           # decrypts the rekeyed age file the same.
           SOPSBIN="$(nix build --no-link --print-out-paths $NIXFLAKES \
             github:NixOS/nixpkgs/nixos-26.11#sops)"
-          "$SOPSBIN/bin/sops" -d sops/secrets.yaml > "$RUNNER_TEMP/secrets.yaml"
-          chmod 600 "$RUNNER_TEMP/secrets.yaml"
-          # Pull just the two values this workflow needs into the job env.
+          # No awk/sed here: the nixos-unstable runner image is busybox-minimal and
+          # failed the first run (2026-12-16) with awk: command not found. sops'
+          # own --extract answers a path query directly; the JSON string quotes
+          # come off via shell expansion.
+          extract() {
+            raw="$("$SOPSBIN/bin/sops" -d --extract "$1" sops/secrets.yaml 2>/dev/null || true)"
+            raw="${raw#\"}"; raw="${raw%\"}"
+            printf '%s' "$raw"
+          }
+          ATTIC_TOKEN="$(extract '["attic"]["akos"]["token"]')"
+          CI_GITHUB_TOKEN="$(extract '["ci"]["github_token"]')"
+          test -n "$ATTIC_TOKEN" || { echo "attic/akos/token missing from sops"; exit 1; }
           {
-            echo "ATTIC_TOKEN=$(awk '/^attic:/{f=1} f&&/token:/{print $2; exit}' "$RUNNER_TEMP/secrets.yaml")"
-            echo "CI_GITHUB_TOKEN=$(awk '/^ci:/{f=1} f&&/github_token:/{print $2; exit}' "$RUNNER_TEMP/secrets.yaml")"
+            echo "ATTIC_TOKEN=$ATTIC_TOKEN"
+            echo "CI_GITHUB_TOKEN=$CI_GITHUB_TOKEN"
           } >> "$GITHUB_ENV"
 
       - name: configure nix (cache substituter + private input)
         run: |
           set -eu
-          test -n "${ATTIC_TOKEN:-}" || { echo "attic/akos/token missing from sops"; exit 1; }
           # A fresh job container runs nix as root/trusted, so everything rides
           # NIX_CONFIG - no daemon config to edit.
           cat > "$RUNNER_TEMP/netrc" <<EOF
@@ -134,15 +142,17 @@ jobs:
           for t in $targets; do
             # Keep going: one broken target must not strand the cache push of the
             # paths already built. The job still fails at the end listing them.
-            if p="$(nix build --no-link --print-out-paths "$t" 2>&1)"; then
-              echo "$p" | grep '^/nix/store/' >> "$RUNNER_TEMP/out-paths"
+            # stdout of --print-out-paths IS the path list (no grep needed);
+            # stderr is per-target progress, kept only for the failing tail.
+            if nix build --no-link --print-out-paths "$t" >> "$RUNNER_TEMP/out-paths" 2> "$RUNNER_TEMP/nix-stderr"; then
+              :
             else
-              echo "::error::build failed: $t"; echo "$p" | tail -20
+              echo "::error::build failed: $t"; tail -20 "$RUNNER_TEMP/nix-stderr"
               failed="$failed $t"
             fi
           done
           sort -u "$RUNNER_TEMP/out-paths" -o "$RUNNER_TEMP/out-paths"
-          wc -l < "$RUNNER_TEMP/out-paths" | xargs echo "built paths:"
+          echo "built paths: $(wc -l < "$RUNNER_TEMP/out-paths")"
           [ -z "$failed" ] || { echo "failed targets:$failed"; exit 1; }
 
       - name: push to attic
