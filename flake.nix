@@ -82,7 +82,9 @@
     sops-nix,
     ...
   } @ inputs: let
-    nixos-version = builtins.elemAt (builtins.match "([0-9][0-9]\.[0-9][0-9]).*" inputs.nixpkgs.lib.version) 0;
+    # `\\.` not `\.`: the latter is an ill-defined Nix string escape (the warning
+    # the CI logs showed on every eval 2026-12-16; a future Nix makes it an error).
+    nixos-version = builtins.elemAt (builtins.match "([0-9][0-9]\\.[0-9][0-9]).*" inputs.nixpkgs.lib.version) 0;
 
     system = "x86_64-linux";
 
