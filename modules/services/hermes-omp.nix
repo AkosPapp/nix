@@ -12,9 +12,12 @@
 #                      paragraph below; render-config.py's header has the
 #                      proofs) - plus mnemopi injected so the account gets
 #                      the same memory SETUP as the laptop profile (a per-HOME
-#                      store: same brain-shape, not the same memories). models.yml
-#                      resolves its apiKey entries as env-var NAMES; a root-side
-#                      refresh unit writes those names + values into a 0600
+#                      store: same brain-shape, not the same memories). The
+#                      shared models.yml spells apiKey as a `!cat <sops mount>`
+#                      command value (omp.nix, 2026-12-16); the hermes uid cannot
+#                      read the sops mount, so the renderer rewrites those entries
+#                      back to env-var NAMES and a root-side refresh unit writes
+#                      the names + values into a 0600
 #                      keys.env under the hermes HOME (audit #7 doctrine: the
 #                      minted key files are 0600 root, so only root reads them;
 #                      the hermes uid gets its own copy of ITS identity -

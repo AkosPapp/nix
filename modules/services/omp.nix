@@ -10,18 +10,27 @@
 #   * The model catalogue file is models.yml (YAML wins; a models.json at the
 #     same location is migrated once on first run - this module never renders
 #     one, so no migration and no clobbering of a migrated pre-Nix file).
-#   * models.yml `apiKey` is FIRST treated as an environment-variable NAME
-#     (unset/empty falls back to the literal string as a token) - so the key
-#     lives in the wrapper's env under the bare name OMPI_<PROVIDER>_API_KEY,
-#     no $ sigil (that's pi's resolver), and never in the store. The OMPI_
-#     prefix keeps the names clear of the generic OMNIROUTE_API_KEY the pi
-#     wrapper exports in the same login session.
+#   * models.yml `apiKey` is an omp "command config" value (`!cat <path>`),
+#     resolved by omp's own shell-command resolver against the sops-nix mount,
+#     and never in the store. This replaced the env-name spelling OMPI_<PROVIDER>
+#     _API_KEY on 2026-12-16: Herdr-core's agent restore replays the resolved
+#     foreground argv (bun .../cli.js --restore), bypassing the package wrapper
+#     and every env export in it, so omp launched with no keys and sent the
+#     literal env name as its bearer token -> 401 Authentication Required
+#     (measured on legion5 2026-12-16). The wrapper still exports the old
+#     OMPI_* names for compatibility with fleet scripts/environments; omp
+#     itself no longer needs them. (The OMPI_ prefix keeps the names clear of
+#     the generic OMNIROUTE_API_KEY the pi wrapper exports in the same login
+#     session; no $ sigil - that is pi's resolver.)
 #   * Discovery is BUILT IN (`discovery.type: openai-models-list` reads
 #     {baseUrl}/v1/models) - the pi-models-discovery extension is a pi-only
 #     piece and is not configured here.
 #   * The default model is pinned through the settings LAYER OVERLAY file
 #     (/etc/omp/config.yml -> modelRoles.default) handed to omp via
-#     PI_CONFIG_FILES. An overlay outranks the user's global config.yml but
+#     PI_CONFIG_FILES (also exported in environment.variables, same Herdr
+#     resume reason as above) plus a render-time sops template carrying the
+#     mnemopi embedding key when omnirouteMemory is on. An overlay outranks the
+#     user's global config.yml but
 #     yields to runtime/CLI flags (docs/config-usage.md precedence), so `omp
 #     --model` and /model still win; without a pin omp picks "first available
 #     model with a valid key" (the very accident documented in pi.nix).
@@ -282,7 +291,14 @@
       pname: p:
         {
           baseUrl = p.baseUrl;
-          apiKey = "OMPI_${lib.toUpper pname}_API_KEY";
+          # An omp command config value read straight from the sops mount, not
+          # an env name: Herdr-resumed agent processes bypass the wrapper's env
+          # (see the header's 2026-12-16 note). Keyless providers keep the
+          # historical env-name spelling.
+          apiKey =
+            if p.apiKeySecret != null
+            then "!cat ${lib.escapeShellArg config.sops.secrets.${p.apiKeySecret}.path}"
+            else "OMPI_${lib.toUpper pname}_API_KEY";
           api = p.api;
         }
         // lib.optionalAttrs (p.models != {}) {
@@ -1210,6 +1226,16 @@
     }) (lib.attrNames cfg.effectiveFleetSkills)
   );
 
+  # PI_CONFIG_FILES is also exported globally in environment.variables below:
+  # Herdr's resume path runs the resolved bun argv directly, bypassing the
+  # wrapper, so the wrapper-only export never reached restored agent panes.
+  # The mnemopi overlay is a render-time sops template (secretOwner-readable)
+  # because mnemopi's embeddingApiKey resolver has no !command support - only
+  # the env fallback used to carry the key, and that env is lost on resume.
+  piConfigFiles =
+    "/etc/omp/config.yml"
+    + lib.optionalString cfg.omnirouteMemory.enable ":${config.sops.templates."omp-mnemopi.yml".path}";
+
   ompWrapper = pkgs.writeShellScriptBin "omp" ''
     export NODE_EXTRA_CA_CERTS="''${NODE_EXTRA_CA_CERTS:-${caBundle}}"
     ${lib.concatMapStringsSep "\n" (
@@ -1221,7 +1247,7 @@
     ${lib.optionalString cfg.omnirouteMemory.enable ''
       export MNEMOPI_EMBEDDING_API_KEY="$OMPI_OMNIROUTE_API_KEY"
     ''}
-    export PI_CONFIG_FILES=/etc/omp/config.yml
+    export PI_CONFIG_FILES=${lib.escapeShellArg piConfigFiles}
     export PATH="${pkgs-unstable.nodejs}/bin:''${PATH}"
     exec ${cfg.package}/bin/omp "$@"
   '';
@@ -1238,7 +1264,7 @@
         type = types.nullOr types.str;
         default = null;
         example = "omniroute_api_key";
-        description = "Name in sops.secrets mounted and exported as OMPI_<PROVIDER>_API_KEY by the omp wrapper; null = keyless provider (local servers).";
+        description = "Name in sops.secrets mounted and referenced by models.yml as a `!cat` command config value (also exported as OMPI_<PROVIDER>_API_KEY by the omp wrapper for compatibility); null = keyless provider (local servers).";
       };
 
       api = mkOption {
@@ -1820,9 +1846,30 @@ in {
       # On 2026-12-15 a Herdr pane ran omp without the fleet wrapper's
       # environment. Give new login sessions the fleet CA for Bun too.
       environment.variables.NODE_EXTRA_CA_CERTS = lib.mkDefault caBundle;
+      # Same reason (2026-12-16): Herdr-core's agent resume replays the
+      # resolved store-binary argv, so the wrapper's PI_CONFIG_FILES export is
+      # absent in restored panes; the global env restores the settings overlay.
+      environment.variables.PI_CONFIG_FILES = piConfigFiles;
+
+      # The mnemopi embedding key cannot be a !command config value (g7r() only
+      # resolves env names/literals), so hand omp a secretOwner-readable
+      # overlay fragment rendered from sops at activation. It merges deep into
+      # the static /etc/omp/config.yml overlay; never in the store. This is
+      # only referenced from the global PI_CONFIG_FILES above when
+      # omnirouteMemory is enabled.
+      sops.templates."omp-mnemopi.yml" = lib.mkIf cfg.omnirouteMemory.enable {
+        owner = cfg.secretOwner;
+        group = cfg.secretGroup;
+        mode = "0400";
+        content = ''
+          mnemopi:
+            embeddingApiKey: ${config.sops.placeholder."${cfg.providers.omniroute.apiKeySecret}"}
+        '';
+      };
 
       # Keyless catalogue + settings overlay, world-readable under /etc: they
-      # name secret PATHS and env-var NAMES, never secrets.
+      # name secret PATHS (`!cat` command config values) and env-var NAMES,
+      # never secrets.
       environment.etc."omp/models.yml".text = lib.generators.toYAML {} {providers = providersYaml;};
       environment.etc."omp/config.yml".text = lib.generators.toYAML {} overlayYaml;
       # The codex-quota-gate extension (its source, next to this module, is the

@@ -76,6 +76,7 @@
  * recovered by then. A few quick retries, then give up — a PERSISTENT refusal
  * is a real entitlement change and must surface loudly.
  */
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { BroadcastChannel } from "node:worker_threads";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
@@ -168,16 +169,44 @@ function loadEndpoint(): Endpoint | null {
 		} catch {
 			/* not JSON; regex below */
 		}
-		baseUrl ||= text.match(/baseUrl:\s*["']?([^"'\s,]+)/)?.[1];
-		apiKey ||= text.match(/apiKey:\s*["']?([^"'\s,]+)/)?.[1];
+		const yamlScalar = (key: string): string | undefined => {
+			const m = text.match(new RegExp(`^\\s*${key}:\\s*(.*)$`, "m"));
+			if (!m) return undefined;
+			let value = m[1].trim();
+			if (
+				(value.startsWith('"') && value.endsWith('"')) ||
+				(value.startsWith("'") && value.endsWith("'"))
+			) {
+				value = value.slice(1, -1);
+			} else {
+				value = value.split(/\s+#/)[0].trim();
+			}
+			return value || undefined;
+		};
+		baseUrl ||= yamlScalar("baseUrl");
+		apiKey ||= yamlScalar("apiKey");
 	}
 	if (!baseUrl || !apiKey) return null;
-	// The fleet's models.yml spells `apiKey` as an ENV VAR NAME (the same
-	// resolve-env-first fallback omp's own provider loader applies, this
-	// module's header). The nix wrapper exports OMPI_OMNIROUTE_API_KEY, so a
-	// deployed box resolves here; a box with a literal sk- value (the raw
-	// render used on devcontainers) passes through unchanged.
-	if (!apiKey.startsWith("sk-")) apiKey = process.env[apiKey] || apiKey;
+	// The fleet's models.yml now spells `apiKey` as an omp command config value
+	// (`!cat <secret path>`), the same resolver omp's own provider loader uses
+	// (command first, output trimmed, 10s timeout). Older/deployed configs may
+	// still carry an ENV VAR NAME (resolved env-first like omp) or a literal sk-
+	// value; both keep working. Running the command also covers Herdr-resumed
+	// omp processes that bypassed the wrapper's env exports (2026-12-16).
+	if (apiKey.startsWith("!")) {
+		try {
+			apiKey = execFileSync("/bin/sh", ["-c", apiKey.slice(1).trim()], {
+				encoding: "utf8",
+				timeout: 10_000,
+				stdio: ["ignore", "pipe", "ignore"],
+			}).trim();
+		} catch {
+			apiKey = "";
+		}
+		if (!apiKey) return null;
+	} else if (!apiKey.startsWith("sk-")) {
+		apiKey = process.env[apiKey] || apiKey;
+	}
 	const root = baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "");
 	return { statusUrl: `${root}/v1/me/status`, omUsageUrl: `${root}/api/usage/om-usage?format=json`, apiKey };
 }

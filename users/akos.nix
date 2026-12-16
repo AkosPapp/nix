@@ -114,8 +114,9 @@
       # rationale comments).
       # oh-my-pi (pi's fork, `omp`): the same gateway pair through ITS native
       # models.yml - built-in discovery replaces pi's extension (openai-models-list
-      # reads omniroute's /v1/models), keys stay out of the store the same way
-      # (OMPI_<NAME>_API_KEY env exports by the module's omp wrapper), and the
+      # reads omniroute's /v1/models), keys stay out of the store (models.yml's
+      # `!cat <sops mount>` apiKey command values, resolved by omp itself so
+      # Herdr-resumed sessions keep working), and the
       # default model is pinned through a PI_CONFIG_FILES settings overlay so
       # omp does not boot on "first model with a valid key" (pi.nix doctrine).
       # The default is the module's gateway-route pin (omniroute/futurelab/

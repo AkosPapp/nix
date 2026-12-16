@@ -38,7 +38,15 @@ def main() -> None:
 
     with open(models_src) as f:
         models = yaml.safe_load(f) or {}
-    omniroute = (models.get("providers") or {}).get("omniroute")
+    providers = models.get("providers") or {}
+    for pname, provider in providers.items():
+        if not isinstance(provider, dict):
+            continue
+        # The shared catalogue's apiKey is a `!cat <sops mount>` command value;
+        # the hermes uid cannot read root/secretOwner-only sops mounts, so point
+        # it back at the env-name spelling its 0600 keys.env supplies.
+        provider["apiKey"] = f"OMPI_{pname.upper()}_API_KEY"
+    omniroute = providers.get("omniroute")
     if isinstance(omniroute, dict):
         omniroute["baseUrl"] = gateway_base
     with open(out_models, "w") as f:
