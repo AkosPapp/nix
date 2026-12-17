@@ -195,6 +195,12 @@ jobs:
           # matters because legion5's closure alone is ~74GiB measured (nix
           # path-info 2026-12-16) - it only fits if the base is lean.
           echo "before sweep gc:"; df -h / | tail -1
+          # Run 5030: deleting 127 stale docker roots freed only 2G of the 63G
+          # base, and 63G + legion5's ~74GiB closure > the 126G volume, so
+          # legion5 ENOSPC'd again (27x) - deterministic capacity. WHO roots the
+          # base? gc's own dry-run answers exactly that:
+          nix-store --gc --print-roots 2>/dev/null | sort | uniq -c | sort -rn | head -12 || true
+          du -sh /nix/var/nix/profiles/* 2>/dev/null | head -6 || true
           # /nix/var/nix lives INSIDE the persistent volume, so the pid files of
           # daemons from PREVIOUS runs survive there as stale temproots, rooting
           # every path those dead daemons held ("active" during their builds -
@@ -205,26 +211,15 @@ jobs:
             pid=${f##*/}
             kill -0 "$pid" 2>/dev/null || rm -f "$f"
           done
-          # Stale DOCKER bind roots: dockerd roots every store path it bind-
-          # mounts into a container under /nix/var/nix/gcroots/docker, and only
-          # un-roots on `docker rm`. Runs killed by ENOSPC left exited
-          # containers, so those roots survive in the persistent volume pinning
-          # each dead run's whole closure - the ~63G base no gc could free
-          # (root dir observed in 5028's trace). Delete roots older than 24h
-          # whose target is NOT bind-mounted into THIS container (mountinfo):
-          # fresh roots belong to live jobs (created at container start), and
-          # this job's own paths are mountinfo-matched.
-          # NO awk, NO GNU-isms: the lix image is busybox-flavoured (run 5029:
-          # exit 127 on awk before the sweep even ran). -mtime +0 is the
-          # busybox-portable "older than 24h"; cut/grep -qxF/readlink exist.
-          cut -d' ' -f5 /proc/self/mountinfo | sort -u > "$RUNNER_TEMP/mymounts"
-          find /nix/var/nix/gcroots/docker -maxdepth 1 -type l -mtime +0 \
-            -print > "$RUNNER_TEMP/oldroots" 2>/dev/null || true
-          echo "docker gcroots older than 24h: $(wc -l < "$RUNNER_TEMP/oldroots")"
-          while IFS= read -r link; do
-            target="$(readlink "$link" 2>/dev/null)" || continue
-            grep -qxF "$target" "$RUNNER_TEMP/mymounts" || rm -f "$link"
-          done < "$RUNNER_TEMP/oldroots"
+          # DOCKER gcroots are PRINTED, never deleted: the volume inspect shows
+          # the "nix" volume is a BIND MOUNT of the runner host's real /nix
+          # (device=/nix, type=none), so those roots belong to the HOST and its
+          # other live containers - deleting them here could gc paths out from
+          # under somebody else's running job. Run 5030 proved it pointless
+          # anyway: pruning 127 stale ones freed ~2G of the 63G base. The base
+          # is the host's own store; growing/cleaning IT is the runner-owner's
+          # step (nix-collect-garbage -d on robo4you-01, or a bigger volume).
+          ls /nix/var/nix/gcroots/docker 2>/dev/null | wc -l || true
           nix store gc 2>&1 | tail -2 || true
           echo "after sweep gc:"; df -h / | tail -1
           # What roots the immovable base, and what fills it (runner-owner
