@@ -205,6 +205,23 @@ jobs:
             pid=${f##*/}
             kill -0 "$pid" 2>/dev/null || rm -f "$f"
           done
+          # Stale DOCKER bind roots: dockerd roots every store path it bind-
+          # mounts into a container under /nix/var/nix/gcroots/docker, and only
+          # un-roots on `docker rm`. Runs killed by ENOSPC left exited
+          # containers, so those roots survive in the persistent volume pinning
+          # each dead run's whole closure - the ~63G base no gc could free
+          # (root dir observed in 5028's trace). Delete roots older than 24h
+          # whose target is NOT bind-mounted into THIS container (mountinfo):
+          # fresh roots belong to live jobs (created at container start), and
+          # this job's own paths are mountinfo-matched.
+          STALE_REF=$(( $(date +%s) - 86400 ))
+          awk '{print $5}' /proc/self/mountinfo | sort -u > "$RUNNER_TEMP/mymounts"
+          find /nix/var/nix/gcroots/docker -maxdepth 1 -type l ! -newermt "@$STALE_REF" \
+            -printf '%p\t%l\n' > "$RUNNER_TEMP/oldroots" 2>/dev/null || true
+          echo "docker gcroots older than 24h: $(wc -l < "$RUNNER_TEMP/oldroots")"
+          awk 'NR==FNR{m[$0]=1;next}{split($0,a,"\t"); if(!(a[2] in m)) print a[1]}' \
+            "$RUNNER_TEMP/mymounts" "$RUNNER_TEMP/oldroots" \
+            | xargs -r rm -f || true
           nix store gc 2>&1 | tail -2 || true
           echo "after sweep gc:"; df -h / | tail -1
           # What roots the immovable base, and what fills it (runner-owner
