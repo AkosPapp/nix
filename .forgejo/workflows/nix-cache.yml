@@ -210,12 +210,17 @@ jobs:
           # What roots the immovable base, and what fills it (runner-owner
           # triage: runs 5017-5023 all show a ~63G used base that sweep gc
           # cannot free, and legion5's closure alone is ~74GiB).
+          # All `|| true`: act runs steps with `set -e -o pipefail` (run 5028,
+          # exit 141: find|head died of SIGPIPE when head closed the pipe).
           echo "--- gc roots outside ci-pins:"
-          find /nix/var/nix/gcroots -type l ! -path "*/ci-pins/*" 2>/dev/null | head -20
+          find /nix/var/nix/gcroots -type l ! -path "*/ci-pins/*" 2>/dev/null | head -40 || true
+          echo "--- gcroots/docker count (previous containers' bind roots):"
+          ls /nix/var/nix/gcroots/docker 2>/dev/null | wc -l || true
           echo "--- profile/temproots counts:"
-          ls /nix/var/nix/profiles 2>/dev/null | wc -l; ls /nix/var/nix/temproots 2>/dev/null | wc -l
+          ls /nix/var/nix/profiles 2>/dev/null | wc -l || true
+          ls /nix/var/nix/temproots 2>/dev/null | wc -l || true
           echo "--- biggest store paths:"
-          du -sm /nix/store/* 2>/dev/null | sort -rn | head -8
+          du -sm /nix/store/* 2>/dev/null | sort -rn | head -8 || true
           # Flake input archives are UNROOTED store paths: the per-target gc
           # deletes them and the container has no fetcher cache, so the next
           # eval re-hits api.github.com - run 5022 died exactly there (HTTP 429
