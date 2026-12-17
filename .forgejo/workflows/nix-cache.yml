@@ -214,14 +214,17 @@ jobs:
           # whose target is NOT bind-mounted into THIS container (mountinfo):
           # fresh roots belong to live jobs (created at container start), and
           # this job's own paths are mountinfo-matched.
-          STALE_REF=$(( $(date +%s) - 86400 ))
-          awk '{print $5}' /proc/self/mountinfo | sort -u > "$RUNNER_TEMP/mymounts"
-          find /nix/var/nix/gcroots/docker -maxdepth 1 -type l ! -newermt "@$STALE_REF" \
-            -printf '%p\t%l\n' > "$RUNNER_TEMP/oldroots" 2>/dev/null || true
+          # NO awk, NO GNU-isms: the lix image is busybox-flavoured (run 5029:
+          # exit 127 on awk before the sweep even ran). -mtime +0 is the
+          # busybox-portable "older than 24h"; cut/grep -qxF/readlink exist.
+          cut -d' ' -f5 /proc/self/mountinfo | sort -u > "$RUNNER_TEMP/mymounts"
+          find /nix/var/nix/gcroots/docker -maxdepth 1 -type l -mtime +0 \
+            -print > "$RUNNER_TEMP/oldroots" 2>/dev/null || true
           echo "docker gcroots older than 24h: $(wc -l < "$RUNNER_TEMP/oldroots")"
-          awk 'NR==FNR{m[$0]=1;next}{split($0,a,"\t"); if(!(a[2] in m)) print a[1]}' \
-            "$RUNNER_TEMP/mymounts" "$RUNNER_TEMP/oldroots" \
-            | xargs -r rm -f || true
+          while IFS= read -r link; do
+            target="$(readlink "$link" 2>/dev/null)" || continue
+            grep -qxF "$target" "$RUNNER_TEMP/mymounts" || rm -f "$link"
+          done < "$RUNNER_TEMP/oldroots"
           nix store gc 2>&1 | tail -2 || true
           echo "after sweep gc:"; df -h / | tail -1
           # What roots the immovable base, and what fills it (runner-owner
