@@ -118,8 +118,13 @@ jobs:
             echo "trusted-public-keys = $ATTIC_PUBLIC_KEY cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
             echo "netrc-file = $RUNNER_TEMP/netrc"
             # The private AkosPapp/gymlog flake input: nix's own github auth.
+            # access-tokens matches PER HOST: nix's github fetcher hits
+            # api.github.com (ref resolution + API tarball endpoint), not just
+            # github.com - run 5022's anonymous fetch there drew HTTP 429 on
+            # the hermes-agent tarball (the 60/hr unauthenticated quota). List
+            # all three hosts the fetcher actually uses.
             if [ -n "${CI_GITHUB_TOKEN:-}" ]; then
-              echo "access-tokens = github.com=$CI_GITHUB_TOKEN"
+              echo "access-tokens = github.com=$CI_GITHUB_TOKEN api.github.com=$CI_GITHUB_TOKEN codeload.github.com=$CI_GITHUB_TOKEN"
             fi
             echo 'EOFNX'
           } >> "$GITHUB_ENV"
@@ -192,6 +197,20 @@ jobs:
           echo "before sweep gc:"; df -h / | tail -1
           nix store gc 2>&1 | tail -2 || true
           echo "after sweep gc:"; df -h / | tail -1
+          # Flake input archives are UNROOTED store paths: the per-target gc
+          # deletes them and the container has no fetcher cache, so the next
+          # eval re-hits api.github.com - run 5022 died exactly there (HTTP 429
+          # on the hermes-agent tarball, mid-loop, after hp had already built
+          # with that same input). Pin every *-source store path against gc.
+          # Forcing the fetch once up front makes the pin list complete.
+          nix eval --impure --raw $NIXFLAKES .#packages.x86_64-linux.tailscale-policy-bundle.drvPath >/dev/null \
+            || echo "::warning::input pre-fetch failed; builds will fetch lazily"
+          pin_inputs() {
+            find /nix/store -maxdepth 1 -name '*-source' -type d \
+              | while read -r p; do ln -sfn "$p" "$PIN/input-$(basename "$p" | cut -c1-9)"; done
+          }
+          pin_inputs
+          echo "input archives pinned: $(ls "$PIN" | wc -l)"
           watch_store
           # Targets, derived from the flake so a new host/package/check needs no
           # workflow edit: every machine system (hp/akos01/legion5/iso toplevels
@@ -264,6 +283,10 @@ jobs:
             # disk step (paths are already on attic at this point).
             stop_watch
             nix store gc 2>&1 | tail -3 || true
+            # Re-pin every pass: flake input archives fetch LAZILY mid-build
+            # (5022: the hermes-agent tarball only downloaded during legion5),
+            # so each loop's fresh additions must be guarded before the next gc.
+            pin_inputs
             watch_store
             df -h / /nix/store /tmp | tail -4
             # Run 5019: legion5 died ENOSPC at 52% used - a full fs cannot do
