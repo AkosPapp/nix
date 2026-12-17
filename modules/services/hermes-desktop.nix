@@ -548,12 +548,13 @@ in {
         Group = hermes.group;
         # -localhost: RFB on loopback ONLY (the sole client is websockify).
         # -shared: a second viewer tab never forks the display.
-        ExecStart = ''          ${pkgs.x11vnc}/bin/x11vnc \
-                    -display :${toString cfg.display} \
-                    -rfbport ${toString config.PORTS.hermesVnc} \
-                    -localhost \
-                    -passwdfile ${config.sops.secrets.${cfg.vncPasswordSecret}.path} \
-                    -forever -shared -noxdamage -quiet'';
+        ExecStart = ''
+          ${pkgs.x11vnc}/bin/x11vnc \
+          -display :${toString cfg.display} \
+          -rfbport ${toString config.PORTS.hermesVnc} \
+          -localhost \
+          -passwdfile ${config.sops.secrets.${cfg.vncPasswordSecret}.path} \
+          -forever -shared -noxdamage -quiet'';
         Restart = "always";
         RestartSec = "5s";
         PrivateTmp = true;
@@ -594,10 +595,11 @@ in {
         # an idle-exit would also take the WEB SERVER down with the proxy -
         # the vnc.html page must be reachable even at 3am with nobody
         # connected.
-        ExecStart = ''          ${novncLauncher}/bin/novnc \
-                    --listen 127.0.0.1:${toString config.PORTS.hermesNovnc} \
-                    --vnc 127.0.0.1:${toString config.PORTS.hermesVnc} \
-                    --heartbeat 15'';
+        ExecStart = ''
+          ${novncLauncher}/bin/novnc \
+          --listen 127.0.0.1:${toString config.PORTS.hermesNovnc} \
+          --vnc 127.0.0.1:${toString config.PORTS.hermesVnc} \
+          --heartbeat 15'';
         Restart = "always";
         RestartSec = "5s";
         PrivateTmp = true;
@@ -674,13 +676,14 @@ in {
           # enter via an override when a site blocks HeadlessChrome UA
           # signatures, and the wrapper's PLAYWRIGHT_MCP_BROWSER=chromium
           # default already selects it.
-          ExecStart = ''            ${cfg.playwrightPackage}/bin/playwright-mcp \
-                        --user-data-dir ${hermesHome}/desktop/playwright-profile \
-                        --caps vision,pdf \
-                        --shared-browser-context \
-                        --output-dir ${hermesHome}/desktop \
-                        --host 127.0.0.1 --port ${toString config.PORTS.hermesPlaywright} \
-                        ${lib.escapeShellArgs cfg.extraArgs}'';
+          ExecStart = ''
+            ${cfg.playwrightPackage}/bin/playwright-mcp \
+            --user-data-dir ${hermesHome}/desktop/playwright-profile \
+            --caps vision,pdf \
+            --shared-browser-context \
+            --output-dir ${hermesHome}/desktop \
+            --host 127.0.0.1 --port ${toString config.PORTS.hermesPlaywright} \
+            ${lib.escapeShellArgs cfg.extraArgs}'';
           Restart = "always";
           RestartSec = "10s";
           ReadWritePaths = ["/run/hermes-desktop"];

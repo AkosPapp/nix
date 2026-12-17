@@ -195,8 +195,27 @@ jobs:
           # matters because legion5's closure alone is ~74GiB measured (nix
           # path-info 2026-12-16) - it only fits if the base is lean.
           echo "before sweep gc:"; df -h / | tail -1
+          # /nix/var/nix lives INSIDE the persistent volume, so the pid files of
+          # daemons from PREVIOUS runs survive there as stale temproots, rooting
+          # every path those dead daemons held ("active" during their builds -
+          # i.e. exactly the ~63G base no gc could free in runs 5019-5023).
+          # Drop the ones whose pid is not alive; this run's daemon keeps its own.
+          for f in /nix/var/nix/temproots/*; do
+            [ -e "$f" ] || continue
+            pid=${f##*/}
+            kill -0 "$pid" 2>/dev/null || rm -f "$f"
+          done
           nix store gc 2>&1 | tail -2 || true
           echo "after sweep gc:"; df -h / | tail -1
+          # What roots the immovable base, and what fills it (runner-owner
+          # triage: runs 5017-5023 all show a ~63G used base that sweep gc
+          # cannot free, and legion5's closure alone is ~74GiB).
+          echo "--- gc roots outside ci-pins:"
+          find /nix/var/nix/gcroots -type l ! -path "*/ci-pins/*" 2>/dev/null | head -20
+          echo "--- profile/temproots counts:"
+          ls /nix/var/nix/profiles 2>/dev/null | wc -l; ls /nix/var/nix/temproots 2>/dev/null | wc -l
+          echo "--- biggest store paths:"
+          du -sm /nix/store/* 2>/dev/null | sort -rn | head -8
           # Flake input archives are UNROOTED store paths: the per-target gc
           # deletes them and the container has no fetcher cache, so the next
           # eval re-hits api.github.com - run 5022 died exactly there (HTTP 429
