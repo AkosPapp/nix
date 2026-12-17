@@ -184,6 +184,14 @@ jobs:
           ln -sfn "$ATTICBIN" "$PIN/attic"
           NIXBIN="$(readlink -f "$(command -v nix)")"
           ln -sfn "${NIXBIN%/*/*}" "$PIN/nix"
+          # Sweeping gc BEFORE the loop: the container's store volume persists
+          # across runs (df identical at 63G used through runs 5019-5021), and
+          # runs 5017+ left unrooted paths no gc ever removed. Free capacity
+          # matters because legion5's closure alone is ~74GiB measured (nix
+          # path-info 2026-12-16) - it only fits if the base is lean.
+          echo "before sweep gc:"; df -h / | tail -1
+          nix store gc 2>&1 | tail -2 || true
+          echo "after sweep gc:"; df -h / | tail -1
           watch_store
           # Targets, derived from the flake so a new host/package/check needs no
           # workflow edit: every machine system (hp/akos01/legion5/iso toplevels
