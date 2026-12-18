@@ -566,6 +566,68 @@
           }
         }
   '';
+  # 2026-12-17 hp: a missing wt0 killed BOTH AF_PACKET taps every ~107s.
+  # Keep the configured scope, but select only live devices at runtime - never
+  # permanently narrow to the startup set, or a returning VPN is forgotten. Poll their
+  # ifindices too: deleting/recreating a VPN under the same name needs a fresh socket.
+  # One supervisor + engine stays inside the existing unit and resource budget.
+  tapRunner = pkgs.writeShellScript "suricata-taps" ''
+    set -eu
+    taps=(${lib.escapeShellArgs cfg.taps})
+    pid=
+    previous=initial
+    capture_set() {
+      local tap index flags
+      for tap in "''${taps[@]}"; do
+        if read -r index 2>/dev/null < "/sys/class/net/$tap/ifindex" &&
+           read -r flags 2>/dev/null < "/sys/class/net/$tap/flags" &&
+           (( flags & 1 )); then
+          printf '%s:%s\n' "$tap" "$index"
+        fi
+      done
+      return 0
+    }
+    stop_capture() {
+      if [[ -n "$pid" ]]; then
+        kill -TERM "$pid" 2>/dev/null || true
+        # A device removed during AF_PACKET initialization can wedge shutdown.
+        # Bound only teardown; never let a dead VPN hold the surviving tap hostage.
+        ${pkgs.coreutils}/bin/timeout 5 ${pkgs.coreutils}/bin/tail --pid="$pid" -f /dev/null ||
+          kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" || true
+        pid=
+      fi
+    }
+    trap stop_capture EXIT
+    trap 'exit 0' TERM INT
+    while true; do
+      current=$(capture_set)
+      if [[ "$current" != "$previous" ]]; then
+        stop_capture
+        args=()
+        while IFS= read -r identity; do
+          [[ -z "$identity" ]] || args+=("--af-packet=''${identity%:*}")
+        done <<< "$current"
+        if (( ''${#args[@]} )); then
+          echo "Suricata capture interfaces (name:ifindex): $current"
+          ${pkgs.suricata}/bin/suricata -c /etc/suricata/suricata.yaml "''${args[@]}" &
+          pid=$!
+        else
+          echo "Suricata waiting: no configured tap interface is up"
+        fi
+        previous=$current
+      fi
+      if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+        # An engine failure is still a unit failure, not a silently idle supervisor.
+        status=0
+        wait "$pid" || status=$?
+        pid=
+        (( status != 0 )) || status=1
+        exit "$status"
+      fi
+      ${pkgs.coreutils}/bin/sleep 2
+    done
+  '';
   # Shared yaml renderer for both suricata instances (the tailscale0 tap and the public
   # edge tap). Two render traps, each proven fatal by `suricata -T` on the built artifact
   # (2026-10-25 review #1): a %YAML directive MUST be followed by a `---` document-start
@@ -604,10 +666,10 @@
         HOME_NET: "[${concatStringsSep ", " homeNets}]"
         EXTERNAL_NET: "!$HOME_NET"
     default-log-dir: /var/log/${dir}
-    default-rule-path: /etc/suricata/${confDir}
-    classification-file: /etc/suricata/${confDir}/classification.config
-    reference-config-file: /etc/suricata/${confDir}/reference.config
-    threshold-file: /etc/suricata/${confDir}/threshold.config
+    default-rule-path: ${confDir}
+    classification-file: ${confDir}/classification.config
+    reference-config-file: ${confDir}/reference.config
+    threshold-file: ${confDir}/threshold.config
     # /run/<dir> arrives via the unit's RuntimeDirectory= (owned by the suricata user);
     # the tap keeps the historical /run/suricata/suricata.pid path, the edge instance
     # gets its own so the two engines never fight over a pidfile. unix-command is on for
@@ -779,6 +841,15 @@ in {
                   # The Alloy-minted suricata_* series expire (max_idle 5m) when an
                   # engine stops writing EVE stats: host down, unit down, or tap gone.
                   # 10m, not 5m, so the expiry grace can't flap the page.
+                  # The published series names are component-namespaced
+                  # `loki_process_custom_suricata_*` by the pinned alloy 1.22 exporter
+                  # (hub series API on akos01: 11 such __name__ values, zero bare ones;
+                  # the River block's `name = "suricata_..."` gains the
+                  # loki_process_custom_ prefix at /metrics). Bare suricata_* exprs
+                  # match an empty set - SuricataTapDown could never pair and
+                  # SuricataCaptureDrops never fired while akos01's tap bled ~2100
+                  # drops/h (measured 2026-12-17). Labels survive the prefix unchanged,
+                  # so the annotations still interpolate.
                   # 2026-11-26 hub merge: bare absent() could never fire for a quiet
                   # PEER (it only tests the hub's own store, and a dead peer's last
                   # pushed samples sit there for the retention period). Per-host form:
@@ -797,14 +868,14 @@ in {
                   # (`or` stays out: it has lower precedence than `unless`, and its
                   # bare result would drop the host label.)
                   - alert: SuricataTapDown
-                    expr: 'count by (host) (up{job="alloy"}) unless count by (host) (suricata_uptime_seconds)'
+                    expr: 'count by (host) (up{job="alloy"}) unless count by (host) (loki_process_custom_suricata_uptime_seconds)'
                     for: 10m
                     labels: { severity: warning }
                     annotations:
                       summary: "No suricata stats on {{ $labels.host }} - tap engine down or host silent"
-                      description: "suricata_uptime_seconds absent > 10m on a host whose Alloy is scraped. Check systemctl status suricata suricata-edge and journalctl -u suricata; alert history lives in Loki {job=~\"suricata.*\"}."
+                      description: "loki_process_custom_suricata_uptime_seconds absent > 10m on a host whose Alloy is scraped. Check systemctl status suricata suricata-edge and journalctl -u suricata; alert history lives in Loki {job=~\"suricata.*\"}."
                   - alert: SuricataCaptureDrops
-                    expr: increase(suricata_capture_kernel_drops_total[15m]) > 100
+                    expr: increase(loki_process_custom_suricata_capture_kernel_drops_total[15m]) > 100
                     for: 15m
                     labels: { severity: warning }
                     annotations:
@@ -834,6 +905,39 @@ in {
 
       (
         mkIf (cfg.enable && cfg.suricata.enable) {
+          # EVE file bound (2026-12-17, akos01): /var/log/suricata/eve.json grew
+          # 6 GB in 8 weeks with no rotation at all. copytruncate, not create+reopen:
+          # the engine (and the journald fallback tail) hold the fd open, and a truncate
+          # keeps both writing/reading fine. Honest cost: the Alloy EVE tailer reads by
+          # offset, and bytes written between its last read and the truncate are
+          # skipped - with a 500 MB trigger and a size-check every daily rotation run
+          # the gap is bounded and rare; alert history in Loki may miss a few lines, the
+          # on-disk ring (3 compressed generations) stays complete.
+          # Suricata's own reopen (rotate+kill -HUP) cannot work here: the tap
+          # writes eve.json with filetype: regular and no HUP-driven reopen between the
+          # engine and a same-path rename.
+          services.logrotate = {
+            enable = true;
+            settings =
+              lib.genAttrs (
+                ["/var/log/suricata/eve.json"]
+                ++ lib.optionals cfg.suricata.edge.enable ["/var/log/suricata-edge/eve.json"]
+              ) (
+                path: {
+                  # maxsize (not bare size): the nixpkgs timer runs logrotate hourly and
+                  # maxsize rotates on threshold alone, so the 500 MB cap actually bounds
+                  # a busy tap mid-day instead of waiting out the daily frequency.
+                  frequency = "daily";
+                  maxsize = "500M";
+                  rotate = 3;
+                  compress = true;
+                  delaycompress = true;
+                  copytruncate = true;
+                  missingok = true;
+                }
+              );
+          };
+
           # The structured shipping itself only exists while the Alloy fleet writer does
           # (modules/services/loki.nix); without a local Loki the journald fallback tail
           # unit below keeps EVE reachable via journalctl.
@@ -887,7 +991,7 @@ in {
           '';
           environment.etc."suricata/suricata.yaml".text = instanceYaml {
             dir = "suricata";
-            confDir = "suricata";
+            confDir = "/etc/suricata";
             homeNets = [tailnet4 tailnet6];
             taps =
               lib.imap0 (i: tap: {
@@ -926,10 +1030,9 @@ in {
               config.environment.etc."suricata/suricata.yaml".text
             ];
             serviceConfig = {
-              # Foreground; Restart=always because the tap legitimately may not exist yet
-              # (tailscale up later) - af-packet re-attaches when the tap appears. Bare
-              # --af-packet sniffs every interface the yaml block above lists.
-              ExecStart = "${pkgs.suricata}/bin/suricata -c /etc/suricata/suricata.yaml --af-packet";
+              # Explicit --af-packet=<device> arguments override the YAML device list;
+              # the supervisor reselects it when a VPN disappears or returns.
+              ExecStart = tapRunner;
               User = "suricata";
               DynamicUser = lib.mkForce false;
               Restart = "always";
@@ -1045,7 +1148,7 @@ in {
         '';
         environment.etc."suricata/edge/suricata.yaml".text = instanceYaml {
           dir = "suricata-edge";
-          confDir = "edge";
+          confDir = "/etc/suricata/edge";
           homeNets = ["127.0.0.0/8"];
           taps = [
             {

@@ -17,9 +17,11 @@
       src = pkgs.fetchFromGitHub {
         owner = "PPAPSONKA";
         repo = "dwm";
-        rev = "d0e8c140b7464f9be3ee28a8c720de72a9f7103f";
+        # 2026-12-17: fork head (was d0e8c14, 2024-04); builds against 26.11's
+        # dwm 6.8 derivation.
+        rev = "9562abdc3f0e631ab9cb2f448a333e28043b70cd";
 
-        sha256 = "sha256-ZQsEmi0+exI5to28gDQDj51s/KghgFrfFM9iEcA2Za4=";
+        sha256 = "sha256-53HNv5t6OAid9tS20lZkh4xQoFKVqiERyEQn+PLEDC0=";
       };
     };
     environment.systemPackages = with pkgs; [

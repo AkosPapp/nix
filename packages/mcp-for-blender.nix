@@ -22,7 +22,7 @@
 # live Blender), so doCheck is off.
 python3.pkgs.buildPythonApplication rec {
   pname = "mcp-for-blender";
-  version = "2.2.7";
+  version = "2.6.7";
   pyproject = true;
 
   src = fetchPypi {
@@ -31,7 +31,7 @@ python3.pkgs.buildPythonApplication rec {
     # mirror://pypi/<head>/<pname>/<pname>-<version>.tar.gz verbatim.
     pname = "mcp_for_blender";
     inherit version;
-    hash = "sha256-CPh7Vjyb4NjTKCtJ5pHhXE1VbCdpicS535jLDMnliM4=";
+    hash = "sha256-r7g5i8NuF9axFFk029wObNZKz10Mvzy5pLRRnV4ZwKs=";
   };
 
   build-system = with python3.pkgs; [
@@ -49,7 +49,7 @@ python3.pkgs.buildPythonApplication rec {
   meta = {
     description = "MCP server for Blender (relays tools to the Blender addon's socket)";
     homepage = "https://github.com/ahujasid/blender-mcp";
-    license = lib.licenses.mit;
+    license = lib.licenses.gpl3Plus;
     mainProgram = "mcp-for-blender";
   };
 }

@@ -1,6 +1,6 @@
 # The fleet's AGENT DEV SANDBOX (owner ask 2026-12-04): a SECOND Docker daemon,
-# a devcontainer flow pinned to it, and the RE/debug toolchain (gdb, ghidra,
-# ST-Link) wired into omp as MCP servers. Hermes also gets the tools on its
+# a devcontainer flow pinned to it, and the RE/debug toolchain (gdb, ST-Link)
+# wired into omp as MCP servers. Hermes also gets the tools on its
 # PATH; the sandbox socket stays out of its reach - the owner named omp as the
 # consumer, Hermes the environment to expand.
 #
@@ -51,16 +51,11 @@
 # (`load-sandbox-image`); `storageDriver` overrides per host (an ext4/btrfs
 # sandbox host can pin "overlay2").
 #
-# Ghidra trio lockstep: the GhidraMCP headless server + extension jar are
-# v7.1.0, built against Ghidra 12.2 EXACTLY ("extension only loads in the
-# exact Ghidra version it was built for") - neither nixpkgs pool ships it
-# (26.05 stable is 12.0.4, unstable 12.2 builds from source), so
-# packages/ghidra.nix vendors the upstream release ZIP. The image, the host
-# server and the bridge read the same version pins from this module's options;
-# bump one without the others and the pair breaks (asserted).
+# The Ghidra trio (host server + extension jar + bridge) was removed
+# 2026-12-17 (owner call); git history carries its version-lock doctrine.
 #
 # Toolchain doctrine (AGENTS Rule 1/2): hosts flip `enable` + name consumers;
-# the daemon, the ghidra unit, the image, the CLIs and the MCP entry shapes
+# the daemon, the image, the CLIs and the MCP entry shapes
 # all live here. Ports come from PORTS; caps from LIMITS.
 {
   config,
@@ -135,44 +130,6 @@
     [ -n "$ok" ] || { echo "agent-sandbox image NOT loaded after 3 attempts" >&2; exit 1; }
   '';
 
-  # The GhidraMCP headless server, launched the way upstream's own
-  # docker/entrypoint.sh does it (plain JVM, no X): com.xebyte.headless.
-  # GhidraMCPHeadlessServer with the extension's classpath jar + every Ghidra
-  # Framework/Feature/Processor/Debug jar, loopback bind. NO --project: the
-  # server starts project-less (entrypoint.sh would pass --project for any
-  # existing DIRECTORY and a not-yet-a-Ghidra-project one risks a crash-loop);
-  # the agent bootstraps its workspace through the bridge's headless-only
-  # create_project tool instead, under GHIDRA_MCP_FILE_ROOT.
-  ghidraServer = pkgs.writeShellScriptBin "agent-ghidra-server" ''
-    set -eu
-    ghidraHome="${cfg.ghidra}/lib/ghidra"
-    CP="${cfg.ghidraServerJar}"
-    for jar in "$ghidraHome"/Ghidra/Framework/*/lib/*.jar \
-               "$ghidraHome"/Ghidra/Features/*/lib/*.jar \
-               "$ghidraHome"/Ghidra/Processors/*/lib/*.jar \
-               "$ghidraHome"/Ghidra/Debug/*/lib/*.jar; do
-      [ -f "$jar" ] && CP="$CP:$jar"
-    done
-    exec ${cfg.ghidraJava}/bin/java \
-      -Xmx4g -XX:+UseG1GC \
-      -Duser.name=${user} \
-      -Dghidra.home="$ghidraHome" \
-      -Dapplication.name=GhidraMCP \
-      -classpath "$CP" \
-      com.xebyte.headless.GhidraMCPHeadlessServer \
-      --port ${toString config.PORTS.agentGhidraMcp} --bind 127.0.0.1 "$@"
-  '';
-
-  # The ghidra MCP spawn for omp: a tiny wrapper baking GHIDRA_MCP_URL.
-  # Baked as a binary, not as an `env` map in mcp.json, because the omp stdio
-  # spawn only guarantees command/args semantics (the blender entry's
-  # doctrine: no unverified config surface); the bridge defaults to
-  # 127.0.0.1:8089 anyway = PORTS.agentGhidraMcp, the pin keeps them honest.
-  ghidraMcpSpawn = pkgs.writeShellScriptBin "agent-ghidra-mcp" ''
-    export GHIDRA_MCP_URL="http://127.0.0.1:${toString config.PORTS.agentGhidraMcp}"
-    exec ${cfg.bridgePackage}/bin/bridge-mcp-ghidra "$@"
-  '';
-
   # dockerd inside the rootless child gets a resolv.conf FIX-UP wrapper.
   # hp's host /etc/resolv.conf is the split-DNS stub (nameserver 127.0.0.1,
   # measured 2026-12-04); rootlesskit's --copy-up symlinks it into the daemon
@@ -212,9 +169,7 @@
   # toolchains, from ONE closure, no registry, no apt. Contents come from the
   # STABLE pool on purpose - they are the very store paths the host already
   # carries (see systemPackages below), so hp pulls the image almost for free;
-  # the genuinely new bytes are the ghidra 12.2 runtime (+ its JDK 25), the
-  # ARM toolchain and the bridge wheel. The image's ghidra IS cfg.ghidra - the
-  # SAME store path the host server runs - so the two can never drift.
+  # the genuinely new bytes are the ARM toolchain.
   sandboxImage = pkgs.dockerTools.streamLayeredImage {
     name = cfg.imageName;
     tag = "latest";
@@ -251,11 +206,6 @@
         ninja
         pkg-config
         pkgs."gcc-arm-embedded"
-        # ghidra 12.2 (cfg.ghidra) + the MCP bridge, for a container-local
-        # ghidra workflow; JDK 25 because the ghidra zip wrapper pins it:
-        cfg.ghidra
-        cfg.ghidraJava
-        cfg.bridgePackage
       ])
       ++ lib.optional (pkgs ? platformio) pkgs.platformio;
     config = {
@@ -264,7 +214,6 @@
         "HOME=/root"
         "NIX_SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
         "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-        "GHIDRA_INSTALL_DIR=${cfg.ghidra}/lib/ghidra"
       ];
       WorkingDir = "/work";
       User = "root";
@@ -298,10 +247,9 @@ in {
       data-root/socket, so an agent holding its socket can never see or kill a
       fleet container), the devcontainer CLI pinned to it (`agent-devcontainer`
       + `agent-docker` + `load-sandbox-image` + /etc/agent-sandbox/devcontainer.json),
-      a nix-built dev image (gdb, ghidra 12.2, stlink, openocd, radare2,
-      native+ARM toolchains), a host-side GhidraMCP headless server, the
-      gdb/ghidra/STM32 MCP servers fed to omp, and the same tool set on the
-      Hermes units' PATH
+      a nix-built dev image (gdb, stlink, openocd, radare2,
+      native+ARM toolchains), the gdb/STM32 MCP servers fed to omp, and the
+      same tool set on the Hermes units' PATH
     '';
 
     uid = mkOption {
@@ -381,7 +329,7 @@ in {
     image = mkOption {
       type = types.package;
       default = sandboxImage;
-      defaultText = literalExpression "the nix-built streamLayeredImage (gdb, ghidra, stlink, openocd, radare2, native+ARM toolchains)";
+      defaultText = literalExpression "the nix-built streamLayeredImage (gdb, stlink, openocd, radare2, native+ARM toolchains)";
       description = "The image derivation to load into the daemon. Override to trim or extend the environment without forking the module.";
     };
 
@@ -401,63 +349,7 @@ in {
       description = "Public-dest TCP ports the sandbox uid may reach (daemon pulls + every container's dials via slirp4netns). The LAN/tailnet/link-local/host-loopback REJECTs are unconditional.";
     };
 
-    ghidraEnable = mkOption {
-      type = types.bool;
-      default = true;
-      description = "Run the host-side GhidraMCP headless server + feed its MCP entry to omp. Off = the image still carries ghidra for in-container use.";
-    };
-
-    ghidra = mkOption {
-      type = types.package;
-      default = pkgs.callPackage ../../packages/ghidra.nix {
-        java = pkgs.openjdk25; # exists in the stable pool too (25.0.5.1 measured 2026-12-04)
-      };
-      defaultText = literalExpression "pkgs.callPackage ../../packages/ghidra.nix (12.2 release zip, JDK 25)";
-      description = "The Ghidra the host server + the dev image run - MUST be 12.2.x (the extension jar's build version; stable 26.05's ghidra is 12.0.4 and the jar refuses to load there, unstable's builds from source).";
-    };
-
-    ghidraJava = mkOption {
-      type = types.package;
-      default = pkgs.openjdk25;
-      description = "The JVM the ghidra server unit runs (Ghidra 12.2 builds against JDK 25).";
-    };
-
-    ghidraMcpVersion = mkOption {
-      type = types.str;
-      default = "7.1.0";
-      description = "The bethington/ghidra-mcp release pinned for the server jar + the bridge wheel (locked together, and to ghidra).";
-    };
-
-    ghidraServerJar = mkOption {
-      type = types.path;
-      default =
-        (pkgs.runCommand "ghidra-mcp-server-jar-${cfg.ghidraMcpVersion}" {
-            nativeBuildInputs = [pkgs.unzip];
-          } ''
-            unzip -q ${cfg.ghidraExtensionZipSrc} -d unz
-            install -D unz/GhidraMCP/lib/GhidraMCP-${cfg.ghidraMcpVersion}.jar $out
-          '')
-        + "";
-      description = "The classpath jar extracted from the release's extension zip (the same artifact the GUI plugin loads); upstream's headless entrypoint runs exactly this.";
-    };
-
-    ghidraExtensionZipSrc = mkOption {
-      type = types.path;
-      internal = true;
-      default = pkgs.fetchurl {
-        url = "https://github.com/bethington/ghidra-mcp/releases/download/v${cfg.ghidraMcpVersion}/GhidraMCP-${cfg.ghidraMcpVersion}.zip";
-        hash = "sha256-AVF2wYQt7GNcpEkH9ar9G+ijt/MHz0AaE61kM2pMGLQ=";
-      };
-      description = "The pinned extension-zip release asset.";
-    };
-
     # ---- package pins (exposed so hosts/evals can see them; feeds read them) -------------
-    bridgePackage = mkOption {
-      type = types.package;
-      default = pkgs.callPackage ../../packages/ghidra-mcp-bridge.nix {};
-      description = "The ghidra-mcp-bridge stdio server (bridge-mcp-ghidra; env pins mcp 1.30).";
-    };
-
     gdbMcpPackage = mkOption {
       type = types.package;
       default = pkgs.callPackage ../../packages/gdb-mcp.nix {};
@@ -474,11 +366,6 @@ in {
   config = mkIf cfg.enable (mkMerge [
     {
       assertions = [
-        {
-          # The GhidraMCP trio: jar <-> ghidra version lockstep (see the module header).
-          assertion = lib.versionAtLeast cfg.ghidra.version "12.2" && lib.versionOlder cfg.ghidra.version "12.3";
-          message = "MODULES.services.agentSandbox.ghidra must be 12.2.x for the GhidraMCP ${cfg.ghidraMcpVersion} server jar (the jar only loads against the Ghidra it was built for). Bump ghidra + ghidraMcpVersion + the extension hash together.";
-        }
         {
           assertion = builtins.all (u: config.users.users ? ${u}) cfg.socketGroupMembers;
           message = "MODULES.services.agentSandbox.socketGroupMembers names a user this system does not define.";
@@ -511,12 +398,11 @@ in {
         ];
         home = stateDir;
         createHome = true;
-        # 0755 on /var/lib/agentsandbox itself: the ghidra projects live under
-        # it and the OWNER-side tools (agent-docker cp, the ghidra unit) all run
-        # as this uid anyway; the bits only matter for root's browsing. /run/
-        # user/<uid> stays 0700 (logind creates it).
+        # 0755 on /var/lib/agentsandbox itself: the OWNER-side tools
+        # (agent-docker cp) run as this uid anyway; the bits only matter for
+        # root's browsing. /run/user/<uid> stays 0700 (logind creates it).
         homeMode = "755";
-        description = "Agent dev sandbox (second rootless docker daemon + ghidra server)";
+        description = "Agent dev sandbox (second rootless docker daemon)";
         shell = pkgs.bash;
         # Declarative linger (this nixpkgs manages the file when non-null): the
         # user manager IS what starts the sandbox daemon at boot. hp precedent:
@@ -603,10 +489,7 @@ in {
         environment = {
           # The jail doctrine for sandbox containers: never let them dial OUR
           # host loopback (10.0.2.2 under slirp4netns). Fleet services stay
-          # unreachable even if the iptables chain ever regresses. (The agent's
-          # ghidra MCP is a HOST-side surface for omp - containers keep their
-          # own ghidra via the image, which is why the extension-free bridge
-          # inside the image dials nothing fleet.)
+          # unreachable even if the iptables chain ever regresses.
           DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK = "true";
           # netns DNS fix (see rootlessDockerd above): with host-loopback
           # disabled AND a loopback-only stub resolver (/etc/resolv.conf is
@@ -722,46 +605,6 @@ in {
         ${pkgs.iptables}/bin/ip6tables -w -F agent-sb-eg 2>/dev/null || true
       '';
 
-      # ---- the GhidraMCP headless server (host-side) --------------------------------------
-      # import_file / create_project paths must live under GHIDRA_MCP_FILE_ROOT
-      # (the plugin's own path-traversal gate). Script execution stays DISABLED
-      # (GHIDRA_MCP_ALLOW_SCRIPTS unset = the plugin's safe default - arbitrary
-      # Java inside the server is the one capability the jail doctrine says no to).
-      systemd.services.agent-ghidra = mkIf cfg.ghidraEnable {
-        description = "GhidraMCP headless server (agent-sandbox RE tools, MODULES.services.agentSandbox)";
-        wantedBy = ["multi-user.target"];
-        after = ["network.target" "systemd-tmpfiles-setup.service"];
-        serviceConfig = {
-          User = user;
-          Group = groupName;
-          # The upstream entrypoint reads GHIDRA_MCP_BIND_ADDRESS/PORT.
-          Environment = [
-            "HOME=${stateDir}/ghidra"
-            "GHIDRA_MCP_FILE_ROOT=${stateDir}/ghidra"
-          ];
-          ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${stateDir}/ghidra/projects";
-          ExecStart = "${ghidraServer}/bin/agent-ghidra-server";
-          Restart = "always";
-          RestartSec = 5;
-          # The jail floor, same vocabulary as hermes' sandbox attrset (the unit
-          # is this module's own; MODULES.security.jails rows target per-service
-          # specs of jail-aware units - this one carries its hardening inline).
-          NoNewPrivileges = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          BindPaths = [stateDir];
-          InaccessiblePaths = ["-/run/secrets.d" "-/run/secrets" "-/run/docker.sock" "-/run/postgresql" "-/srv"];
-          ProtectKernelTunables = true;
-          RestrictSUIDSGID = true;
-          RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
-          # Java's heap + the G1 arenas need real fd headroom (Ghidra opens a
-          # jar per feature):
-          LimitNOFILE = 65536;
-        };
-      };
-
       systemd.tmpfiles.rules = [
         # The d lines re-assert mode+owner even on EXISTING dirs - load-bearing:
         # createHome does not chown a pre-existing home, and the 2026-12-04
@@ -769,8 +612,6 @@ in {
         # (995) collided with node-exporter; without this the daemon's mkdir of
         # .local/share/docker fails on an otherwise healthy switch.
         "d ${stateDir} 0755 ${user} ${groupName} -"
-        "d ${stateDir}/ghidra 0755 ${user} ${groupName} -"
-        "d ${stateDir}/ghidra/projects 0755 ${user} ${groupName} -"
         # The sanctioned workspace root: bind mounts are resolved by the daemon
         # (agentsandbox uid), and root's own /root is 0700, so devcontainer
         # workspaces must live where the daemon uid can traverse + read. 2775:
@@ -824,8 +665,6 @@ in {
           agentDocker
           agentDevcontainer
           loadSandboxImage
-          ghidraMcpSpawn
-          cfg.bridgePackage
           cfg.gdbMcpPackage
           cfg.stm32McpPackage
         ]
@@ -843,29 +682,27 @@ in {
       # ---- omp feeds (the owner's named consumer) --------------------------------------------
       # Stable profile paths (mcp-for-blender's 2026-11-28 doctrine: the
       # user-writable ~/.omp/agent/mcp.json must never bake a GC-able store
-      # path). The gdb/ghidra/stm32 servers drive the HOST's debugger and probe
+      # path). The gdb/stm32 servers drive the HOST's debugger and probe
       # on purpose - "expand the environment" means gdb attaches to host
       # processes and the agent flashes a board that is plugged into THIS
       # machine; the containers stay the untrusted-code quarantine, and an agent
       # that wants to debug inside one execs the tools there directly.
-      MODULES.services.omp.mcp.servers =
-        {
-          gdb = {
-            type = "stdio";
-            command = "/run/current-system/sw/bin/gdb-mcp";
-          };
-          stm32 = {
-            type = "stdio";
-            command = "/run/current-system/sw/bin/stm32-gdb-mcp";
-          };
-        }
-        // lib.optionalAttrs cfg.ghidraEnable {
-          ghidra = {
-            type = "stdio";
-            # The wrapper bakes GHIDRA_MCP_URL (see ghidraMcpSpawn).
-            command = "/run/current-system/sw/bin/agent-ghidra-mcp";
-          };
+      MODULES.services.omp.mcp.servers = {
+        gdb = {
+          type = "stdio";
+          command = "/run/current-system/sw/bin/gdb-mcp";
         };
+        stm32 = {
+          type = "stdio";
+          command = "/run/current-system/sw/bin/stm32-gdb-mcp";
+        };
+      };
+
+      # The ghidra entry retired 2026-12-18 (Ghidra trio removed, owner call).
+      # The mcp merge is additive, so the stale key survives in every existing
+      # ~/.omp/agent/mcp.json on hp/legion5/akos01 pointing at agent-ghidra-mcp,
+      # a binary no longer in the profile - del it at activation.
+      MODULES.services.omp.mcp.removeServers = ["ghidra"];
 
       # ---- Hermes: tools in, socket out ------------------------------------------------------
       # The owner's "expand hermes environment" - the units' closed PATH is the
@@ -887,9 +724,7 @@ in {
       );
 
       # ---- limits ------------------------------------------------------------------------------
-      # The ghidra unit is a SYSTEM unit (User= the sandbox account) and rides
-      # the fleet's LIMITS registry via the agentGhidra row in
-      # modules/system/limits.nix. The daemon + every container run under the
+      # The daemon + every container run under the
       # logind slice user-<uid>.slice - host-visible in the cgroup tree even
       # though the units are user ones - so one slice cap covers all of it.
       # (LIMITS rows target system units; user slices are this module's one
@@ -898,8 +733,7 @@ in {
       systemd.slices."user-${uidStr}" = {
         unitConfig.Description = "Agent dev sandbox (rootless docker daemon + containers) resource wall";
         sliceConfig = {
-          # hp sizing 2026-12-04: bursty agent builds + analyses; the ghidra
-          # JVM is NOT in here (system unit, own LIMITS row).
+          # hp sizing 2026-12-04: bursty agent builds + analyses.
           CPUQuota = "800%";
           MemoryHigh = "8G";
           MemoryMax = "12G";

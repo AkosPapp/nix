@@ -390,6 +390,28 @@ in {
         "d /var/log/traefik 0755 traefik traefik - -"
       ];
 
+      # The file itself must not grow forever: hp's access.log hit 487 MB unrotated
+      # (measured 2026-12-17, ~50 MB/day of public traffic).
+      # Same doctrine as the suricata eve.json rotation in
+      # modules/security/service-graph.nix: maxsize with an hourly-checking
+      # daily frequency, copytruncate because Traefik keeps a plain fd open with
+      # no HUP reopen (hp's fd carries O_APPEND - flags 02102002 - so
+      # the truncate leaves no sparse hole), 3 compressed generations keep the
+      # on-disk window; Alloy's positions file follows the truncate and the
+      # unshipped tail of a mid-rotation chunk is the same bounded, rare gap the
+      # EVE rotation documents.
+      services.logrotate.settings = lib.optionalAttrs cfg.accessLogs.enable {
+        "/var/log/traefik/access.log" = {
+          frequency = "daily";
+          maxsize = "100M";
+          rotate = 3;
+          compress = true;
+          delaycompress = true;
+          copytruncate = true;
+          missingok = true;
+        };
+      };
+
       systemd.services.traefik = {
         # lego (Traefik's ACME client) reads this to trust step-ca's certificate, which is signed by
         # our own root and so isn't in any default trust store it ships with.

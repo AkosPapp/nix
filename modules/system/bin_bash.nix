@@ -22,8 +22,8 @@
 # almost certainly ships anyway and the failure mode it guards is a dangling
 # /bin/bash exactly when an agent least expects one.
 #
-# Off by default; modules/services/cline.nix turns it on for the hosts that run
-# the agent tool layer, and it is otherwise a one-line enable per host.
+# Off by default; hosts that run the agent tool layer flip it on (legion5 did
+# it implicitly via the retired cline module until 2026-12-17, now explicitly).
 {
   config,
   lib,

@@ -287,7 +287,7 @@
     # are answerable without root: `cat /run/split-dns.state`.
     verdict="tailscale=$tailscale_verdict netbird=$netbird_verdict dnsmasq=$dnsmasq_verdict"
     if [ "$verdict" != "$(cat "$verdict_file" 2>/dev/null)" ]; then
-      logger -t split-dns "$verdict"
+      logger -p warning -t split-dns "$verdict"
       printf '%s\n' "$verdict" > "$verdict_file"
     fi
   '';
@@ -568,6 +568,15 @@ in {
         serviceConfig = {
           Type = "oneshot";
           ExecStart = "${splitDns}";
+          # The 10s timer is a steady 4 status lines per run (Starting/Deactivated/
+          # Finished/Consumed): the fleet's single biggest journald writer by unit -
+          # 2.1 MB/day hp, 3.8 MB/day legion5, measured 2026-12-17. The script itself
+          # prints nothing on the happy path, so warning keeps every real message and
+          # drops only the per-run bookkeeping: unit stderr lands in the journal at
+          # level err (always under the cap), while `logger` defaults to priority
+          # notice and would be dropped - the verdict line therefore carries an
+          # explicit -p warning (verified 2026-12-18).
+          LogLevelMax = "warning";
         };
       };
 
@@ -598,6 +607,10 @@ in {
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${wt0InputGuard}";
+        # Same class as split-dns: a silent-by-design idempotent repair loop on a
+        # timer; the systemd status bookkeeping is the only output (stderr would
+        # survive the cap at level err; this script calls no logger).
+        LogLevelMax = "warning";
       };
     };
 

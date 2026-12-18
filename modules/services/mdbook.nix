@@ -19,6 +19,25 @@
   # job, so a half-extracted tarball is never visible.
   current = "${cfg.dir}/current";
 
+  # Where the `login:token` fetch credential lives, if the source needs one at all (see
+  # source.authFile / source.authSecret).
+  authPath =
+    if cfg.source.authFile != null
+    then cfg.source.authFile
+    else if cfg.source.authSecret != null
+    then config.sops.secrets.${cfg.source.authSecret}.path
+    else null;
+
+  fetchInvocation =
+    if authPath == null
+    then ''curl -fsSL --retry 3 --max-filesize 1073741824 -o "$incoming/docs.tar.gz" ${lib.escapeShellArg cfg.source.url}''
+    else ''
+      # The credential file holds `login:token` (0400, mdbook-owned). Handing it to curl as a
+      # config on stdin instead of -u keeps the token out of the process listing.
+      echo "user = $(cat ${lib.escapeShellArg authPath})" \
+        | curl -fsSL --retry 3 --max-filesize 1073741824 --config - -o "$incoming/docs.tar.gz" ${lib.escapeShellArg cfg.source.url}
+    '';
+
   update = pkgs.writeShellApplication {
     name = "mdbook-update";
     runtimeInputs = with pkgs; [curl gnutar gzip coreutils findutils];
@@ -28,7 +47,7 @@
       incoming=$(mktemp -d .incoming.XXXXXX)
       trap 'rm -rf "$incoming"' EXIT
 
-      curl -fsSL --retry 3 --max-filesize 1073741824 -o "$incoming/docs.tar.gz" ${lib.escapeShellArg cfg.source.url}
+      ${fetchInvocation}
 
       release="releases/$(date -u +%Y%m%dT%H%M%SZ)"
       mkdir "$incoming/tree"
@@ -78,8 +97,34 @@ in {
 
     source.url = mkOption {
       type = types.str;
-      default = "https://git.robo4you.at/api/packages/akos.papp/generic/baumit-docs/latest/baumit-docs.tar.gz";
-      description = "Tarball to fetch (public, so no token). Must contain html/index.html.";
+      default = "https://git.robo4you.at/api/packages/baumit/generic/baumit-docs/latest/baumit-docs.tar.gz";
+      description = ''
+        Tarball to fetch. Must contain html/index.html. This Forgejo (17.0.3~gitea-1.22.0) has no
+        package-visibility API, and org-owned packages are never anonymously downloadable (only
+        user-owned ones are), so the default needs the credential below; see source.authFile.
+      '';
+    };
+
+    source.authFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = ''
+        Explicit path to a file holding the fetch credential as one `login:token` line (curl's
+        -u form). Overrides source.authSecret. Null with a null authSecret means an anonymous
+        fetch, which only works for URLs that answer 200 without a token.
+      '';
+    };
+
+    source.authSecret = mkOption {
+      type = types.nullOr types.str;
+      default = "mdbook/forgejo_token";
+      example = lib.literalExpression "null";
+      description = ''
+        sops key providing the fetch credential (value: one `login:token` line, e.g. a
+        read-only Forgejo token for a user that can see the package), materialised as a
+        0400 file owned by the mdbook user and passed to curl through its stdin config file
+        so the token never appears in process arguments. Set to null to fetch anonymously.
+      '';
     };
 
     source.packageName = mkOption {
@@ -226,6 +271,12 @@ in {
       };
     };
     sops.secrets.${cfg.webhookSecret} = {};
+    # Owned by the service user: the update job reads the fetch credential directly.
+    sops.secrets.${cfg.source.authSecret} = mkIf (cfg.source.authSecret != null) {
+      owner = "mdbook";
+      group = "mdbook";
+      mode = "0400";
+    };
     sops.templates."webhook.env" = {
       content = "MDBOOK_WEBHOOK_SECRET=${config.sops.placeholder.${cfg.webhookSecret}}";
       restartUnits = ["webhook.service"];

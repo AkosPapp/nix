@@ -15,6 +15,11 @@
     src = pkgs.fetchFromGitHub {
       owner = "OpenMouse-Project";
       repo = "mouse-protocol";
+      # NOT bumpable to protocol@main while Desktop is frozen at 963eada: the
+      # desktop's TypeScript imports subpaths the head no longer exports
+      # (drivers/keychron/m6-hid vanished; RazerButtonControl gained keys), and
+      # its build fails there (verified 2026-12-17: TS2307 + TS2740). Keep this
+      # rev, which 963eada compiles against.
       rev = "f780d0dcc4e120ba9e6a540af66a798591134c7f";
       hash = "sha256-QbbULI3vxucfIe+TxrFLlcgxYqjcpOQotmgl2UXpDAg=";
     };

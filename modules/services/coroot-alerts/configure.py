@@ -37,7 +37,11 @@ Matrix message); the alerts and incidents themselves are still computed and visi
 Coroot UI. Malformed config (not an object of str -> str) fails the pass loudly.
 
 All settings are DB-persisted, so an occasional failure just retries next hour; exit 0
-only when every step succeeded (the unit's Restart=OnFailure drives the backoff).
+only when every step succeeded (the unit's Restart=OnFailure drives the backoff). The
+one exception is the SLOLatency loop: an app id that doesn't exist in a project (or a
+changed SLO endpoint shape) must not stop the integrations/quiet-category reconcile for
+every project, so each (project, app) sync is isolated - it prints to stderr and moves
+on. Credential-class failures (401, 5xx) still abort the whole run loudly.
 """
 
 import json
@@ -64,6 +68,13 @@ QUIET = json.loads(QUIET_FILE.read_text()) if QUIET_FILE.exists() else {}
 if not isinstance(QUIET, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in QUIET.items()):
     raise SystemExit("quiet_categories credential must be a JSON object of name -> custom_patterns")
 
+LATENCY_FILE = CREDS / "latency_slis"
+LATENCY_SLIS = json.loads(LATENCY_FILE.read_text()) if LATENCY_FILE.exists() else {}
+
+
+class PerAppError(Exception):
+    """An error scoped to one (project, app): the SLO reconcile isolates these."""
+
 
 def call(method, path, body=None):
     req = urllib.request.Request(
@@ -83,6 +94,11 @@ def call(method, path, body=None):
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")[:300]
+        # 400/404 on an app-scoped path means that (project, app) simply isn't there;
+        # the SLO loop catches PerAppError and skips it. Anything else (401 = bad key,
+        # 5xx = coroot down) breaks every project, so it must fail the run loudly.
+        if e.code in (400, 404):
+            raise PerAppError(f"{method} {path}: HTTP {e.code}: {detail}") from None
         raise SystemExit(f"{method} {path}: HTTP {e.code}: {detail}") from None
     except OSError as e:
         raise SystemExit(f"{method} {path}: {e}") from None
@@ -95,6 +111,28 @@ def main():
         raise SystemExit("no projects visible to the reconciler - coroot not ready?")
 
     for pid in projects:
+        for app_id, sli in LATENCY_SLIS.items():
+            path = f"/api/project/{pid}/app/{pid}:{app_id}/inspection/SLOLatency/config"
+            try:
+                desired = {
+                    "custom": True,
+                    "histogram_query": sli["histogramQuery"],
+                    "objective_bucket": sli["objectiveBucket"],
+                    "objective_percentage": sli["objectivePercentage"],
+                }
+                got = call("GET", path)
+                # A missing "form"/"configs" (fresh app with no SLO yet, or a changed
+                # API shape) reads as "no current config", so we POST the desired one.
+                current = ((got or {}).get("form") or {}).get("configs")
+                if not current or any(current[0].get(k) != v for k, v in desired.items()):
+                    call("POST", path, {"configs": [desired], "default": False})
+            except (PerAppError, KeyError, AttributeError, TypeError) as exc:
+                print(
+                    f"coroot-alert-configure: SLO {pid}:{app_id} skipped: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
         call("PUT", f"/api/project/{pid}/integrations", {"base_url": BASE_URL})
         call(
             "PUT",

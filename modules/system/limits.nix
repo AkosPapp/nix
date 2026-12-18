@@ -238,6 +238,7 @@
         note = "ML does not need the moon - but it does need its model resident.";
       };
       redisImmich = boring "redis-immich" (c: (c.services.redis.servers.immich.enable or false));
+      redisImmichExporter = boring "redis-immich-latency-exporter" (c: c.services.redis.servers.immich.enable or false);
       redisSearx = boring "redis-searx" (c: (c.services.redis.servers.searx.enable or false));
       # The loopback installer/mcp daemons: thin ASGI proxies (uvicorn + mcp) - memory
       # is the connection pool, not a model, so the boring tier's floor is ample. One
@@ -376,6 +377,45 @@
         memHigh = "256M";
         memMax = "384M";
       };
+      scirius = {
+        when = c: (c.MODULES.services.scirius.enable or false);
+        units = ["scirius"];
+        dockerName = "scirius";
+        # gunicorn master + MODULES.services.scirius.gunicornWorkers (3) sync workers +
+        # suri_reloader + the python manage.py migration pass on first boot. Upstream's
+        # own 2*nproc+1 default (hp: 17 fat Django workers) is replaced by the module's
+        # entrypoint shim (see scirius.nix); ~350M per Django worker sizing: wall = 1G
+        # + headroom. The UI's heavy operations (ruleset tarball builds) are offloaded
+        # to celery - that's the separate sciriusCelery row.
+        tasks = 192;
+        cpu = "200%";
+        memHigh = "1G";
+        memMax = "1536M";
+      };
+      sciriusCelery = {
+        when = c: (c.MODULES.services.scirius.enable or false);
+        units = ["scirius-celery"];
+        dockerName = "scirius-celery";
+        # celery --concurrency=2 prefork pool; ruleset updates are bursty CPU (tar
+        # extraction, rule parsing) on a personal-NDR queue depth. Nothing latency-
+        # critical rides it, so it sits below the UI row.
+        tasks = 128;
+        cpu = "100%";
+        memHigh = "512M";
+        memMax = "768M";
+      };
+      rabbitmq = {
+        when = c: (c.services.rabbitmq.enable or false);
+        units = ["rabbitmq"];
+        # BEAM's scheduler + async thread pools make erlang task-hungry even when idle;
+        # traffic here is scirius's own celery queue (one admin, periodic ruleset jobs),
+        # so the memory tier stays boring with thread slack on top.
+        tasks = 192;
+        cpu = "100%";
+        memHigh = "512M";
+        memMax = "768M";
+        note = "scirius.nix's celery broker (loopback-only, module-internal); grows a real workload only if a second rabbit consumer ever ships.";
+      };
       joplin = {
         when = c: (c.MODULES.services.joplin.enable or false);
         units = ["joplin"];
@@ -389,20 +429,6 @@
         cpu = "300%";
         memHigh = "1280M";
         memMax = "2G";
-      };
-      agentGhidra = {
-        when = c: (c.MODULES.services.agentSandbox.enable or false) && (c.MODULES.services.agentSandbox.ghidraEnable or false);
-        units = ["agent-ghidra"];
-        # The GhidraMCP headless JVM (modules/dev/agent-sandbox.nix): the unit
-        # launches java -Xmx4g, so the throttle sits just above the heap and
-        # the wall gives the JVM's off-heap arenas headroom. Analysis is
-        # bursty CPU; nothing latency-critical rides it. 2026-12-04 sizing,
-        # hp's 23G budget with the sandbox daemon walled separately in its
-        # user slice.
-        tasks = 512;
-        cpu = "400%";
-        memHigh = "4G";
-        memMax = "6G";
       };
       slurmctld = {
         when = c: (c.MODULES.services.slurm.enable or false);
@@ -461,6 +487,7 @@
         units = [
           "hermes-agent"
           "hermes-backend"
+          "hermes-webui"
         ];
         tasks = 256;
         cpu = "200%";

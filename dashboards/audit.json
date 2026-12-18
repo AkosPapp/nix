@@ -1,0 +1,908 @@
+{
+  "uid": "fleet-audit-v1",
+  "title": "Auditd Keys (fleet)",
+  "tags": [
+    "fleet",
+    "audit",
+    "security"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "description": "auditd drill-down over the hub Loki fleet stream {unit=~\"audit-forward.*\"} (auditd lines forwarded by the root audit-forward tailer, modules/security/audit.nix). Every panel's FLOOR selector is {unit=~\"audit-forward.*\"} plus a key= regex - valid with or without the new audit_key label. Once the audit_key label (minted in modules/services/loki.nix) arrives at switch on each host, the regexp extraction can be replaced by the cheaper audit_key=\"...\" label match; panels keep working untouched until then. Data hosts today: hp + akos01 (legion5 does not enable MODULES.security.audit).",
+  "templating": {
+    "list": [
+      {
+        "name": "host",
+        "label": "host",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki-fleet"
+        },
+        "query": {
+          "label": "host",
+          "refId": "LokiVariableQueryEditor-VariableQuery",
+          "type": 1
+        },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "svcuser",
+        "label": "service user",
+        "type": "custom",
+        "query": "postgres,hermes,matrix-synapse",
+        "options": [
+          {
+            "text": "postgres",
+            "value": "postgres",
+            "selected": false
+          },
+          {
+            "text": "hermes",
+            "value": "hermes",
+            "selected": false
+          },
+          {
+            "text": "matrix-synapse",
+            "value": "matrix-synapse",
+            "selected": false
+          }
+        ],
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Baseline - who fires which audit key",
+      "id": 100,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Audit events (range)",
+      "id": 1,
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "All audit-forward lines (every record type: SYSCALL/CWD/PATH/PROCTITLE).",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "range",
+          "expr": "sum(count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} [$__range]))"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Stop-do-everything keys (range)",
+      "id": 2,
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "key in {mount, modules, ptrace, kernel} - the same universe the pager rule (modules/security/audit.nix alert) fires on. Non-zero = investigate with ausearch, do not shrug.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "range",
+          "expr": "sum(count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(mount|modules|ptrace|kernel)\"` [$__range]))"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "jail-break (range)",
+      "id": 3,
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "Writes under /var/lib/private/ (jail data dirs). Mostly the jail's own service users; anything else is a breakout candidate.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "range",
+          "expr": "sum(count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"jail-break\"` [$__range]))"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Secret opens (range)",
+      "id": 4,
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "key in {sops-access, secret-access}: every read/open of a sops-rendered secret or /etc/shadow|sudoers. Detail in the Secret access row.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "range",
+          "expr": "sum(count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(sops-access|secret-access)\"` [$__range]))"
+        }
+      ]
+    },
+    {
+      "type": "barchart",
+      "title": "Hits per key class per host (selected window)",
+      "id": 5,
+      "gridPos": {
+        "h": 9,
+        "w": 14,
+        "x": 0,
+        "y": 6
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "Key universe is bounded by modules/security/audit.nix: mount modules ptrace kernel secret-access sops-access jail-break model-dir pg-data + svc-exec-<user> (grouped to 'svc-exec'; the user filter below the table rows applies to the svc-exec row of this board). ptrace/kernel/model-dir/pg-data are legitimately 0 in quiet weeks - the classes are shown only when they have data. Floor = regexp on key=; swap to the audit_key label once it is live everywhere.",
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "legend": {
+          "displayMode": "list"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "instant",
+          "format": "table",
+          "legendFormat": "{{class}} @ {{host}}",
+          "expr": "topk(30, sum by (class, host) (count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(mount|modules|ptrace|kernel|secret-access|sops-access|jail-break|model-dir|pg-data|svc-exec)` | regexp `key=\"(?P<akey>[^\"]+)\"` | label_format class=`{{ regexReplaceAll \"^svc-exec-.*\" .akey \"svc-exec\" }}` [$__range])))"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "hits"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Events / interval per key class (all hosts)",
+      "id": 6,
+      "gridPos": {
+        "h": 9,
+        "w": 10,
+        "x": 14,
+        "y": 6
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "Time shape of the same classes: a burst of mount/modules at 03:00 is a cron; a burst during office hours is you (or something wearing you).",
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "range",
+          "legendFormat": "{{class}}",
+          "expr": "sum by (class) (count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(mount|modules|ptrace|kernel|secret-access|sops-access|jail-break|model-dir|pg-data|svc-exec)` | regexp `key=\"(?P<akey>[^\"]+)\"` | label_format class=`{{ regexReplaceAll \"^svc-exec-.*\" .akey \"svc-exec\" }}` [$__auto]))"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Detail - last-seen per (key, binary, auid)",
+      "id": 101,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Who touched what - one row per (host, key, comm, exe, auid), last-seen",
+      "id": 7,
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "Parsed from the SYSCALL line with LogQL regexp: key=, comm=, exe= basename, auid= (4294967295 = unset, i.e. system-originated), msg=audit( seconds -> unwrap to a real timestamp. 'Last seen' = most recent event in the window per group; sort desc to see what is chatty, asc to see what only fired once. Columns verified populated on live hp/akos01 lines.",
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "last seen",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "last seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "auid"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "pattern": "/4294967295/",
+                      "result": {
+                        "text": "unset",
+                        "color": "text"
+                      },
+                      "index": 0
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "max by (host, akey, comm, exe_name, auid) (max_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(mount|modules|ptrace|kernel|secret-access|sops-access|jail-break|model-dir|pg-data)\"` |= \"type=SYSCALL\" | regexp `key=\"(?P<akey>[^\"]+)\"` | regexp `comm=\"(?P<comm>[^\"]*)\"` | regexp `exe=\"[^\"]*/(?P<exe_name>[^\"]+)\"` | regexp ` auid=(?P<auid>[0-9]+)` | regexp `msg=audit\\((?P<ts>[0-9]+)\\.` | unwrap ts | __error__=\"\" [$__range])) * 1000"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "akey": "key",
+              "exe_name": "exe",
+              "Value": "last seen"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "logs",
+      "title": "Raw lines for the pager keys (last 200)",
+      "id": 8,
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "mount/modules/ptrace/kernel (+ the audit trail lines that share their event id). Expand a line for the full SYSCALL record.",
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "range",
+          "maxLines": 200,
+          "expr": "{unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(mount|modules|ptrace|kernel)\"`"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Secret access - WHICH path, WHICH process",
+      "id": 102,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Secret paths opened (type=PATH name=...) - range",
+      "id": 9,
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 34
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "sops-access/secret-access events carry their file name on the type=PATH companion line (name=\"/run/secrets/<ns>/<key>\" or /run/jail-secrets/...); auditd records the PATH line per syscall item, so this counts path hits. New path appearing in this table = a process started reading a secret nobody read before.",
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "opens",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "topk(20, sum by (host, path) (count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |= \"type=PATH\" |~ `name=\"/run/(secrets|jail-secrets)/` | regexp `name=\"(?P<path>[^\"]+)\"` [$__range])))"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "opens"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Secret access processes - last-seen per (key, comm, exe, auid)",
+      "id": 10,
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 34
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "The SYSCALL side of the same keys: which binary performed the read/write/chown. Cross-reference the audit id (msg=audit(<sec>:<id>)) against the raw-lines logs below to pin PATH+SYSCALL pairs for one event.",
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "last seen",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "last seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "auid"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "pattern": "/4294967295/",
+                      "result": {
+                        "text": "unset",
+                        "color": "text"
+                      },
+                      "index": 0
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "max by (host, akey, comm, exe_name, auid) (max_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(sops-access|secret-access)\"` |= \"type=SYSCALL\" | regexp `key=\"(?P<akey>[^\"]+)\"` | regexp `comm=\"(?P<comm>[^\"]*)\"` | regexp `exe=\"[^\"]*/(?P<exe_name>[^\"]+)\"` | regexp ` auid=(?P<auid>[0-9]+)` | regexp `msg=audit\\((?P<ts>[0-9]+)\\.` | unwrap ts | __error__=\"\" [$__range])) * 1000"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "akey": "key",
+              "exe_name": "exe",
+              "Value": "last seen"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "logs",
+      "title": "Recent secret-access lines (SYSCALL + PATH, last 100)",
+      "id": 11,
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "range",
+          "maxLines": 100,
+          "expr": "{unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"(sops-access|secret-access)\"`"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "svc-exec scanner (execve by watched service users)",
+      "id": 103,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 51
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Executed binaries per user - count + first/last seen (sort by first-seen: NEW binaries rise to top)",
+      "id": 12,
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 52
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-fleet"
+      },
+      "description": "Every execve by a configured execUsers uid (postgres/hermes/matrix-synapse per hosts/*/default.nix; key=svc-exec-<user>). first seen = min msg=audit epoch via min_over_time over the window, last seen = max. A binary whose first-seen == last-seen inside a short window is a one-shot you have never seen before - the webshell/fork-bomb signature audit.nix \u00a73.2 added these keys for. Use the service-user variable above to scope; sort asc on 'first seen'.",
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "first seen",
+            "desc": false
+          }
+        ],
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "first seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "last seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "topk(50, sum by (ek, host, svcuser, exe_name) (count_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"svc-exec-($svcuser)\"` |= \"type=SYSCALL\" | regexp `key=\"svc-exec-(?P<svcuser>[^\"]+)\"` | regexp `exe=\"[^\"]*/(?P<exe_name>[^\"]+)\"` | label_format ek=`{{ .host }} {{ .svcuser }} {{ .exe_name }}` [$__range])))"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "min by (ek, host, svcuser, exe_name) (min_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"svc-exec-($svcuser)\"` |= \"type=SYSCALL\" | regexp `key=\"svc-exec-(?P<svcuser>[^\"]+)\"` | regexp `exe=\"[^\"]*/(?P<exe_name>[^\"]+)\"` | label_format ek=`{{ .host }} {{ .svcuser }} {{ .exe_name }}` | regexp `msg=audit\\((?P<ats>[0-9]+)\\.` | unwrap ats | __error__=\"\" [$__range])) * 1000"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-fleet"
+          },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "max by (ek, host, svcuser, exe_name) (max_over_time({unit=~\"audit-forward.*\", host=~\"$host\"} |~ `key=\"svc-exec-($svcuser)\"` |= \"type=SYSCALL\" | regexp `key=\"svc-exec-(?P<svcuser>[^\"]+)\"` | regexp `exe=\"[^\"]*/(?P<exe_name>[^\"]+)\"` | label_format ek=`{{ .host }} {{ .svcuser }} {{ .exe_name }}` | regexp `msg=audit\\((?P<ats>[0-9]+)\\.` | unwrap ats | __error__=\"\" [$__range])) * 1000"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "seriesToColumns",
+          "options": {
+            "byField": "ek"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Time 1": true,
+              "Time 2": true,
+              "Time 3": true,
+              "ek": true
+            },
+            "renameByName": {
+              "Value #A": "execs",
+              "Value #B": "first seen",
+              "Value #C": "last seen",
+              "svcuser": "user"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Shell follow-up",
+      "id": 104,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 62
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "text",
+      "title": "ausearch / jq commands (root on each host)",
+      "id": 13,
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 63
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Loki side (hub, no login needed):** every panel's Explore link (top-right menu) queries the same stream; raw API on the hub: `curl -sG localhost:8031/loki/api/v1/query_range -d 'query={unit=~\"audit-forward.*\"}'` (add `|~ key=\"jail-break\"` style filters).\n\n**On the box (authoritative - ausearch reads audit.log directly, includes anything journald shed):**\n\n```\n# hp\nsudo ausearch -k sops-access --start today | aureport --key --summary\n# akos01\nsudo ausearch -k mount --start today\nsudo ausearch -ts today -k jail-break,secret-access\n# legion5: auditd is NOT enabled (MODULES.security.audit = hp + akos01 only) - nothing to ausearch\n```\n\n**Useful one-liners:**\n- Secret opens today, dropping nix-store noise: `sudo ausearch -k sops-access --start today` then filter out lines with exe=\"/nix/store only when you want the humans.\n- Full record for one event id (pairs the PATH + SYSCALL + CWD + PROCTITLE lines): take the `msg=audit(<sec>:<id>)` id from any Loki line, then `sudo ausearch --start today -i | grep <id>` (grep the trailing id number, not the whole tuple - the other lines of the event do not repeat it).\n- execve summary per watched user: `sudo ausearch -k svc-exec-hermes --start today | aureport -x --summary`"
+      }
+    }
+  ]
+}

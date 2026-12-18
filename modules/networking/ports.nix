@@ -156,14 +156,23 @@ in {
     matrixCompat = 8096;
     # mautrix bridges' appservice listeners - only Synapse on the same host connects to these.
     mautrixWhatsapp = 29318;
-    # The GhidraMCP headless server (modules/dev/agent-sandbox.nix): loopback
-    # only - the agent-side bridge dials it, nothing else ever reaches it (the
-    # jail REJECTs even the sandbox uid's own loopback dials).
-    agentGhidraMcp = 8154;
     # The vault embedding-search MCP + REST daemon (modules/services/vault-search.nix):
     # loopback-only like mcpPerplexity; its tailnet face is Traefik's 443 route
     # (vault-search.<domain>), never this port directly.
     vaultSearch = 8155;
+    # Stamus Scirius CE (modules/services/scirius.nix) - the nginx front Traefik
+    # proxies as scirius.<host>; sciriusGunicorn is the container's own app server,
+    # rewritten to a loopback bind by the module's entrypoint shim (upstream hardcodes
+    # 0.0.0.0:8000). RabbitMQ: the default is also the number the image's celery broker
+    # URL hardcodes (amqp://guest:guest@rabbitmq:5672//, module header), so the pin is
+    # load-bearing, not decorative. All loopback-only; no firewall opens.
+    scirius = 8156;
+    sciriusGunicorn = 8157;
+    rabbitmq = 5672;
+    # Erlang Port Mapper Daemon, pulled in socket-activated by services.rabbitmq
+    # (scirius.nix). Upstream's own default 4369, registered because the module rebinds it
+    # to loopback explicitly (hp runs IPv6-off and epmd's default is [::]:4369).
+    epmd = 4369;
     gymlog = 8321; # Loopback only; tailnet HTTPS is already covered by Traefik's edge.
     mautrixSignal = 29328;
     mautrixSlack = 29335;
@@ -175,6 +184,7 @@ in {
     sftpgoHttp = 8090;
     sftpgoWebdav = 8091;
     sftpgoTailnetWebdav = 8095;
+    hermesAltWebui = 8787;
     syncthingWebui = 8092;
     traefikDashboard = 8888;
     vaultwarden = 8222;
@@ -187,6 +197,7 @@ in {
     alloy = 12346;
 
     # prometheus exporters
+    redisImmichExporter = 9121;
     prometheusImmichApiExporter = 9201;
     prometheusImmichMicroservicesExporter = 9202;
     prometheusNginxExporter = 9113;

@@ -1,8 +1,8 @@
 # Blender MCP ("MCP for Blender", ahujasid/blender-mcp): registers the
-# `mcp-for-blender` stdio server with EVERY coding-agent harness this repo
-# configures (kilo, pi, omp, claude-code, cline, codex, amp), and keeps the
-# matching Blender ADDON installed + enabled in the user's Blender so the
-# server has something to talk to.
+# `mcp-for-blender` stdio server with the fleet's coding-agent harness (omp;
+# the retired kilo/pi/claude-code/cline/codex/amp feeds went with their
+# modules 2026-12-17), and keeps the matching Blender ADDON installed +
+# enabled in the user's Blender so the server has something to talk to.
 #
 # Architecture (verified live on legion5 2026-11-06): the addon inside a
 # RUNNING Blender owns a plain socket on localhost:PORT (it auto-starts when
@@ -72,32 +72,11 @@
   # `lib/` segment.
   bundledAddon = "${cfg.package}/${pkgs.python3.sitePackages}/blender_mcp/bundled/addon.py";
 
-  # Per-dialect entry mirrors (see header for the verification record).
-  kiloEntry = {
-    type = "local";
-    command =
-      [
-        "${lib.getExe cfg.package}"
-      ]
-      ++ serverArgs;
-    enabled = true;
-  };
+  # The omp entry mirror (see header for the verification record).
   stdioEntry = {
     type = "stdio";
     command = lib.getExe cfg.package;
     args = serverArgs;
-  };
-  piEntry = {
-    command = lib.getExe cfg.package;
-    args = serverArgs;
-  };
-  # cline's own writer emits no `type` key for stdio entries; mirror it.
-  clineEntry = {
-    command = lib.getExe cfg.package;
-    args = serverArgs;
-    env = {};
-    alwaysAllow = [];
-    disabled = false;
   };
 
   # Enabling the add-on in the prefs: a store-side script FILE, not a
@@ -156,8 +135,7 @@ in {
   options.MODULES.services.blenderMcp = {
     enable = mkEnableOption ''
       Blender MCP wiring: the mcp-for-blender stdio server registered with
-      every configured coding-agent harness (kilo, pi, omp,
-      claude-code, cline, codex, amp) plus the matching Blender add-on kept
+      the omp harness plus the matching Blender add-on kept
       installed and enabled in the managed users' Blender prefs. Requires
       Blender installed on the host (users/akos.nix ships it); only hosts where
       Blender exists should enable this.
@@ -233,10 +211,8 @@ in {
     # a full env).
     environment.systemPackages = [cfg.package];
 
-    # The seven harness feeds (each module merges these into the user's own
-    # file; user-added servers survive, see the mcp.servers options).
-    MODULES.services.kilo.mcp.servers = {blender = kiloEntry;};
-    MODULES.services.pi.mcp.servers = {blender = piEntry;};
+    # The omp feed (the module merges into the user's own file; user-added
+    # servers survive, see the mcp.servers options).
     MODULES.services.omp.mcp.servers = {
       blender =
         stdioEntry
@@ -244,15 +220,6 @@ in {
           command = "/run/current-system/sw/bin/${lib.baseNameOf (lib.getExe cfg.package)}";
         };
     };
-    MODULES.services.claudeCode.mcp.servers = {
-      blender = stdioEntry // {env = {};};
-    };
-    MODULES.services.cline.mcp.servers = {blender = clineEntry;};
-    # codex's RawMcpServerConfig and amp's settings entries are both plain
-    # command/args stdio records (deny_unknown_fields on codex's side, so no
-    # `type` key) - the piEntry shape verbatim.
-    MODULES.services.codex.mcp.servers = {blender = piEntry;};
-    MODULES.services.amp.mcp.servers = {blender = piEntry;};
 
     systemd.services.blender-mcp-addon = mkIf cfg.installAddon {
       description = "Install + enable the MCP for Blender add-on (MODULES.services.blenderMcp)";

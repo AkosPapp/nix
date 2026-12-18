@@ -29,6 +29,8 @@
     ];
     # Nightly: pull the fastdds discovery-server image (docker-images-update.nix).
     MODULES.virtualisation.docker-images-update.enable = true;
+    # Weekly: prune unused images + build cache, volumes never touched (docker-gc.nix).
+    MODULES.virtualisation.docker-gc.enable = true;
     # herdr binaries only - no normal user account here (no USERS.akos), so no GUI, and
     # installApp = false keeps vulkan/mesa out of a VM with no display server. hc on PATH
     # makes this box an `hc machine add akos01` target. Why servers stay unmanaged:
@@ -94,6 +96,7 @@
     # Coroot RCA -> Postgres metrics for this box's cluster (immich's DB; the agent here
     # collects it). Role/extensions provisioned by postgresql.nix - note the unit is NOT
     # jailed, it talks to the jailed server through the shared /run/postgresql socket.
+    # Scrape target: coroot.nix's config.yaml render, not the Coroot UI form (see its header).
     MODULES.services.postgres.corootIntegration.enable = true;
     # PLAN §2 Tier A + §3.4 egress LOG (see modules/security/jail.nix; hp carries the full
     # data-tier set). postgresql here serves the Immich stack over the unix socket; the deny
@@ -144,9 +147,25 @@
       jobs = [
         {
           dataset = "zroot/root";
-          plan = "1d=>1h,2w=>1d,8w=>1w";
+          # 2026-12-17 retention re-plan (owner): NO sub-hour tier on purpose -
+          # / is at 97% and immich/loki are write-heavy; COW diffs cost space.
+          # 2026-12-17: journald/audit + Loki/Prometheus (beyond the WAL)
+          # deliberately live in unbacked zroot siblings (logs/metrics-*),
+          # declared in the disko block below.
+          plan = "1d=>1h,2w=>1d,4w=>1w";
         }
       ];
+      # Restore snaps made here during the 2026-12-17 cleanup age out after a week;
+      # znapzend only ever prunes its own labels (module comment).
+      foreignSnapPrune.enable = true;
+    };
+
+    # Weekly ZFS scrub + stale-scrub alert (modules/system/zfs-scrub.nix).
+    # Sat 03:00 staggers vs hp's Sun weekly default; akos01's scrub is 35d
+    # stale (since Nov 12) - the first weekly completes the recovery alert.
+    MODULES.system.zfsScrub = {
+      enable = true;
+      interval = "Sat 03:00";
     };
 
     MODULES.services.fastdds.enable = true;
@@ -358,6 +377,76 @@
             mountpoint = "/nix";
             options.canmount = "noauto";
           };
+          # 2026-12-17: root usage exceeded Loki's 90% WAL cutoff. Keep WAL
+          # headroom independent of root and outside its recursive snapshots;
+          # Immich/application backup retention stays unchanged.
+          loki-wal = {
+            type = "zfs_fs";
+            mountpoint = "/var/lib/loki/wal";
+            options = {
+              compression = "lz4";
+              refquota = "8G";
+              refreservation = "2G";
+              "com.sun:auto-snapshot" = "false";
+              "org.znapzend:enabled" = "off";
+            };
+          };
+          # Unbacked log/metrics siblings (owner call 2026-12-17, same doctrine as
+          # loki-wal above and zroot/scratch on legion5): journald + audit churn and
+          # the hub Loki/Prometheus stores must stop pinning zroot/root's snapshots.
+          # Top-level datasets are outside the only job's scope (zroot/root).
+          # The hub's TSDB (9.1G, the fleet's store) and Loki chunks (467M) move to
+          # their own datasets; coroot (719M, genuinely wanted) and immich STAY on the
+          # backed root. metrics-loki nests the existing loki-wal mount under
+          # /var/lib/loki - systemd orders var-lib-loki.mount before the WAL mount.
+          # Caveat: the LIVE loki unit carries a manual ExecStart override pointing at
+          # /var/lib/loki/config-repair/loki.json (30d retention drop-in from the
+          # Dec-17 disk incident, NOT in this repo). The new mount shadows that file
+          # and the switch regenerates the unit anyway - so decide BEFORE the switch
+          # whether the repair config survives, and copy it out first if it should.
+          #
+          # Live-box parity: create the three datasets by hand BEFORE the switch
+          # (nofail then downgrades a miss to shadowed-root dirs instead of
+          # emergency.target, cf. hosts/hp/disko.nix 2026-10-26) - the zfs create
+          # commands and the post-switch bind-trick cleanup of the shadowed old
+          # dirs are in hosts/hp/disko.nix verbatim (non-recursive binds expose
+          # the UNDER-mount tree, no journald stop).
+          # NOTE for /var/lib/loki: the new dataset starts EMPTY, so the WAL mount
+          # nests fine but the chunks/rules dirs are re-created by loki on first
+          # start (it does not need the old data to boot; the hub store restarts
+          # empty - owner accepted losing it, it is the unbacked half of the plan).
+          # Freed space keeps being pinned by old znapzend snaps until they age out
+          # (4w horizon); `zfs destroy zroot/root@<snap>` hurries it.
+          logs = {
+            type = "zfs_fs";
+            mountpoint = "/var/log";
+            options = {
+              compression = "lz4";
+              "com.sun:auto-snapshot" = "false";
+              "org.znapzend:enabled" = "off";
+            };
+            mountOptions = ["defaults" "nofail"];
+          };
+          metrics-loki = {
+            type = "zfs_fs";
+            mountpoint = "/var/lib/loki";
+            options = {
+              compression = "lz4";
+              "com.sun:auto-snapshot" = "false";
+              "org.znapzend:enabled" = "off";
+            };
+            mountOptions = ["defaults" "nofail"];
+          };
+          metrics-prom = {
+            type = "zfs_fs";
+            mountpoint = "/var/lib/prometheus2";
+            options = {
+              compression = "lz4";
+              "com.sun:auto-snapshot" = "false";
+              "org.znapzend:enabled" = "off";
+            };
+            mountOptions = ["defaults" "nofail"];
+          };
           # immich-pictures = {
           #   type = "zfs_fs";
           #   mountpoint = "/var/lib/immich";
@@ -366,5 +455,20 @@
         };
       };
     };
+
+    # Footprint cuts (owner ask 2026-12-17): 512M journal cap + daily store GC.
+    # Prometheus retention stays the MODULES default (7d) — the hub's TSDB is the
+    # fleet's store; it shrinks only when the owner says so.
+    MODULES.system.journal.enable = true;
+    MODULES.nix.gc = {
+      enable = true;
+      # 38 GB /root/.cache/nix fetcher cache incident 2026-12-17 (modules/nix/gc.nix).
+      cachePrune = true;
+    };
+    # Loki retention: the hub holds every host's logs, so it owns the deletion clock.
+    # 30d never aged anything (nothing was that old before the manual trim); owner
+    # measured ~10 GB / 18 days, so 7d ≈ 4-5 GB steady. hp/legion5 keep the 30d
+    # default - their local Loki is only a reboot buffer, the hub is the store.
+    MODULES.services.loki.retentionPeriod = "7d";
   };
 }

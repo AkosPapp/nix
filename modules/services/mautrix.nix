@@ -469,6 +469,10 @@ in {
           # mattermost-bootstrap incident). It is a 2-minute timer anyway: the next tick retries
           # with the same effect, so activation must never wait on or mind a run.
           ExecStart = "-${acceptInvites}/bin/mautrix-accept-invites";
+          # 2min timer; the script prints only real room-join/DM events, so warning
+          # trims systemd's per-run bookkeeping (172 kB/day on hp, measured 2026-12-17)
+          # without hiding any bridge activity.
+          LogLevelMax = "warning";
           LoadCredential = ["admin_password:${config.sops.secrets.${matrix.adminPasswordSecret}.path}"];
           DynamicUser = true;
           ProtectSystem = "strict";

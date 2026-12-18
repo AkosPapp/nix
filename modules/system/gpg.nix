@@ -20,7 +20,6 @@
       pinentry-tty
       pinentry-qt
       pinentry-all
-      pinentry-rofi
     ];
     # 26.11: bare `gcr` removed (split into gcr_3/gcr_4 by GTK ABI). gcr_3 is the
     # GTK3 gcr-prompter this D-Bus activation always shipped; no GTK4 in this pinentry set.

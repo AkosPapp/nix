@@ -115,6 +115,9 @@ in {
   # sees these Ollama models over localhost.
 
   MODULES.nix.substituters.airlab-attic.enable = true;
+  # binBash flipped explicit 2026-12-17: was silently enabled via the retired
+  # cline module; /bin/bash is agent load-bearing (see modules/system/bin_bash.nix header).
+  MODULES.system.binBash.enable = true;
   MODULES.system.printing.enable = true;
   MODULES.hardware.nvidia.enable = true;
   # Legion GPU mux by BOOT ENTRY (modules/hardware/legion-gpu-mode.nix; owner
@@ -215,7 +218,8 @@ in {
     ];
   };
   # Short local retention: the hub is the store, this box only buffers reboots.
-  services.prometheus.retentionTime = "7d";
+  # Named MODULES option since 2026-12-17 — one writer, cf. hosts/hp/default.nix.
+  MODULES.services.prometheus.retentionTime = "7d";
   MODULES.services.loki = {
     enable = true;
     fleetPushTargets = ["http://100.83.255.5:${toString config.PORTS.loki}/loki/api/v1/push"];
@@ -354,25 +358,47 @@ in {
 
   # PLAN §4: L1 snapshots + push of the persist dataset to hp (L2 side - this laptop is
   # the only box with state that hp does not already hold; hp schedules its own retention
-  # of the received zroot/persist/legion5). §4.2's laptop row is 12/7/4: lighter than the
+  # of the received zroot/persist/legion5). §4.2's laptop row is lighter than the
   # servers because the laptop is often off, and the finer 1h=>1min tier of the old hand
   # config only produced noise across suspend gaps.
+  # 2026-12-17 re-plan (owner): cap 7d - the dev box churns garbage fast, the short
+  # horizon is the point; the 15m tier recovers an accidental rm in a project with
+  # <=15min loss (projects live under zroot/root, covered by both jobs). Known cost:
+  # sub-hour tiers make znapzend's pruning sweep wake 4x/hour - snapshot-list
+  # enumeration only, cheap CPU. The hp destination inherits this plan (no plan attr =
+  # same as local), so the replica caps at 7d too.
   MODULES.system.znapzend = {
     enable = true;
     jobs = [
       {
         dataset = "zroot/root";
-        plan = "12h=>1h,7d=>1d,4w=>1w";
+        # 2026-12-17: journald + Loki/Prometheus deliberately live in the
+        # unbacked zroot siblings (logs/metrics-*) declared in ./disko.nix.
+        plan = "2h=>15min,12h=>1h,7d=>1d";
       }
       {
         dataset = "zroot/persist/legion5";
-        plan = "12h=>1h,7d=>1d,4w=>1w";
+        plan = "2h=>15min,12h=>1h,7d=>1d";
         destinations.hp = {
           host = "root@hp";
           dataset = "zroot/persist/legion5";
         };
       }
     ];
+    # The 2.5-month-old syncoid_legion5_* snaps (2026-12-17) can never come back:
+    # restore-prefix snaps age out after a week.
+    foreignSnapPrune.enable = true;
+  };
+
+  # Build-artifact dirs (.venv/node_modules/target/...) under ~/Projects live in
+  # zroot/scratch behind symlinks (modules/system/scratch-artifacts.nix); the
+  # fanotify watcher redirects at create time, gitignore-gated, and the timer
+  # sweeps what it misses. /scratch is unbacked, so rebuildables leave the
+  # snapshot/replication path. 1.3G migrated by hand 2026-12-17; the daemon
+  # keeps it that way.
+  MODULES.system.scratchArtifacts = {
+    enable = true;
+    roots = ["/home/akos/Projects"];
   };
 
   services.power-profiles-daemon.enable = true;
@@ -405,16 +431,24 @@ in {
   # (microVMs?) only reaches this laptop while the toggle is on.
   MODULES.networking.dns.splitDns = {
     enable = true;
+    tailnetHostRecords."proxmox.robo4you.at" = "10.44.0.3";
     labForward = {
       enable = true;
       interface = "wlo1";
     };
     acceptRoutes = false;
   };
+  MODULES.networking.netbird.selectedNetworks = ["airlab-k8s-lb"];
+  MODULES.networking.netbird.remoteSessionHosts = ["hp"];
   # The TU VPN's fast path from afar: hp terminates openconnect inside the lab (LAN-adjacent
   # to the gateway, no TCP-in-TCP collapse) and the tailnet carries the transit; the direct
   # openconnect path stays the on-campus one. Both live in ONE wofi entry "TU VPN"
   # (tuvpn-menu, modules/networking/tuvpn.nix), which disconnects both modes before
   # connecting whichever you pick.
   MODULES.networking.tuvpn.viaHost = "hp";
+
+  # Footprint cuts (owner ask 2026-12-17): the 2.6G journal was the trigger;
+  # 512M cap + daily store GC.
+  MODULES.system.journal.enable = true;
+  MODULES.nix.gc.enable = true;
 }

@@ -126,6 +126,8 @@
   );
   quietFleet = builtins.foldl' (acc: d: acc // d) {} quietDeclarations;
   quietCollisions = builtins.length (builtins.attrNames quietFleet) != builtins.foldl' (n: d: n + builtins.length (builtins.attrNames d)) 0 quietDeclarations;
+  latencySlis = builtins.foldl' (acc: hc: lib.recursiveUpdate acc hc.config.MODULES.services.corootAlerts.latencySlis) {} (builtins.attrValues nixosConfigurations);
+  latencySlisJson = pkgs.writeText "coroot-latency-slis.json" (builtins.toJSON latencySlis);
 
   # Both python programs are stdlib-only; run them straight off pkgs.python3.
   receiverPy = ./coroot-alerts/receiver.py;
@@ -282,6 +284,29 @@ in {
         patterns and the off-flags, so the DB converges on this declaration - remove an
         entry and its apps fall back to "application" and notify again.
       '';
+    };
+
+    latencySlis = mkOption {
+      default = {};
+      description = "Application IDs without cluster prefix mapped to native execution-time latency SLIs, reconciled into every Coroot project.";
+      type = types.attrsOf (types.submodule {
+        options = {
+          histogramQuery = mkOption {
+            type = types.str;
+            description = "Prometheus histogram bucket selector measuring execution duration in seconds.";
+          };
+          objectiveBucket = mkOption {
+            type = types.float;
+            default = 0.5;
+            description = "Execution-time latency objective in seconds.";
+          };
+          objectivePercentage = mkOption {
+            type = types.float;
+            default = 99.0;
+            description = "Percentage of operations required to meet the latency objective.";
+          };
+        };
+      });
     };
 
     diagnoseOn = mkOption {
@@ -522,7 +547,7 @@ in {
         # Apply Nix changes (new receiver URL, rotated token, quiet-set edits) immediately,
         # not on the next timer tick: any rebuild whose store diff touches these paths
         # restarts the pass.
-        restartTriggers = [receiverPy configurePy quietCategoriesJson];
+        restartTriggers = [receiverPy configurePy quietCategoriesJson latencySlisJson];
         # A failed boot-time pass (coroot still migrating) retries for a bit on its own;
         # the timer is the durable backstop, so no start-limit-hit wedging.
         unitConfig.StartLimitIntervalSec = 0;
@@ -542,6 +567,7 @@ in {
             # Not a secret (patterns only), but the same stdlib-read path as the two
             # above; a store path is fine for LoadCredential.
             "quiet_categories:${quietCategoriesJson}"
+            "latency_slis:${latencySlisJson}"
           ];
           ExecStart = "${pkgs.python3}/bin/python3 ${configurePy}";
           NoNewPrivileges = true;

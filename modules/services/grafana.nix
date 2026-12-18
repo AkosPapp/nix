@@ -67,7 +67,13 @@ in {
 
     defaultDashboardPath = mkOption {
       type = types.nullOr types.str;
-      default = "/var/lib/grafana-dashboards/system-overview-v1.json";
+      # The git-provided Fleet Overview (uid fleet-overview-v2): /etc/grafana-fleet-dashboards
+      # is populated by the same switch that re-renders grafana.ini, so the path can never
+      # dangle the way the old syncthing-seeded system-overview-v1.json default did (that
+      # file existed only as a one-off grafana-export-dashboards artifact). Grafana
+      # reads this file directly as the home dashboard - it is not a provider save, so the
+      # uid does not have to be unique against the dashboardsDir copies.
+      default = "/etc/grafana-fleet-dashboards/fleet-overview.json";
       example = "/var/lib/grafana-dashboards/system-overview-v1.json";
       description = ''
         Absolute path to a dashboard JSON (e.g. one provisioned under `dashboardsDir`) to
@@ -184,6 +190,19 @@ in {
 
     MODULES.services.syncthing.enable = true;
     MODULES.services.syncthing.shares = [cfg.dashboardsDir];
+
+    # The core fleet boards. Registered here (not as the option default - a `default` is
+    # shadowed the moment any module ASSIGNS providedDashboards, which traefik/service-graph/
+    # coroot all do) and merged with theirs via the attrsOf // merge. Concern-owners may
+    # register more from their own modules. fleet-overview is ALSO the home dashboard
+    # (defaultDashboardPath), service-detail is its per-unit drill-down; audit +
+    # ids-events are the auditd/suricata boards (uids fleet-audit-v1 / fleet-ids-drill-v1).
+    MODULES.services.grafana.providedDashboards = {
+      "fleet-overview.json" = ../../dashboards/fleet-overview.json;
+      "service-detail.json" = ../../dashboards/service-detail.json;
+      "audit.json" = ../../dashboards/audit.json;
+      "ids-events.json" = ../../dashboards/ids-events.json;
+    };
 
     MODULES.networking.traefik.enable = true;
     MODULES.networking.traefik.services.grafana = "127.0.0.1:${toString config.PORTS.grafana}";

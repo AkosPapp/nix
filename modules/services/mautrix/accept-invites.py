@@ -81,7 +81,7 @@ def ensure_space(token):
         "creation_content": {"type": "m.space"},
         "preset": "private_chat",
     })
-    print("created space %s (%s)" % (created["room_id"], SPACE_NAME))
+    print("created space %s (%s)" % (created["room_id"], SPACE_NAME), file=sys.stderr)
     return created["room_id"]
 
 
@@ -102,7 +102,7 @@ def ensure_space_children(token, space_id):
             continue
         request("PUT", room_path(space_id, "/state/m.space.child/" + urllib.parse.quote(room_id, safe="")),
                 token, body={"via": [DOMAIN]})
-        print("added %s to %s" % (room_id, SPACE_NAME))
+        print("added %s to %s" % (room_id, SPACE_NAME), file=sys.stderr)
 
 
 def m_direct(token):
@@ -149,7 +149,7 @@ def ensure_bridge_dms(token, space_id):
                 child = room_path(space_id, "/state/m.space.child/" + urllib.parse.quote(extra, safe=""))
                 if request("GET", child, token, none_on_404=True):
                     request("PUT", child, token, body={})
-                print("left duplicate DM %s (%s)" % (extra, bot))
+                print("left duplicate DM %s (%s)" % (extra, bot), file=sys.stderr)
             keep = dups[-1][1]
         elif dm.get(bot):
             continue
@@ -160,14 +160,14 @@ def ensure_bridge_dms(token, space_id):
                 "is_direct": True,
             })
             keep = created["room_id"]
-            print("opened DM with %s (%s)" % (bot, keep))
+            print("opened DM with %s (%s)" % (bot, keep), file=sys.stderr)
         if bot not in dm:
             dm[bot] = [keep]
             dm_changed = True
     if dm_changed:
         request("PUT", "/_matrix/client/v3/user/%s/account_data/m.direct" % urllib.parse.quote(USER_ID, safe=""),
                 token, body=dm)
-        print("updated m.direct")
+        print("updated m.direct", file=sys.stderr)
 
 
 def inviter(invite_state):
@@ -210,7 +210,7 @@ def main():
                 continue
             try:
                 request("POST", room_path(room_id, "/join"), token, body={})
-                print("joined %s (invited by %s)" % (room_id, sender))
+                print("joined %s (invited by %s)" % (room_id, sender), file=sys.stderr)
             except Exception as e:  # keep going; the next run retries
                 failed += 1
                 print("failed to join %s: %s" % (room_id, e), file=sys.stderr)

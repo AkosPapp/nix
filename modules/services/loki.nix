@@ -5,7 +5,8 @@
 #   * modules contribute tailing/parsing pipelines through
 #     MODULES.services.loki.extraAlloyBlocks (the sshClient.blocks pattern: this module is
 #     the single writer of /etc/alloy/config.alloy, contributors just append River blocks).
-#     Tailed files must be readable by "other": Alloy runs as a DynamicUser;
+#     Tailed files must be readable by "other": Alloy runs as the static `alloy`
+#     service user (static since 2026-12-17, see the jail-break comment on the unit below);
 #   * contributed streams are written to `loki.write.fleet`, which pushes every URL in
 #     MODULES.services.loki.fleetPushTargets (empty = this host IS the aggregator, and the
 #     writer resolves to the local Loki; a pushing host mirrors to the aggregator AND keeps
@@ -22,6 +23,7 @@
 {
   config,
   lib,
+  pkgs,
   nixosConfigurations ? {},
   configName ? "",
   ...
@@ -110,6 +112,39 @@ in {
         of the file, others contribute source/pipeline blocks. Blocks may reference
         `loki.write.local` and `loki.write.fleet`, which this module always defines. The
         whole file (and thus these blocks) only exists while this module is enabled.
+      '';
+    };
+
+    retentionPeriod = mkOption {
+      type = types.str;
+      default = "30d";
+      example = "7d";
+      description = ''
+        limits_config.retention_period for this Loki: how old log data may get before the
+        compactor deletes it. The compactor's retention deletion (retention_enabled +
+        delete_request_store=filesystem, set unconditionally below) was verified RUNNING
+        on akos01 2026-12-17 (expiration.go "smallest retention period" every 15 min) -
+        data only "never aged" because nothing was older than the hardcoded 30d when the
+        hub's disk ran out; the hub host therefore pins 7d (measured 2026-12-17:
+        ~10 GB / 18 days of fleet logs, 7d ~= 4-5 GB steady). Raising it later costs disk
+        linearly; lowering it only ever deletes.
+      '';
+    };
+
+    logLevel = mkOption {
+      type = types.str;
+      default = "warn";
+      example = "info";
+      description = ''
+        Loki's own server.log_level. Default warn because of self-amplification: Loki's
+        INFO chatter (ring heartbeats, per-query plumbing, the compactor's 15-min
+        expiration line) rides journald -> Alloy's journal tail -> Loki itself, so the
+        store writes its own diary. Measured akos01 2026-12-17: 4 065 loki lines/day of
+        ~200k journald lines (~2%). Deliberately NOT paired with a
+        journal-tail exclusion of unit="loki.service": the owner reads Loki's own logs in
+        the hub, warn is the volume lever, the stream stays complete. Errors and warnings
+        still ship: compactor delete failures stay visible. Loki 3.7 rejects a top-level
+        log_level key (verified with -verify-config), hence server.log_level.
       '';
     };
 
@@ -316,7 +351,19 @@ in {
             }
           ];
 
-          limits_config.retention_period = "30d";
+          limits_config.retention_period = cfg.retentionPeriod;
+          server.log_level = cfg.logLevel;
+          # 2026-12-17: the hub's concurrent fleet writers exceed the default
+          # 4 MiB/s during replay after an outage; retain a bounded 8 MiB/s
+          # budget and enough burst capacity for their simultaneous batches.
+          limits_config.ingestion_rate_mb =
+            if cfg.acceptFleetPush
+            then 8
+            else 4;
+          limits_config.ingestion_burst_size_mb =
+            if cfg.acceptFleetPush
+            then 16
+            else 6;
           # 2026-11-12: the previous out_of_order_time_window is not a Loki
           # config field (the real config validator rejected the whole build).
           # Keep Loki's supported unordered ingestion and its default window;
@@ -378,7 +425,91 @@ in {
       # contributed pipelines mint (stage.metrics on the Suricata EVE tail) on /metrics
       # there, and the prometheus scrape job below reads the same PORTS key.
       services.alloy.extraFlags = ["--server.http.listen-addr=127.0.0.1:${toString p.alloy}"];
+
+      # 2026-12-17: static service user instead of the nixpkgs module's DynamicUser.
+      # A DynamicUser's StateDirectory lives under /var/lib/private/alloy (with
+      # /var/lib/alloy a symlink onto it), inside audit.nix's jail-break watch - its
+      # positions-file churn was 98% of that key's events (see the -p x rule comment in
+      # modules/security/audit.nix). A random per-boot uid also means nothing outside
+      # the unit can name its files - the same reason homepage.nix went static
+      # (2026-10-24 audit #5). The pinned alloy module hardcodes `DynamicUser = true`
+      # with no user/group option, so mkForce is the only lever.
+      # SupplementaryGroups=systemd-journal (journal tail needs it) is pinned as
+      # extraGroups on the user too, so the membership survives regardless of
+      # unit-level group handling for static users.
+      #
+      # The state dir is RENAMED to alloy-state, deliberately: converting
+      # /var/lib/alloy in place from the DynamicUser symlink to a real dir is a race
+      # that cannot be won (measured on legion5 2026-12-18 with systemd-run: PID1
+      # exits 238/STATE_DIRECTORY whenever the path is a symlink, and during an
+      # activation the old unit's stop/start cycle re-creates the symlink after any
+      # pre-start migration - the switch failed exactly there). Under a fresh name
+      # nothing else ever owns or recreates the path, so no ordering can collide.
+      # alloy stores its component dir relative to WorkingDirectory, so the pair
+      # StateDirectory/WorkingDirectory moves together; the migration below carries
+      # data-alloy (positions + storage) over.
+      users.users.alloy = {
+        isSystemUser = true;
+        group = "alloy";
+        extraGroups = ["systemd-journal"];
+      };
+      users.groups.alloy = {};
+      systemd.services.alloy.serviceConfig = {
+        DynamicUser = lib.mkForce false;
+        User = "alloy";
+        Group = "alloy";
+        StateDirectory = lib.mkForce "alloy-state";
+        WorkingDirectory = lib.mkForce "%S/alloy-state";
+      };
+
+      # One-shot migration (old DynamicUser layouts only): carry the tail positions +
+      # component storage from wherever the old unit kept them into the new dir, then
+      # unlink the stale /var/lib/alloy symlink and drop the private copy. Positions
+      # must survive or the EVE tail re-reads gigabytes from offset 0 (tail_from_end
+      # defaults to false). Runs as root (plain oneshot; alloy's User= does not
+      # apply). Idempotent: once /var/lib/alloy-state/data-alloy exists, no-op.
+      systemd.services.alloy-state-migrate = {
+        description = "Carry alloy's DynamicUser state into the static /var/lib/alloy-state";
+        wantedBy = ["alloy.service"];
+        before = ["alloy.service"];
+        serviceConfig = {
+          Type = "oneshot";
+        };
+        script = ''
+          new=/var/lib/alloy-state
+          mkdir -p "$new"
+          if [ ! -e "$new/data-alloy" ]; then
+            for src in $(readlink -f /var/lib/alloy 2>/dev/null) /var/lib/private/alloy; do
+              if [ -d "$src" ] && [ -e "$src/data-alloy" ]; then
+                ${pkgs.coreutils}/bin/mv "$src/data-alloy" "$new/"
+                break
+              fi
+            done
+          fi
+          # Unlink the stale symlink only while it still points into private/; the
+          # old unit may re-create it any time before the switch settles, and a
+          # dangling link here is inert (the unit never follows it anymore).
+          if [ -L /var/lib/alloy ] && [ "$(readlink /var/lib/alloy)" = "private/alloy" ]; then
+            rm -f /var/lib/alloy
+          fi
+          ${pkgs.coreutils}/bin/rmdir /var/lib/alloy 2>/dev/null || true
+          rm -rf /var/lib/private/alloy
+          chown -R alloy:alloy "$new"
+          chmod 0750 "$new"
+        '';
+      };
+
       environment.etc."alloy/config.alloy".text = ''
+          // Alloy's own INFO chatter rides the very journal tail it runs (alloy ->
+          // journald -> alloy -> loki), so it shares MODULES.services.loki.logLevel with
+          // Loki. No CLI flag exists for this on the pinned alloy (verified against
+          // `alloy run --help` on akos01 2026-12-17); the River logging block is the
+          // first-class knob (alloy validate: ok).
+          logging {
+            level  = "${cfg.logLevel}"
+            format = "logfmt"
+          }
+
           loki.relabel "journal" {
             forward_to = []
 
@@ -418,8 +549,28 @@ in {
               }
             }
 
+            // Audit events (modules/security/audit.nix's forwarder) ride this same
+            // stream; pull their rule key into a label so the hub's dashboards/alerts
+            // select on audit_key= directly instead of re-regexing every query.
+            // Cardinality guard: the key universe is bounded by that module's fixed
+            // rule set - mount, modules, ptrace, kernel, secret-access, sops-access,
+            // jail-break, model-dir, pg-data, svc-exec-<user> (widest family, bounded
+            // by MODULES.security.audit.execUsers: 1 value on akos01, 3 on hp) =
+            // < 20 label values fleet-wide. Lines without a key= stay unlabelled.
+            stage.match {
+              selector = "{unit=\"audit-forward.service\"}"
+              stage.regex {
+                expression = "key=\"(?P<audit_key>[^\"]+)\""
+              }
+              // One-line map: the alloy fmt check (alloy-config-checked derivation,
+              // runs on the real toplevel build) rejects a multi-line single-entry map
+              // with "missing ',' in field list" - the runtime `alloy validate`
+              // parser accepts it, the fmt checker does not.
+              stage.labels { values = { audit_key = "" } }
+            }
+
             stage.label_keep {
-              values = ["job", "host", "unit", "level"]
+              values = ["job", "host", "unit", "level", "audit_key"]
             }
           }
 

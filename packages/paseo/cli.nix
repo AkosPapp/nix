@@ -6,13 +6,13 @@
 }:
 buildNpmPackage rec {
   pname = "getpaseo-cli";
-  version = "0.15.3";
+  version = "0.21.6";
 
   # The daemon (@getpaseo/server, a dependency) ships its bundled web UI inside its own npm
   # tarball (dist/server/web-ui), so no extra assets are needed to serve the dashboard.
   src = fetchurl {
     url = "https://registry.npmjs.org/@getpaseo/cli/-/cli-${version}.tgz";
-    hash = "sha256-d0Gp7cUFsTa+/HhP2iEA6FCwVcFFrSRVxuBiu1mJP1g=";
+    hash = "sha256-Mgw66voc4racsDMk04cbeMKsQjObef4OHFxVTp7n7Kk=";
   };
 
   # The npm tarball carries no lockfile; this one was generated from the tarball's own
@@ -23,7 +23,7 @@ buildNpmPackage rec {
     cp ${./package-lock.json} ./package-lock.json
   '';
 
-  npmDepsHash = "sha256-J+jj8Q9YaHLVvG/3T0usY042wa7IQkm/mfAo2uiEk5o=";
+  npmDepsHash = "sha256-3csIMgF7p53UEulfwVtEA4X9fBboWRXQIhkJx0eu9ZE=";
 
   # Pure-JS dependency tree (ws, zod, commander, ...) and a prebuilt dist/ - nothing to
   # compile, and the root build/prepack scripts want the monorepo's tsconfig, absent here.

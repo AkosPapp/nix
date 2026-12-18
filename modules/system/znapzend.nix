@@ -183,7 +183,12 @@
       plan = mkOption {
         type = types.str;
         example = "1d=>1h,2w=>1d,8w=>1w";
-        description = "Local retention plan (znapzend retention=>interval syntax).";
+        description = ''
+          Local retention plan (znapzend retention=>interval syntax). Unit
+          trap (measured 2026-12-18: "2h=>15m" died at znapzend-pre-start):
+          znapzend's parser takes only whole words - `min` is minutes, a bare
+          `m` is MONTHS, so a 15-minute tier must be written `15min`.
+        '';
       };
       destinations = mkOption {
         type = types.attrsOf (
@@ -280,6 +285,63 @@ in {
         type = types.str;
         example = "ssh-ed25519 AAAA... znapzend-hp-to-akos01";
         description = "Public key line of the source's replication keypair.";
+      };
+    };
+
+    foreignSnapPrune = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Age-out sweeper for snapshots znapzend does NOT own. znapzend prunes only the
+          labels it created (@YYYY-MM-DD-HHMMSS); operator-made restore/backup snaps
+          (syncoid_*, pre-*, manual-*) are invisible to it and were measured pinning
+          hundreds of GB for months (legion5: 2.5-month-old syncoid snaps; hp: manual
+          pre-joplin-cleanup; the akos01 176 GiB audit.log was pinned by exactly such
+          stale snapshots for 8 weeks). Daily unit destroys foreign-prefix snapshots
+          older than `olderThan`. No znapzend interaction: replication only ever reads
+          or prunes its own labels, so a foreign snap is never a replication input.
+        '';
+      };
+
+      prefixes = mkOption {
+        type = types.listOf types.str;
+        default = ["syncoid_" "pre-" "manual-" "rollback-"];
+        example = ["backup-"];
+        description = ''
+          Snapshot LABEL prefixes owned by restore/backup operations (exact prefix match
+          on the part after @, never a mid-name substring). The sweep additionally skips
+          the znapzend scheme (@4-digit-year labels) and @blank unconditionally, so a
+          mis-set prefix can never eat the retention-managed history.
+        '';
+      };
+
+      olderThan = mkOption {
+        type = with types; addCheck str (s: builtins.match "[0-9]+[smhdw]" s != null);
+        default = "7d";
+        example = "2w";
+        description = ''
+          Age past which a foreign-prefixed snapshot is destroyed. Age comes from the
+          snapshot's creation PROPERTY (`zfs list -p`, epoch), never from the label text:
+          manual names are arbitrary (pre-pg18-20261211 vs pre-joplin-cleanup-2026-11-27)
+          and name parsing would mis-age them.
+        '';
+      };
+
+      dryRun = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Log what would be destroyed (journal: systemctl start znapzend-foreign-snap-prune) without destroying anything.";
+      };
+
+      dates = mkOption {
+        type = types.str;
+        default = "05:10";
+        description = ''
+          OnCalendar for the sweep (systemd.time(7); Persistent=true catches up).
+          Off the znapzend :00/:20 snapshot window on purpose, cf. the docker-images-update
+          04:15 precedent.
+        '';
       };
     };
   };
@@ -487,6 +549,81 @@ in {
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "-${pkgs.zfs}/sbin/zfs create -p ${cfg.acceptPush.datasetPrefix}";
+        };
+      };
+    })
+
+    # ---- Foreign-snapshot age-out (operator-made restore snaps) ------------------------------
+    (mkIf cfg.foreignSnapPrune.enable {
+      systemd.services.znapzend-foreign-snap-prune = let
+        # "7d" -> seconds, resolved at eval time; the script itself never parses units.
+        olderThanSeconds = let
+          m = builtins.match "([0-9]+)([smhdw])" cfg.foreignSnapPrune.olderThan;
+          mult =
+            {
+              s = 1;
+              m = 60;
+              h = 3600;
+              d = 86400;
+              w = 604800;
+            }.${
+              builtins.elemAt m 1
+            };
+        in
+          toString (builtins.fromJSON (builtins.elemAt m 0) * mult);
+        prefixGlobs = lib.concatMapStringsSep "|" (p: "${p}*") cfg.foreignSnapPrune.prefixes;
+      in {
+        description = "Destroy stale non-znapzend snapshots (restore/backup prefixes)";
+        serviceConfig = {
+          Type = "oneshot";
+          # akos01's manual batch destroy took minutes for 200+ snaps; the sweep may sit
+          # in `zfs destroy` a long time per snap (originational frees are not cheap).
+          TimeoutStartSec = "1h";
+          ExecStart = pkgs.writeShellScript "znapzend-foreign-snap-prune" ''
+            set -u
+            # Single-instance: systemd serializes the unit, but operators run this
+            # script ad-hoc too (that is how it gets dryRun-tested) - flock keeps the
+            # two from destroying the same snaps concurrently. -n: a concurrent second
+            # run exits 0 silently, the first one already covers the sweep.
+            exec 9>/run/lock/znapzend-foreign-snap-prune.lock
+            ${pkgs.util-linux}/bin/flock -n 9 || exit 0
+
+            now=$(${pkgs.coreutils}/bin/date +%s)
+            # -p: numeric units (creation=epoch, used=bytes); age from the creation
+            # property per the olderThan option, never from the label text.
+            ${pkgs.zfs}/bin/zfs list -H -p -t snapshot -o name,creation,used | while IFS=$'\t' read -r name created used; do
+              label=''${name##*@}
+              # Belt over braces: the hard skip of znapzend's own scheme and the
+              # install-time @blank, so even a mis-set prefix list cannot touch
+              # retention-managed history.
+              case "$label" in
+                [0-9][0-9][0-9][0-9]-*|blank) continue ;;
+                ${prefixGlobs}) ;;
+                *) continue ;;
+              esac
+              [ $((now - created)) -gt ${olderThanSeconds} ] || continue
+              # Reconstructable decision record: name + creation + space pinned.
+              ${pkgs.util-linux}/bin/logger -t znapzend-foreign-snap-prune \
+                "${
+              if cfg.foreignSnapPrune.dryRun
+              then "dry-run: would destroy"
+              else "destroying"
+            } $name (created $(${pkgs.coreutils}/bin/date -d "@$created" -Iseconds), used $used bytes)"
+              ${
+              if cfg.foreignSnapPrune.dryRun
+              then ": # dryRun: no destroy"
+              else "${pkgs.zfs}/sbin/zfs destroy \"$name\""
+            }
+            done
+          '';
+        };
+      };
+      systemd.timers.znapzend-foreign-snap-prune = {
+        description = "Daily sweep of stale non-znapzend snapshots";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = cfg.foreignSnapPrune.dates;
+          Persistent = true;
         };
       };
     })

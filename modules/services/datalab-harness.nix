@@ -145,10 +145,7 @@
     then "printf '%s' '" + sq (builtins.readFile cfg.hcBootstrap.script) + "' | sh; "
     else "";
 
-  # name -> the REMOTE command string the pinned ssh runs (its own nested quote for the
-  # remote tmux's shell word). Kept per-name so runtime never assembles quotes: the
-  # literal lands in the wrapper's case arms and is handed to ssh as ONE argv element
-  # (no eval anywhere).
+  # The remote command is one ssh argv element; runtime never assembles quotes.
   # A harness that carries a `port` is a WEB-UI harness (UltraTrainer): its remote cmd
   # gains `<portEnv>=<port>; export <portEnv>` so the app binds the head-side END of the
   # hp loopback tunnel, and one PORTS entry names both sides. The `VAR=x; export VAR;
@@ -159,8 +156,8 @@
     then hc.cmd
     else "${hc.portEnv}=${toString hc.port}; export ${hc.portEnv}; ${hc.cmd}";
 
-  # name -> harness whose cmd carries a web port; these get a persistent loopback tunnel
-  # + a Traefik subdomain under `datalab.hp` (see the web-tunnel block in the config).
+  # Web harnesses forward their UI over the same SSH connection as their tmux
+  # attachment. No idle connection may keep a TU slot alive without a harness.
   webHarnesses = lib.filterAttrs (_: hc: hc.port != null) cfg.harness;
 
   remoteCmdFor = name: cmd: "exec tmux new -As harness-${name} '${sq (bootPrefix + cmd)}'";
@@ -170,15 +167,11 @@
 
   arms =
     lib.concatStringsSep "\n        "
-    (
-      lib.mapAttrsToList (
-        n: c:
-          if c.cmd == ""
-          then "${n}) printf '' ;;"
-          else "${n}) printf '%s\n' '${sq (remoteCmdFor n (harnessCmd c))}' ;;"
-      )
-      cfg.harness
-    );
+    (lib.mapAttrsToList (n: c:
+      if c.cmd == ""
+      then "${n}) printf '' ;;"
+      else "${n}) printf '%s\\n' '${agentLaunchers.${n}}/bin/datalab-${n}' ;;")
+    cfg.harness);
 
   namesAlt = lib.concatStringsSep "|" (builtins.attrNames cfg.harness);
 
@@ -226,6 +219,16 @@
       # terminal failed" (same trap as the wrapper's hc run).
       TERM=xterm-256color
       export TERM
+      ${lib.optionalString (hc.port != null) ''
+        # 2026-12-17: the boot tunnel retried a refused cluster every 10s even
+        # with no app running. The harness now owns the forward and its errors.
+        # Multiplex repeat attachments so they share one loopback listener; no
+        # ControlPersist means the master never outlives its attached harness.
+        set -eu
+        umask 077
+        controlDir="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/datalab-harness"
+        mkdir -p "$controlDir"
+      ''}
       # Arguments are NOT threaded into the remote tmux command: the tmux session
       # name is the identity of the harness (one attached agent, re-attached by
       # name), so a second launch with different flags would silently join the
@@ -233,7 +236,12 @@
       if [ "$#" -gt 0 ]; then
         echo "datalab-${name}: opens the attached cluster session (${hc.cmd}); arguments ignored" >&2
       fi
-      exec ${fallbackSsh}/bin/datalab-ssh -F ${sshConfig} -t datalab-harness ${
+      exec ${fallbackSsh}/bin/datalab-ssh -F ${sshConfig} ${lib.optionalString (hc.port != null) ''
+        -o ExitOnForwardFailure=yes -o ControlMaster=auto -o ControlPersist=no \
+        -o ControlPath="$controlDir/web-${name}" \
+        -L 127.0.0.1:${toString hc.port}:localhost:${toString hc.port} \
+      ''}\
+        -t datalab-harness ${
         lib.escapeShellArg (remoteCmdFor name (harnessCmd hc))
       }
     '';
@@ -255,8 +263,8 @@
     set -eu
     JQ="${pkgs.jq}/bin/jq"
     SSH="${pkgs.openssh}/bin/ssh"
-    # The interactive panes dial through the agent-fallback wrapper (rsh/web-tunnels
-    # below are BatchMode machine traffic and keep the raw ssh - no agent needed).
+    # Interactive panes use the same launchers as the account's app-menu shims;
+    # this includes web forwarding and the git-agent fallback.
     PANE="${fallbackSsh}/bin/datalab-ssh"
     # hc comes from MODULES.services.herdr (pkgs-unstable.herdr-core); resolved at
     # runtime, not baked, so a host whose pin lacks herdr-core gets the assertion's
@@ -266,7 +274,7 @@
       exit 3
     fi
     KNOWN="${lib.concatStringsSep " " (builtins.attrNames cfg.harness)}"
-    # harness_cmd NAME -> the remote command on stdout (EMPTY for a bare-shell harness),
+    # harness_cmd NAME -> launcher path (EMPTY for a bare-shell harness),
     # rc=1 for an unknown name.
     harness_cmd() {
       case "$1" in
@@ -314,19 +322,16 @@
           # Sweep a finished record before re-dialling so the app shows one tile, not a
           # graveyard of exits.
           $HC rm "$T" >/dev/null 2>&1 || true
-          # "$CMD" as ONE argv element: ssh must receive the whole remote command as a
-          # single argument (hc passes its argv to ssh verbatim - splitting it here would
-          # survive ssh's space-join by luck only). Empty CMD (bare-shell harness) ->
-          # ssh with no remote command = login shell.
+          # Nonempty CMD is the shared launcher; it owns quoting and any web forward.
+          # Empty CMD (bare-shell harness) -> ssh with no remote command = login shell.
           # env TERM=xterm-256color: hc's pty advertises its own identity (TERM=ghostty)
           # and datalab has no ghostty terminfo - the remote tmux died with "open
           # terminal failed: terminal does not support clear" (measured 2026-11-11).
           # Overriding at the ssh process fixes pty-req for BOTH branches (agent and
           # bare shell), so vim/less on datalab also resolve.
-          # $PANE (not $SSH): the hc-spawned terminal runs in the CORE's env (no
-          # SSH_AUTH_SOCK), so it needs the git-agent fallback - see fallbackSsh.
+          # Bare shells need $PANE's git-agent fallback; named launchers use it too.
           if [ -n "$CMD" ]; then
-            $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color $PANE -F ${sshConfig} -t datalab-harness "$CMD" >/dev/null
+            $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color "$CMD" >/dev/null
           else
             $HC run --bg --no-parent --name "$T" -- env TERM=xterm-256color $PANE -F ${sshConfig} -t datalab-harness >/dev/null
           fi
@@ -423,10 +428,10 @@ in {
             example = literalExpression "config.PORTS.ultraTrainer";
             description = ''
               Set for a WEB-UI harness: the port the app listens on at the CLUSTER
-              head. It turns the harness into three things at once - the remote cmd
-              gains a `<portEnv>=<port>` export (see portEnv), hp runs a persistent
-              loopback ssh tunnel `hp:<port> -> head:<port>` (so the app is reachable
-              without the human opening a browser-side -L forward), and Traefik gets
+              head. The remote cmd gains a `<portEnv>=<port>` export (see portEnv),
+              and the harness's SSH attachment carries a loopback forward
+              `hp:<port> -> head:<port>`. No tunnel runs before launch or after the
+              owning attachment exits. Traefik gets
               `<webSubdomain>.datalab.hp` pointing at it. One number for both ends,
               from PORTS (AGENTS.md: no hardcoded ports).
             '';
@@ -679,13 +684,10 @@ in {
     }
 
     # ---------------------------------------------------------------- web harnesses -------
-    # A harness with `port` (UltraTrainer) is reachable without the human doing anything:
-    # a persistent loopback ssh tunnel on hp (`hp:<port> -> head:<port>`, the same -F
-    # config + key the panes use, verified 2026-11-13 to forward fine for this account)
-    # plus a Traefik subdomain under the `datalab` DNS alias (the alias resolves the whole
-    # subtree, so this block only adds the router + cert). The app itself only starts when
-    # the harness is spawned from herdr (dl-ultra-trainer); until then Traefik answers
-    # 502 on the refused loopback - spawning from the menu is the on-switch.
+    # The app and its loopback forward start together from either launcher path.
+    # A refused SSH connection fails the harness visibly, without a restart loop.
+    # Traefik remains configured while idle and returns 502 until the app is running;
+    # an idle route is not evidence that the remote application is healthy.
     (mkIf (webHarnesses != {}) {
       assertions = [
         {
@@ -700,43 +702,6 @@ in {
         "*.datalab.${config.MODULES.networking.traefik.domain}"
       ];
 
-      # One tunnel unit per web harness. ssh -N -o ExitOnForwardFailure: bind-or-die, so
-      # a stale forward never silently shadows the port; BatchMode + the pinned
-      # known_hosts = zero interactive prompts; ServerAlive reaps a zombie forward when
-      # tun0 dies without a FIN (same policy as the panes, ~45s: this fronts a UI, not a
-      # login). StartLimitIntervalSec=0: Restart=always must survive the TU gateway's
-      # session-expiry windows (dial fails every ConnectTimeout+RestartSec until TU
-      # re-auths) - the default 5-in-10s would FAIL the unit permanently on a bad night
-      # and need a manual reset-failed (the tuvpn unit's own reasoning, same cadence).
-      systemd.services =
-        lib.mapAttrs' (
-          n: hc:
-            lib.nameValuePair "datalab-web-${n}" {
-              description = "Loopback tunnel to the ${n} web UI on the TU cluster (hp:${toString hc.port} -> head:${toString hc.port})";
-              wantedBy = ["multi-user.target"];
-              after = ["network-online.target" "tuvpn.service" "datalab-harness-key.service"];
-              wants = ["network-online.target" "datalab-harness-key.service"];
-              unitConfig.StartLimitIntervalSec = 0;
-              serviceConfig = {
-                Type = "simple";
-                User = cfg.terminalAccess.user;
-                ExecStart = "${pkgs.openssh}/bin/ssh -F ${sshConfig} -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -N -L 127.0.0.1:${toString hc.port}:localhost:${toString hc.port} datalab-harness";
-                Restart = "always";
-                RestartSec = "10s";
-                # A failed DIAL is this unit's normal Tuesday (TU re-auth windows, the
-                # gateway's DNS being transiently unresolvable - measured on the hp switch
-                # 2026-11-13 14:17: a 1-minute WAN/DNS blip made ssh exit 255 during
-                # activation, systemd filed the unit failed, and the whole switch rolled
-                # back on status 4). ssh's network-failure code is 255: treat it as a
-                # clean exit so the unit never enters `failed` - Restart=always re-dials
-                # anyway, and a persistent outage shows as auto-restart churn, not as a
-                # failed unit (StartLimitIntervalSec=0 above keeps it retrying forever).
-                SuccessExitStatus = "255";
-              };
-            }
-        )
-        webHarnesses;
-
       # Traefik: one subdomain per web harness -> its loopback tunnel. The service KEY is
       # "<webSubdomain>.datalab" so hostOf yields "<webSubdomain>.datalab.hp" - one label
       # below the `datalab` alias, which DNS already answers; joining traefik.services is
@@ -750,11 +715,7 @@ in {
         )
         webHarnesses;
 
-      # No LIMITS row by design: the table is fleet-static (limits.nix rejects unknown
-      # rows), and this module's other units (datalab-harness-key, the panes' ssh under
-      # the datalab herdr server) ride the user-slice defaults with no row either. An
-      # idle ssh -N is ~10M and frames flow only while a browser is open; if one ever
-      # misbehaves, the fix is a `datalabWeb` row in the table proper.
+      # No new LIMITS row: the forward lives in the harness's existing SSH cgroup.
     })
   ]);
 }

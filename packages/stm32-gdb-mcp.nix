@@ -25,13 +25,13 @@
 # openocd covers every non-STLink probe the same board might wear.
 python3.pkgs.buildPythonApplication rec {
   pname = "stm32-gdb-mcp";
-  version = "0.15.1";
+  version = "0.16.0";
   pyproject = true;
 
   src = fetchPypi {
     pname = "stm32_gdb_mcp";
     inherit version;
-    hash = "sha256-m4KhIiRdfsCuSxv2FRmJId8eyRkxj3K3xvx9r0fcWdE=";
+    hash = "sha256-AXpKsIDrGpqn/cjud/XOXrlvu+anXPTHCCq1qsnwl9o=";
   };
 
   build-system = with python3.pkgs; [

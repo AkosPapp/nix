@@ -220,14 +220,14 @@ in {
 
         STATUS="$("$TS" status --json 2>/dev/null)" || true
         if [ -z "$STATUS" ]; then
-          echo "status call failed; not counting"
+          echo "status call failed; not counting" >&2
           exit 0
         fi
         STATE="$(printf '%s' "$STATUS" | "$JQ" -r '.BackendState // "Unknown"')"
         OFFLINE="$(printf '%s' "$STATUS" | "$JQ" -r '.NetInfo.Offline // "unknown"')"
 
         if [ "$STATE" != "Running" ]; then
-          echo "backend state '$STATE'; not auto-recoverable without creds, not restarting"
+          echo "backend state '$STATE'; not auto-recoverable without creds, not restarting" >&2
           exit 0
         fi
         if [ "$OFFLINE" != "true" ]; then
@@ -239,7 +239,10 @@ in {
         N="$(cat "$COUNT_FILE" 2>/dev/null || true)"; N="''${N:-0}"
         N=$((N + 1))
         echo "$N" > "$COUNT_FILE"
-        echo "offline $N/$THRESHOLD consecutive probes"
+        # >&2 on purpose: the unit runs LogLevelMax=warning, so the offline
+        # progression - the one message worth seeing from a healthy-but-offline
+        # tailnet - must ride stderr (err), not stdout (info, would be dropped).
+        echo "offline $N/$THRESHOLD consecutive probes" >&2
         if [ "$N" -lt "$THRESHOLD" ]; then
           exit 0
         fi
@@ -248,13 +251,13 @@ in {
         LAST="$(cat "$RESTART_FILE" 2>/dev/null || true)"; LAST="''${LAST:-0}"
         SINCE=$((NOW - LAST))
         if [ "$SINCE" -lt "$COOLDOWN" ]; then
-          echo "cooldown active ($SINCE s < $COOLDOWN s); skipping restart"
+          echo "cooldown active ($SINCE s < $COOLDOWN s); skipping restart" >&2
           exit 0
         fi
 
         ${pkgs.coreutils}/bin/rm -f "$COUNT_FILE"
         echo "$NOW" > "$RESTART_FILE"
-        "$LOGGER" -t tailscale-watchdog "offline for $THRESHOLD probes; restarting tailscaled"
+        "$LOGGER" -p warning -t tailscale-watchdog "offline for $THRESHOLD probes; restarting tailscaled"
         "${pkgs.systemd}/bin/systemctl" restart tailscaled.service
       '';
 
@@ -327,6 +330,14 @@ in {
           Type = "oneshot";
           ExecStart = "${watchdogScript}";
           User = "root";
+          # Healthy probes print NOTHING (the script's echoes all sit behind an
+          # offline/failure branch), so warning only drops the systemd bookkeeping
+          # lines the 1-min timer generates: 157 kB/day hp + 405 kB/day legion5,
+          # measured 2026-12-17. Everything the script wants kept is visible under
+          # the cap only because it rides stderr (journal level err) or an explicit
+          # logger -p warning; a bare logger call defaults to notice and would be
+          # dropped (verified 2026-12-18).
+          LogLevelMax = "warning";
         };
         # never let a probe failure blackhole the timer
         unitConfig.StartLimitIntervalSec = 0;

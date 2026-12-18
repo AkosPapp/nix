@@ -417,7 +417,8 @@
           default = defaultModel;
         }
         // lib.optionalAttrs (cfg.smallModel != null) {smol = cfg.smallModel;}
-        // lib.optionalAttrs (cfg.webSearchModel != null) {web = cfg.webSearchModel;};
+        // lib.optionalAttrs (cfg.webSearchModel != null) {web = cfg.webSearchModel;}
+        // cfg.extraModelRoles; # last: the host's explicit map wins on name collisions
     }
     // onboardingGate
     // terminalPreferences
@@ -571,7 +572,8 @@
         {
           default = cfg.bootstrap.defaultModel;
         }
-        // lib.optionalAttrs (cfg.bootstrap.smallModel != null) {smol = cfg.bootstrap.smallModel;};
+        // lib.optionalAttrs (cfg.bootstrap.smallModel != null) {smol = cfg.bootstrap.smallModel;}
+        // cfg.extraModelRoles; # same precedence as the overlay: installed boxes ride the fleet map
     }
     // onboardingGate # the installer must produce a fully-set-up ~/.omp too (owner ask 2026-11-28)
     // terminalPreferences
@@ -1442,7 +1444,7 @@ in {
     providers = mkOption {
       type = types.attrsOf (types.submodule providerSubmodule);
       default = defaultProviders;
-      defaultText = literalExpression "the fleet gateway set (futurelab direct + omniroute discovery), mirroring MODULES.services.pi";
+      defaultText = literalExpression "the fleet gateway set (futurelab direct + omniroute discovery)";
       description = "Provider catalogue rendered as models.yml `providers:`.";
     };
 
@@ -1462,6 +1464,20 @@ in {
         activation (jq *), so servers added with /mcp add survive and named
         entries are re-asserted. MODULES.services.blender-mcp feeds the blender
         entry.
+      '';
+    };
+
+    mcp.removeServers = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      example = ["ghidra"];
+      description = ''
+        The migration seam for RETIRED mcp.servers entries: the merge above is
+        additive (jq *), so a name deleted from the managed fragment would
+        survive forever in existing ~/.omp/agent/mcp.json. Naming a server here
+        dels exactly that key under mcpServers at activation; user-added
+        servers are never touched. Keep the entry until every fleet host has
+        activated once with it.
       '';
     };
 
@@ -1564,6 +1580,26 @@ in {
         with `omp search`). Default pins the fleet's FREE self-hosted SearXNG
         (searxngEndpoint below); null leaves it to omp's own order (Parallel
         first, then paid hosted providers).
+      '';
+    };
+
+    extraModelRoles = mkOption {
+      type = types.attrsOf types.str;
+      default = {};
+      example = {
+        "task" = "omniroute/codex/gpt-6.2-sol:high";
+        "vision" = "omniroute/codex/gpt-6.2-sol:medium";
+      };
+      description = ''
+        Additional omp `modelRoles` entries (role = "provider/model:effort";
+        the effort suffix after the LAST colon is optional) merged into the
+        settings overlay AND the bootstrap installer config INSIDE the
+        modelRoles record - never via a top-level `//` (see the shallow-merge
+        warning above overlayYaml). Merged LAST, so on name collision these
+        values override the module's own `default` (defaultModel), `smol`
+        (smallModel) and `web` (webSearchModel): the host's explicit map is
+        authoritative for the names it lists, including `default`. {} keeps
+        the roles entirely to the module's own pins.
       '';
     };
 
@@ -1817,13 +1853,6 @@ in {
             wrapper runs as a user who cannot read it (it then sends an empty key, 401).
           '';
         }
-        {
-          # All harness modules mount the same two gateway key secrets; sops-nix
-          # mounts each name with one owner, so the modules may not disagree.
-          assertion =
-            !config.MODULES.services.pi.enable || cfg.secretOwner == config.MODULES.services.pi.secretOwner;
-          message = "MODULES.services.omp.secretOwner must equal MODULES.services.pi.secretOwner (both mount the gateway API-key secrets).";
-        }
       ];
 
       # The gateways' API keys, mounted by sops-nix (same secrets as the pi and
@@ -1961,6 +1990,13 @@ in {
                   else
                     cp /etc/omp/mcp-managed.json "$tmp"
                   fi
+                  ${lib.optionalString (cfg.mcp.removeServers != []) ''
+                    # removeServers: retires managed names the additive merge
+                    # would otherwise strand (see the option description).
+                    removed="$(mktemp)"
+                    ${pkgs.jq}/bin/jq 'del(${lib.concatMapStringsSep ", " (s: ".mcpServers[${builtins.toJSON s}]") cfg.mcp.removeServers})' "$tmp" > "$removed"
+                    mv "$removed" "$tmp"
+                  ''}
                   if cmp -s "$tmp" "${target}" 2>/dev/null; then
                     rm -f "$tmp"
                   else

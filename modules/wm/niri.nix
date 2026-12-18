@@ -52,7 +52,6 @@
       wlr-randr
       wl-screenrec
       wofi
-      xdg-desktop-portal-gnome
       xwayland-satellite
       zbar
       shikane

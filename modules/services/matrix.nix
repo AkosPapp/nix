@@ -501,6 +501,16 @@ in {
       extraConfigFiles = [config.sops.templates."synapse-secrets.yaml".path];
     };
 
+    # Per-request access lines are hp's #3 journald writer by process (64.8 MB/day,
+    # 180k lines measured 2026-12-17) - overwhelmingly mautrix/hermes /sync long-polls,
+    # each ~350B. They duplicate what the Traefik edge already records (the
+    # job=traefik-access spine, modules/networking/traefik.nix), so the app-side copy
+    # rides at WARNING: errors and warnings from synapse.access.* still log, the
+    # 200s bookkeeping stops. Everything else (storage, handlers, http.client) keeps
+    # nixpkgs' INFO default; the merge is per-attribute (services.matrix-synapse.log
+    # defaults are mkDefault'd by nixpkgs, so a normal declaration wins).
+    services.matrix-synapse.log.loggers."synapse.access.http".level = "WARNING";
+
     # One definition for all of them (mixing `sops.secrets = ...` with the dotted
     # `sops.secrets.<x> = ...` form in the same config set is an eval error). The
     # extraUsers secrets are declared here, so consumers (matterbridge) only need

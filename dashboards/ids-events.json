@@ -1,0 +1,435 @@
+{
+  "uid": "fleet-ids-drill-v1",
+  "title": "IDS Drill-down (Suricata + Edge)",
+  "tags": ["fleet", "ids", "suricata", "security"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "description": "Drill-down companion to the Network IDS board (fleet-ids) and Public Edge board (fleet-edge): alert anatomy by signature/category/source, HTTP/TLS traffic breakdown, engine vitals, SG-DRIFT finder. Loki streams pin uid loki-fleet; engine vitals query Prometheus (default ds) using the REAL stored metric names, which carry the Alloy component prefix: loki_process_custom_suricata_* (verified live 2026-12-17; the bare suricata_* names used in service-graph.nix alert rules do NOT exist in the hub store). Alert rows may legitimately show NO DATA / 0: the taps have emitted zero EVE alerts in the retained window - the queries are shape-verified against the label contract of modules/security/service-graph.nix.",
+  "links": [
+    { "title": "Network IDS board", "type": "dashboards", "tags": ["fleet", "ids"] },
+    { "title": "Public edge board", "type": "dashboards", "tags": ["fleet", "edge"] }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "host",
+        "label": "tap host",
+        "type": "query",
+        "datasource": { "type": "loki", "uid": "loki-fleet" },
+        "query": { "label": "host", "refId": "LokiVariableQueryEditor-VariableQuery", "type": 1 },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": ["All"], "value": ["$__all"] }
+      },
+      {
+        "name": "tap",
+        "label": "tap",
+        "type": "query",
+        "datasource": { "type": "loki", "uid": "loki-fleet" },
+        "query": { "label": "tap", "refId": "LokiVariableQueryEditor-VariableQuery", "type": 1 },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": ["All"], "value": ["$__all"] }
+      },
+      {
+        "name": "vhost",
+        "label": "vhost",
+        "type": "query",
+        "datasource": { "type": "loki", "uid": "loki-fleet" },
+        "query": { "label": "vhost", "refId": "LokiVariableQueryEditor-VariableQuery", "type": 1 },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": ["All"], "value": ["$__all"] }
+      }
+    ]
+  },
+  "panels": [
+    { "type": "row", "title": "Alerts - timeline by category / signature", "id": 200, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }, "collapsed": false, "panels": [] },
+    {
+      "type": "stat",
+      "title": "Alerts (range)",
+      "id": 1,
+      "gridPos": { "h": 5, "w": 4, "x": 0, "y": 1 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Zero alerts in window is the healthy state (last verified: 0 EVE alerts across the retained history). 'No data' also renders as 0 via the panel's noValue.",
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "area", "noValue": "0" },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 1 }, { "color": "red", "value": 100 }] } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "expr": "sum(count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"alert\"} [$__range]))"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Alerts per hour by category",
+      "id": 2,
+      "gridPos": { "h": 5, "w": 10, "x": 4, "y": 1 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "category is an EVE alert label minted by the Alloy stage map (service-graph.nix evePipeline: category=\"alert.category\"). Label absent from the hub index until the first alert arrives - renders as No data honestly.",
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum"] }, "tooltip": { "mode": "multi" } },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 25, "showPoints": "never", "stacking": { "mode": "normal" } } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "legendFormat": "{{category}} @ {{host}}",
+          "expr": "sum by (category, host) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"alert\"} [$__auto]))"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Alerts per hour by signature (sid)",
+      "id": 3,
+      "gridPos": { "h": 5, "w": 10, "x": 14, "y": 1 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "sig=alert.signature, sid=alert.signature_id labels (both from the evePipeline stage map). 9000999 = SG-DRIFT undeclared SYN.",
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum"] }, "tooltip": { "mode": "multi" } },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 20, "showPoints": "never" } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "legendFormat": "sid {{sid}} {{sig}} @ {{host}}",
+          "expr": "sum by (sid, sig, host) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"alert\"} [$__auto]))"
+        }
+      ]
+    },
+    { "type": "row", "title": "Signatures - anatomy table", "id": 201, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 6 }, "collapsed": false, "panels": [] },
+    {
+      "type": "table",
+      "title": "Top signatures with msg + category (range)",
+      "id": 4,
+      "gridPos": { "h": 8, "w": 14, "x": 0, "y": 7 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Extraction via | json (EVE alert carries alert.signature / alert.category / alert.action in the line; | json flattens nested keys to alert_signature etc. - but the labels already exist, so this uses them and adds action). Empty window = No data (0 alerts so far, verified against live store).",
+      "options": { "sortBy": [{ "displayName": "alerts", "desc": true }] },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "topk(20, sum by (host, tap, sid, sig, category, action) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"alert\"} [$__range])))"
+        }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true }, "renameByName": { "Value": "alerts", "sig": "msg", "sid": "sid", "category": "category", "action": "action" } } }
+      ]
+    },
+    {
+      "type": "logs",
+      "title": "Alert lines (peer src/dst in line JSON via | json)",
+      "id": 5,
+      "gridPos": { "h": 8, "w": 10, "x": 14, "y": 7 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true, "dedupStrategy": "none" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "maxLines": 200,
+          "expr": "{job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"alert\"}"
+        }
+      ]
+    },
+    { "type": "row", "title": "HTTP / TLS traffic vs edge errors (DPI tap beside Traefik)", "id": 202, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 }, "collapsed": false, "panels": [] },
+    {
+      "type": "timeseries",
+      "title": "Suricata HTTP events / s per vhost",
+      "id": 6,
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "vhost label = http.hostname on the EVE stream (stage map). Verified live: akos01 tap serves 124k+ events for its tailscale peer, hp edge ~7k/2d for public vhosts.",
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum"] }, "tooltip": { "mode": "multi" } },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "fillOpacity": 15, "showPoints": "never" } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "legendFormat": "{{vhost}} @ {{host}}/{{tap}}",
+          "expr": "sum by (vhost, host, tap) (rate({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"http\", vhost=~\"$vhost\"} [$__auto]))"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "TLS handshakes / s (sni in line; empty tls{} = QUIC/encrypted-CH today)",
+      "id": 7,
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "sni label is minted when EVE carries tls.sni; live sample check 2026-12-17: tailscale-tap tls events carry an empty tls{} object (no SNI -> the sni series renders empty), so the panel also breaks out per vhost-less stream by host/in_iface.",
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum"] }, "tooltip": { "mode": "multi" } },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 15, "showPoints": "never" } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "legendFormat": "sni={{sni}} @ {{host}}",
+          "expr": "sum by (sni, host) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"tls\"} [$__auto]))"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "legendFormat": "all tls @ {{host}}/{{in_iface}}",
+          "expr": "sum by (host, in_iface) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"tls\"} [$__auto]))"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Suricata alerts vs Traefik 4xx/5xx - same window",
+      "id": 8,
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Join view: what the DPI tap flagged vs what the reverse proxy refused (status is structured metadata on traefik-access - the | status=~ pipe reads it; a {status=~...} selector match would return empty, verified). Traefik half verified live (~140 4xx/day); suricata half honestly empty until first alert.",
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum"] }, "tooltip": { "mode": "multi" } },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 25, "showPoints": "never" } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "legendFormat": "suricata alerts {{host}}",
+          "expr": "sum by (host) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"alert\"} [$__auto]))"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "legendFormat": "traefik 4xx/5xx {{host}} {{vhost}}",
+          "expr": "sum by (host, vhost) (count_over_time({job=\"traefik-access\", host=~\"$host\", vhost=~\"$vhost\"} | status=~\"[45][0-9][0-9]\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Public requests by country (Traefik Cf-Ipcountry, range)",
+      "id": 9,
+      "gridPos": { "h": 8, "w": 7, "x": 0, "y": 24 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "country rides as structured metadata on traefik-access (not an index label), so it is regexp-extracted from the JSON line at query time - shape verified live: AT 5194 / 2d, plus BE CN DE FI HK. Funnel/tailnet lines carry no Cf-Ipcountry and fall out of the count.",
+      "options": { "sortBy": [{ "displayName": "requests", "desc": true }] },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "topk(20, sum by (cc) (count_over_time({job=\"traefik-access\", host=~\"$host\", vhost=~\"$vhost\"} | regexp \"\\\"request_Cf-Ipcountry\\\":\\\"(?P<cc>[A-Z]{2})\\\"\" [$__range])))"
+        }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true }, "renameByName": { "cc": "country", "Value": "requests" } } }
+      ]
+    },
+    {
+      "type": "piechart",
+      "title": "Device class - DPI tap (EVE http)",
+      "id": 10,
+      "gridPos": { "h": 8, "w": 6, "x": 7, "y": 24 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "device_class IS a label on suricata streams (classifier in evePipeline; live values bot/desktop/mobile/other verified).",
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "legend": { "displayMode": "table", "placement": "right", "values": ["value", "percent"] }, "pieType": "donut" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "instant",
+          "legendFormat": "{{device_class}}",
+          "expr": "sum by (device_class) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"http\"} [$__range]))"
+        }
+      ]
+    },
+    {
+      "type": "piechart",
+      "title": "Device class - Traefik access (same classifier)",
+      "id": 11,
+      "gridPos": { "h": 8, "w": 6, "x": 13, "y": 24 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "legend": { "displayMode": "table", "placement": "right", "values": ["value", "percent"] }, "pieType": "donut" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "instant",
+          "legendFormat": "{{device_class}}",
+          "expr": "sum by (device_class) (count_over_time({job=\"traefik-access\", host=~\"$host\", vhost=~\"$vhost\"} [$__range]))"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Top HTTP URLs seen by the DPI tap (url = structured metadata)",
+      "id": 12,
+      "gridPos": { "h": 8, "w": 5, "x": 19, "y": 24 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Attack-surface scan: what the outside actually requests of the edge service (verified: /wp-admin/install.php probes visible).",
+      "options": { "sortBy": [{ "displayName": "hits", "desc": true }] },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "topk(15, sum by (u) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"http\"} | regexp \"\\\"url\\\":\\\"(?P<u>[^\\\"?]+)\" [$__range])))"
+        }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true }, "renameByName": { "u": "url", "Value": "hits" } } }
+      ]
+    },
+    { "type": "row", "title": "Engine vitals + SG-DRIFT finder", "id": 203, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 32 }, "collapsed": false, "panels": [] },
+    {
+      "type": "stat",
+      "title": "Engine uptime per tap",
+      "id": 13,
+      "gridPos": { "h": 5, "w": 5, "x": 0, "y": 33 },
+      "datasource": { "type": "prometheus" },
+      "description": "loki_process_custom_suricata_uptime_seconds (Alloy-minted, scraped via job=alloy). Series expiring (max_idle 5m) = tap dead; the SG-ENGINE-MISSING rule in service-graph.nix pages on exactly that. NOTE: stored name carries the loki_process_custom_ prefix (verified against the live hub store 2026-12-17) - bare suricata_uptime_seconds has no series.",
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "textMode": "value_and_name" },
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 600 }] } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "instant": true,
+          "legendFormat": "{{host}}/{{tap}}",
+          "expr": "loki_process_custom_suricata_uptime_seconds{host=~\"$host\"}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Kernel drops per 15m per tap (DPI blind-spot meter)",
+      "id": 14,
+      "gridPos": { "h": 5, "w": 7, "x": 5, "y": 33 },
+      "datasource": { "type": "prometheus" },
+      "description": "Verified live: akos01 tailscale tap ~2100 drops/h, hp edge 0. Alert threshold >100/15m (service-graph.nix suricata-drops rule) - but that rule's expr also uses the bare metric name; see uptime panel note.",
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 20, "showPoints": "never" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 100 }] } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["max"] }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "legendFormat": "{{host}}/{{tap}}",
+          "expr": "increase(loki_process_custom_suricata_capture_kernel_drops_total{host=~\"$host\"}[15m])"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "TCP sessions + decoded pps per tap",
+      "id": 15,
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 33 },
+      "datasource": { "type": "prometheus" },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "fieldConfig": { "defaults": { "custom": { "fillOpacity": 10, "showPoints": "never" } }, "overrides": [
+        { "matcher": { "id": "byRegexp", "options": "/sessions/" }, "properties": [{ "id": "unit", "value": "short" }] },
+        { "matcher": { "id": "byRegexp", "options": "/pps/" }, "properties": [{ "id": "unit", "value": "pps" }] }
+      ] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "legendFormat": "sessions {{host}}/{{tap}}",
+          "expr": "loki_process_custom_suricata_tcp_sessions{host=~\"$host\"}"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "legendFormat": "decoded pps {{host}}/{{tap}}",
+          "expr": "rate(loki_process_custom_suricata_decoder_packets_total{host=~\"$host\"}[5m])"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Detect alerts + emerg mode per tap",
+      "id": 16,
+      "gridPos": { "h": 5, "w": 3, "x": 18, "y": 33 },
+      "datasource": { "type": "prometheus" },
+      "description": "Cumulative-since-boot counters from the same EVE stats events. detect alerts should equal the Loki alert count; emerg_mode > 0 = flow emergency pressure.",
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "textMode": "value_and_name" },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 1 }] } }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "instant": true,
+          "legendFormat": "alerts {{host}}/{{tap}}",
+          "expr": "loki_process_custom_suricata_detect_alerts_total{host=~\"$host\"}"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "instant": true,
+          "legendFormat": "emerg {{host}}/{{tap}}",
+          "expr": "loki_process_custom_suricata_flow_emerg_mode_entered_total{host=~\"$host\"}"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "SG-DRIFT finder - undeclared SYN talkers (table)",
+      "id": 17,
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 38 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "sid 9000999 SG-DRIFT rules fire on any TCP SYN crossing a tap for an undeclared service. src/dst/port come from structured metadata via | json. Verified against live store: 0 SG-DRIFT events in the retained window = a clean table until a host starts a new service without declaring it.",
+      "options": { "sortBy": [{ "displayName": "SYNs", "desc": true }] },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "instant",
+          "format": "table",
+          "expr": "topk(25, sum by (host, src_ip, dest_ip, dest_port) (count_over_time({job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\", event_type=\"alert\"} |~ `SG-DRIFT` | json | __error__=\"\" [$__range])))"
+        }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true }, "renameByName": { "src_ip": "source", "dest_ip": "dest", "dest_port": "dport", "Value": "SYNs" } } }
+      ]
+    },
+    {
+      "type": "logs",
+      "title": "SG-DRIFT raw lines (last 100)",
+      "id": 18,
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 38 },
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Same floor as the table but unfiltered by sid label (regex on the line text) - catches a rename of the signature.",
+      "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true, "dedupStrategy": "none" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "queryType": "range",
+          "maxLines": 100,
+          "expr": "{job=~\"suricata.*\", host=~\"$host\", tap=~\"$tap\"} |~ \"SG-DRIFT\""
+        }
+      ]
+    }
+  ]
+}

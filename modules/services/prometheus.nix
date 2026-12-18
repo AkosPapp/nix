@@ -132,6 +132,21 @@ in {
       '';
     };
 
+    retentionTime = mkOption {
+      type = types.str;
+      default = "7d";
+      example = "30d";
+      description = ''
+        TSDB retention for this host's Prometheus, fed to the upstream
+        services.prometheus.retentionTime (which renders
+        --storage.tsdb.retention.time exactly once in the unit's exec line). A named
+        option, not an extraFlags entry: the fleet's duplicate-flag assertion below only
+        sees extraFlags, and upstream renders retentionTime alongside them - writing the
+        flag in BOTH places would double it on the command line (prometheus 3.x exits 2 on
+        repeated flags) with zero assertion to catch it. One writer, this option.
+      '';
+    };
+
     remoteWriteFrom = mkOption {
       type = types.nullOr (types.listOf types.str);
       default = null;
@@ -181,6 +196,8 @@ in {
           then "0.0.0.0"
           else "127.0.0.1";
         port = config.PORTS.prometheus;
+
+        retentionTime = cfg.retentionTime;
 
         globalConfig.scrape_interval = "5s";
 
@@ -345,6 +362,9 @@ in {
         addEntryPointsLabels = true;
         addRoutersLabels = true;
         addServicesLabels = true;
+        # Include the 500ms application objective exactly; Traefik's default
+        # buckets jump from 300ms to 1.2s and cannot represent that SLI.
+        buckets = [0.1 0.3 0.5 1.2 5.0];
       };
 
       MODULES.services.prometheus.scrapeJobs = [
@@ -559,9 +579,14 @@ in {
         # The exporters framework hardens every exporter down to AF_INET/AF_INET6 on the
         # assumption it scrapes over TCP; this one talks FastCGI over a unix socket instead.
         RestrictAddressFamilies = ["AF_UNIX"];
-        # That socket is mode 0660, owned by the firefly-iii user and the pool's group - and the
-        # exporter runs under a DynamicUser, so joining the group is the only way in.
-        SupplementaryGroups = [config.services.firefly-iii.group];
+        # That socket is mode 0660 and the exporter runs under a DynamicUser, so joining
+        # the socket's group is the only way in. The group is nginx's, not firefly-iii's:
+        # with enableNginx the firefly-iii module sets the pool's listen.group to the
+        # nginx group (firefly-iii.nix), and the exporter was joining the wrong group -
+        # which made it log three "permission denied" errors every scrape for months:
+        # 4.8 MB/day of pure failure spam on hp, measured 2026-12-17 (and no metrics,
+        # so the php-fpm board was dark too).
+        SupplementaryGroups = [config.services.nginx.group];
       };
 
       MODULES.services.prometheus.scrapeJobs = [

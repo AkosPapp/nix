@@ -22,6 +22,12 @@
     in {
       MODULES.networking.traefik.enable = true;
       MODULES.networking.traefik.services.searx = "127.0.0.1:${toString port}";
+      # Metasearch waits for external engines (request_timeout 4.0 below), not a
+      # local CRUD endpoint - hence a 5s objective. Availability stays separate.
+      MODULES.services.corootAlerts.latencySlis."_:Unknown:searx" = {
+        histogramQuery = ''container_http_inbound_requests_duration_seconds_total_bucket{container_id="/system.slice/searx.service"}'';
+        objectiveBucket = 5.0;
+      };
 
       services.searx = {
         enable = true;
@@ -57,23 +63,28 @@
             max_request_timeout = 10.0;
           };
 
-          # Merged by name into the default engine list, so no single blocked engine kills results.
+          # 2026-12-17: yahoo consistently returned HTTP 500 and qwant denied access
+          # on both hosts. Keep working bing/DDG/brave/google-cse coverage; their
+          # transient CAPTCHA/rate limits are not evidence of a dead engine.
+          # Upstream marks mojeek inactive (PoW CAPTCHA); disabled=false cannot enable it.
           engines = [
             {
               name = "bing";
               disabled = false;
             }
             {
-              name = "mojeek";
-              disabled = false;
-            }
-            {
               name = "qwant";
-              disabled = false;
+              disabled = true;
             }
             {
               name = "yahoo";
-              disabled = false;
+              disabled = true;
+            }
+            {
+              # 2026-12-17: every recorded query returned HTTP 403 on both hosts.
+              # Wikipedia infoboxes and the working web engines remain available.
+              name = "wikidata";
+              disabled = true;
             }
           ];
 

@@ -7,7 +7,8 @@
 # Shipping note: /var/log/audit/audit.log is 0600 root and nixpkgs gives auditd no log_group
 # knob; instead of a permissions dance, a tiny root adapter (`audit-forward`) tails the file
 # into journald (`systemd-cat -t audit`), and the existing Alloy journal source ships it with
-# unit="audit-forward". One more always-on service on each host, zero new open ports or readers.
+# unit="audit-forward.service" (Alloy relabels __journal__systemd_unit, which carries the
+# .suffix). One more always-on service on each host, zero new open ports or readers.
 #
 # The per-user execve key (`svc-exec-<user>`) is the fork-bomb / webshell signal from §3.2:
 # for a static process tree, an execve that "didn't happen yesterday" is the anomaly. The
@@ -48,7 +49,16 @@
       "-w /etc/sudoers.d/ -p wa -k secret-access"
       "-w /run/secrets -p rwxa -k sops-access"
       "-w /run/secrets.d -p rwxa -k sops-access"
-      "-w /var/lib/private/ -p rwxa -k jail-break"
+      # 2026-12-17 owner decision: EXECUTE-only watch. The rwxa form logged every
+      # write/rename/unlink inside every DynamicUser state dir; measured on akos01
+      # over 24 h: 9019 jail-break lines, of which 8876 (98%) were alloy's own
+      # positions/storage churn under /var/lib/private/alloy (root cause fixed in
+      # modules/services/loki.nix: static alloy user, state in /var/lib/alloy proper).
+      # The event this watch exists for - an attacker planting and RUNNING a binary
+      # in a service's state dir - is an execute, and -p x still catches it; a file
+      # that is only written there logs nothing. The watch stays broad anyway: any
+      # FUTURE DynamicUser service is covered without a new rule edit.
+      "-w /var/lib/private/ -p x -k jail-break"
     ]
     # §2.5 model-file trap: writes into ollama's model cache are openat-watches, cheap.
     # Gated: a -w whose path is missing at load time cannot be stat'd, so auditctl
@@ -126,6 +136,24 @@ in {
       security.audit.failureMode = "printk";
       security.auditd.enable = true;
 
+      # 2026-12-17: unbounded audit.log growth reached 176 GiB on akos01 (audit.log.1
+      # alone), pushing the shared filesystem past Loki's WAL write cutoff; the rotated
+      # copy then sat pinned by week-old snapshots for 8 weeks. Bound the local ring to
+      # 50 MiB x 8 files (~400 MB ceiling, vs 176 GiB measured) - plenty of forensic
+      # history, since the journal forwarder below ships every event into Loki anyway.
+      # The space_left actions are pinned to SYSLOG explicitly: auditd's built-in
+      # admin-side default is SUSPEND, which would silently stop the witness - the one
+      # outcome §3 exists to prevent. nixpkgs renders auditd.conf ONLY from this
+      # settings attr (security/auditd.nix prepareConfigText), so any key not listed
+      # here silently takes the compiled-in default.
+      security.auditd.settings = {
+        max_log_file = 50;
+        num_logs = 8;
+        max_log_file_action = "ROTATE";
+        space_left_action = "SYSLOG";
+        admin_space_left_action = "SYSLOG";
+      };
+
       security.audit.rules = kernelRules ++ secretReadRules ++ execRules ++ cfg.extraRules;
 
       # Locked audit cannot be reprogrammed without a reboot (hp 2026-10-26 21:34: every
@@ -191,21 +219,37 @@ in {
       };
 
       # The §3.3 shipper. Root tailer; systemd-cat into the journal. The entry label to
-      # query is unit="audit-forward" (Alloy maps __journal__systemd_unit -> unit, and
-      # journald attributes the tailed lines to the tailer's unit, not to "audit").
+      # query is unit="audit-forward.service" (Alloy maps __journal__systemd_unit -> unit,
+      # and journald attributes the tailed lines to the tailer's unit, not to "audit";
+      # the .service suffix is load-bearing - a bare "audit-forward" selector matches
+      # nothing, measured akos01 2026-12-17).
       # Catch-up + follow: `ausearch --start boot` first (entries auditd wrote before this
       # unit existed, same raw format as the tail, and bounded to the current boot so a
       # restart re-ships at most this boot's log), then `tail -n 0` follows only - a plain
       # `-n +1` would re-inject every retained rotated log into Loki on every boot.
+      #
+      # 2026-12-17: ONLY key-bearing records ride the journal.
+      # The key universe is this module's fixed rule set, and the kernel attaches key= to
+      # the SYSCALL record of a matched event only - verified live on akos01: in a 1 h
+      # window (journalctl -u audit-forward.service --all) of 28908 lines, 5974 (20.7%)
+      # carry key= and EVERY one of them is type=SYSCALL; the rest are context
+      # amplifiers that never carry a key (PATH 10013, PROCTITLE 5981, PARENT 5040,
+      # CWD 4225) plus key-less kernel chatter (BPF ~1640/h from coroot's eBPF - the same
+      # stream that overflowed hp's backlog, DELETE/CREATE, SERVICE_START/STOP,
+      # NETFILTER_CFG). So `grep key="` keeps the whole alerting surface (every §3.3 rule
+      # and every audit-board panel keys on key= or type=SYSCALL, which is what survives)
+      # and cuts ~79% of the ship volume. The ring file /var/log/audit/audit.log keeps
+      # EVERYTHING - it is the full-detail source for `ausearch`; only the Loki copy
+      # is filtered.
       systemd.services.audit-forward = {
-        description = "Forward /var/log/audit/audit.log into the systemd journal";
+        description = "Forward key-bearing /var/log/audit/audit.log records into the systemd journal";
         requiredBy = ["multi-user.target"];
         after = ["auditd.service"];
         partOf = ["auditd.service"];
         serviceConfig = {
           Type = "simple";
           ExecStart = ''
-            ${pkgs.bash}/bin/bash -c '${pkgs.audit}/bin/ausearch --start boot --raw 2>/dev/null | ${pkgs.systemd}/bin/systemd-cat --identifier=audit --priority=notice; exec ${pkgs.coreutils}/bin/tail -F -n 0 /var/log/audit/audit.log | ${pkgs.systemd}/bin/systemd-cat --identifier=audit --priority=notice'
+            ${pkgs.bash}/bin/bash -c '${pkgs.audit}/bin/ausearch --start boot --raw 2>/dev/null | ${pkgs.gnugrep}/bin/grep --line-buffered '"'"'key="'"'"' | ${pkgs.systemd}/bin/systemd-cat --identifier=audit --priority=notice; exec ${pkgs.coreutils}/bin/tail -F -n 0 /var/log/audit/audit.log | ${pkgs.gnugrep}/bin/grep --line-buffered '"'"'key="'"'"' | ${pkgs.systemd}/bin/systemd-cat --identifier=audit --priority=notice'
           '';
           Restart = "always";
           RestartSec = "2s";
@@ -257,7 +301,14 @@ in {
                       # key="mount" - an unquoted key= regex matches nothing, ever.
                       # sops-access deliberately NOT here: it now fires on every routine
                       # secret READ (each service boot), so it got its own alert below.
-                      expr = ''count(sum by (host) (count_over_time({unit="audit-forward"} |~ `key="(mount|modules|ptrace|kernel|secret-access|jail-break)` [$__auto]))) > 0'';
+                      # unit regex, not exact match: data already sitting in Loki carries
+                      # the unsuffixed unit="audit-forward" label, so an exact
+                      # .service-only selector under-counts every window straddling the
+                      # relabel. Transitional dual-match until the unsuffixed samples age
+                      # out of retention (verified 2026-12-18). Escape chain: Nix's ''..''
+                      # string passes `\\.` through verbatim, and LogQL's double-quoted
+                      # matcher value unquotes it to the regex `\.`, a literal dot.
+                      expr = ''count(sum by (host) (count_over_time({unit=~"audit-forward(\\.service)?"} |~ `key="(mount|modules|ptrace|kernel|secret-access|jail-break)` [$__auto]))) > 0'';
                       queryType = "range";
                     };
                   }
@@ -307,7 +358,9 @@ in {
                     to = 0;
                     datasourceUid = "loki";
                     model = {
-                      expr = ''sum by (host) (count_over_time({unit="audit-forward"} |~ `key="sops-access` [$__auto])) > 0'';
+                      # Same transitional unit=~ dual-match as the kernel-compromise
+                      # alert above, for the same reason (verified 2026-12-18).
+                      expr = ''sum by (host) (count_over_time({unit=~"audit-forward(\\.service)?"} |~ `key="sops-access` [$__auto])) > 0'';
                       queryType = "range";
                     };
                   }

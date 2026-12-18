@@ -1041,6 +1041,20 @@ in {
       # Keeps the unit at omniroute.service (the serviceName pattern from oci-containers).
       serviceName = "omniroute";
 
+      # "local" keeps the container's own ring under
+      # /var/lib/docker/containers/<id>/local/ (built-in 100 MB cap). Rationale
+      # (measured 2026-12-17: hp journald carried this container's stdout TWICE -
+      # 12.9 MB/day as `omniroute-start` on omniroute.service via oci-containers'
+      # attached `docker run`, plus the same 12.8 MB/day as the container-ID
+      # identifier on docker.service via the journald log driver - and Alloy
+      # shipped both copies to Loki; "local" leaves the unit's copy as the only
+      # journald one, same stream, half the bytes). `docker logs --since 10m`
+      # still works on the local driver (probed on hp's own image 2026-12-17),
+      # which is what the watchdog's wedge-detection below reads - "none" would
+      # starve it into false restarts. Converges on the next activation: the log
+      # driver rides the unit's docker-run args, so restartIfChanged recreates it.
+      log-driver = "local";
+
       volumes = ["${dataDir}:/app/data"];
 
       environment = {
@@ -1152,6 +1166,10 @@ in {
       serviceConfig = {
         Type = "oneshot";
         StateDirectory = "omniroute-watchdog";
+        # 30s timer whose healthy path prints nothing (every real message in the
+        # script now goes to stderr), so warning drops only the per-probe systemd
+        # bookkeeping - 763 kB/day on hp, measured 2026-12-17.
+        LogLevelMax = "warning";
         # The kill rule, v3 (2026-12-04 night). The 2026-12-02 lesson still holds:
         # /healthz alone is a FALSE signal - a gateway mid-stream starves it
         # while inference flows, and the old 6-miss rule killed working
@@ -1186,7 +1204,7 @@ in {
           if ${pkgs.curl}/bin/curl -fsS -m 15 "http://127.0.0.1:${toString config.PORTS.omniroute}/healthz" -o /dev/null; then
             fails=$(cat "$STATE" 2>/dev/null || echo 0)
             if [ "$fails" -ge 3 ]; then
-              echo "omniroute-watchdog: /healthz answering again after $fails misses"
+              echo "omniroute-watchdog: /healthz answering again after $fails misses" >&2
             fi
             echo 0 > "$STATE"
             exit 0
@@ -1203,15 +1221,15 @@ in {
             worst=$(grep -oE "event loop stalled [0-9.]+s" <<<"$logs" | grep -oE "[0-9]+" | sort -g | tail -1)
             worst="''${worst:-0}"
             if [ "''${worst:-0}" -gt 90 ]; then
-              echo "omniroute-watchdog: /healthz missed $fails probes and the loop stalled ''${worst}s (>90s floor) in the last 10m - flapping wedge, restarting the gateway"
+              echo "omniroute-watchdog: /healthz missed $fails probes and the loop stalled ''${worst}s (>90s floor) in the last 10m - flapping wedge, restarting the gateway" >&2
               ${pkgs.systemd}/bin/systemctl restart omniroute.service
               echo 0 > "$STATE"
             elif [ "''${recent:-0}" -eq 0 ]; then
-              echo "omniroute-watchdog: /healthz missed $fails probes AND zero inbound POSTs in 10m - idle-wedged, restarting the gateway"
+              echo "omniroute-watchdog: /healthz missed $fails probes AND zero inbound POSTs in 10m - idle-wedged, restarting the gateway" >&2
               ${pkgs.systemd}/bin/systemctl restart omniroute.service
               echo 0 > "$STATE"
             elif [ $((fails % 10)) -eq 0 ]; then
-              echo "omniroute-watchdog: /healthz missed $fails probes but $recent POSTs and worst stall ''${worst}s (<=90s floor) in 10m - busy-but-alive, NOT restarting (2026-12-02 doctrine)"
+              echo "omniroute-watchdog: /healthz missed $fails probes but $recent POSTs and worst stall ''${worst}s (<=90s floor) in 10m - busy-but-alive, NOT restarting (2026-12-02 doctrine)" >&2
             fi
           fi
         '';
@@ -1426,6 +1444,9 @@ in {
     };
 
     MODULES.networking.traefik.enable = true;
+    # Inference (including non-streaming POSTs) has its own LLM SLI. Keep
+    # control-plane reads on the ordinary 500ms budget (owner policy 2026-12-17).
+    MODULES.services.corootAlerts.latencySlis."_:Unknown:omniroute".histogramQuery = ''traefik_service_request_duration_seconds_bucket{service="omniroute@file",method=~"GET|HEAD|OPTIONS",protocol!="sse"}'';
     # The gateway's own subdomain plus the aliases (see subdomainAliases: litellm.hp
     # &co). dns.nix and the step-ca cert follow automatically, they key off
     # traefik.services. ONE whole-attr definition (the dotted + whole mix for

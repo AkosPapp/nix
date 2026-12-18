@@ -23,7 +23,7 @@
   pkgs,
   ...
 }: let
-  inherit (lib) mkEnableOption mkIf mkOption mkForce types;
+  inherit (lib) mkEnableOption mkIf mkMerge mkOption mkForce types;
 
   cfg = config.MODULES.services.postgres;
 in {
@@ -99,10 +99,20 @@ in {
         Coroot's Postgres integration on this host's server (PLAN §4): a login role with
         pg_monitor, pg_stat_statements in every database, and the preload entry - all
         provisioned by a oneshot as the postgres user. The password lives in the sops
-        passwordSecret below and goes into Coroot's per-app "Configure Postgres
-        integration" form (port 5432, this role); the hardened pg_hba's loopback
-        scram-sha-256 lines already admit it, nothing opens beyond loopback.
+        passwordSecret below. Where this host also runs the Coroot node agent,
+        coroot.nix feeds role/port/password into the agent's --config-file (a sops-
+        rendered /run config.yaml - the systemd agent dials server-side metrics ONLY
+        from that file, not from Coroot's UI form, which only the k8s cluster-agent
+        consumes); the hardened pg_hba's loopback scram-sha-256 lines already admit the
+        role, nothing opens beyond loopback.
       '';
+
+      port = mkOption {
+        type = types.port;
+        default = 5432;
+        defaultText = lib.literalExpression "5432";
+        description = "Port the node agent dials for the instrumentation scrape (its own cluster, over loopback).";
+      };
 
       role = mkOption {
         type = types.strMatching "[a-z_][a-z0-9_]*";
@@ -119,6 +129,46 @@ in {
         default = "coroot/postgres_password";
         description = "sops secret holding the role's password (installed 0400, owned by postgres).";
       };
+    };
+
+    consumers = mkOption {
+      type = types.attrsOf (types.submodule (_: {
+        options = {
+          role = mkOption {
+            type = types.strMatching "[a-z_][a-z0-9_]*";
+            description = ''
+              Login role to provision. The same-named database is created with this role
+              as owner (pq clients default dbname to the username; scirius-style apps get
+              their full CRUD from ownership, no extra grants). Interpolated into SQL,
+              hence the charset type.
+            '';
+          };
+          passwordSecret = mkOption {
+            type = types.str;
+            description = ''
+              sops secret holding the role's password. Installed 0400 owned by postgres
+              for this module's setup unit; the CONSUMER app reads the same key through
+              its own secret/template declaration (scirius.nix's 0400-root env template).
+            '';
+          };
+        };
+      }));
+      default = {};
+      example = {
+        scirius = {
+          role = "scirius";
+          passwordSecret = "scirius/db_password";
+        };
+      };
+      description = ''
+        Generic per-app database provisioning (the corootIntegration pattern minus the
+        monitoring extensions): for each entry, an idempotent oneshot runs as the postgres
+        OS user over the socket and ensures role + LOGIN + scram password + a database of
+        the same name owned by that role. Consumers that reach the cluster over the loopback
+        scram TCP lines (containers on the host network) declare themselves here instead of
+        restating coroot's heredoc; apps whose OS user and role share a name still use
+        socketPeerRoles and need no password at all.
+      '';
     };
   };
 
@@ -175,12 +225,12 @@ in {
       )
     );
 
-    # ---- Coroot Postgres integration (option description above) ------------------------------
-    sops.secrets.${cfg.corootIntegration.passwordSecret} = mkIf cfg.corootIntegration.enable {
-      owner = "postgres";
-      mode = "0400";
-    };
+    # Coroot's documented companion to the instrumentation: without track_io_timing the
+    # per-query blk_read/write time in pg_stat_statements is always zero and Coroot shows
+    # a reminder on the Postgres page. Docs: negligible overhead with a fast clocksource.
+    services.postgresql.settings.track_io_timing = mkIf cfg.corootIntegration.enable true;
 
+    # ---- Coroot Postgres integration (option description above) ------------------------------
     # The unit runs as the postgres OS user, so the hardened pg_hba's first line
     # (`local all postgres peer map=postgres`) admits it over the socket - no extra rule,
     # and the role it creates can only ever reach the cluster through the loopback scram
@@ -190,39 +240,108 @@ in {
     # hp/akos01 2026-10-27: Coroot's RCA kept showing "It seems this app is a Postgres
     # database... Configure integration" for every app touching 5432 because nothing was
     # provisioned anywhere in the fleet.
-    systemd.services.coroot-postgres-setup = mkIf cfg.corootIntegration.enable {
-      description = "Provision Coroot's Postgres monitoring role and pg_stat_statements";
-      after = ["postgresql.service"];
-      wantedBy = ["multi-user.target"];
-      serviceConfig = {
-        Type = "oneshot";
-        User = "postgres";
-        RemainAfterExit = true;
-        ExecStart = pkgs.writeShellScript "coroot-postgres-setup" ''
-          set -euo pipefail
-          psql=${config.services.postgresql.package}/bin/psql
-          # Quoted heredoc: the shell must not eat $$ (psql-side DO block) or :'pw'
-          # (psql variable, carries the password WITHOUT it ever touching argv).
-          "$psql" -v ON_ERROR_STOP=1 -v pw="$(< ${config.sops.secrets.${cfg.corootIntegration.passwordSecret}.path})" <<'SQL'
-          DO $$ BEGIN
-            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${cfg.corootIntegration.role}') THEN
-              CREATE ROLE ${cfg.corootIntegration.role} LOGIN;
-            ELSE
-              ALTER ROLE ${cfg.corootIntegration.role} LOGIN;
-            END IF;
-          END $$;
-          ALTER ROLE ${cfg.corootIntegration.role} PASSWORD :'pw';
-          GRANT pg_monitor TO ${cfg.corootIntegration.role};
-          SELECT 'CREATE DATABASE ${cfg.corootIntegration.role} OWNER ${cfg.corootIntegration.role}'
-          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${cfg.corootIntegration.role}')\gexec
-          SQL
-          # pg_stat_statements is per-database; Coroot may connect to any of them, and
-          # template1 included means freshly created DBs arrive statement-ready.
-          for db in $("$psql" -Atc "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template0'"); do
-            "$psql" -d "$db" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" >/dev/null
-          done
-        '';
-      };
-    };
+    #
+    # sops.secrets / systemd.services below are written ONCE each as a subtree: nixpkgs'
+    # "attribute already defined" trap fires when a file mixes a leaf definition
+    # (`sops.secrets.X = ...`) with a whole-subtree one (`sops.secrets = ...`), so the
+    # coroot and generic-consumers provisioning blocks share one definition apiece here
+    # (fleet 2026-12-17: the collision cost the whole fleet an eval).
+    sops.secrets = mkMerge [
+      (mkIf cfg.corootIntegration.enable {
+        ${cfg.corootIntegration.passwordSecret} = {
+          owner = "postgres";
+          mode = "0400";
+        };
+      })
+      (lib.mapAttrs' (
+          n: c:
+            lib.nameValuePair c.passwordSecret {
+              owner = "postgres";
+              mode = "0400";
+            }
+        )
+        cfg.consumers)
+    ];
+
+    systemd.services = mkMerge [
+      (
+        mkIf cfg.corootIntegration.enable
+        {
+          coroot-postgres-setup = {
+            description = "Provision Coroot's Postgres monitoring role and pg_stat_statements";
+            after = ["postgresql.service"];
+            wantedBy = ["multi-user.target"];
+            serviceConfig = {
+              Type = "oneshot";
+              User = "postgres";
+              RemainAfterExit = true;
+              ExecStart = pkgs.writeShellScript "coroot-postgres-setup" ''
+                set -euo pipefail
+                psql=${config.services.postgresql.package}/bin/psql
+                # Quoted heredoc: the shell must not eat $$ (psql-side DO block) or :'pw'
+                # (psql variable, carries the password WITHOUT it ever touching argv).
+                "$psql" -v ON_ERROR_STOP=1 -v pw="$(< ${config.sops.secrets.${cfg.corootIntegration.passwordSecret}.path})" <<'SQL'
+                DO $$ BEGIN
+                  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${cfg.corootIntegration.role}') THEN
+                    CREATE ROLE ${cfg.corootIntegration.role} LOGIN;
+                  ELSE
+                    ALTER ROLE ${cfg.corootIntegration.role} LOGIN;
+                  END IF;
+                END $$;
+                ALTER ROLE ${cfg.corootIntegration.role} PASSWORD :'pw';
+                GRANT pg_monitor TO ${cfg.corootIntegration.role};
+                SELECT 'CREATE DATABASE ${cfg.corootIntegration.role} OWNER ${cfg.corootIntegration.role}'
+                WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${cfg.corootIntegration.role}')\gexec
+                SQL
+                # pg_stat_statements is per-database; Coroot may connect to any of them, and
+                # template1 included means freshly created DBs arrive statement-ready.
+                for db in $("$psql" -Atc "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template0'"); do
+                  "$psql" -d "$db" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" >/dev/null
+                done
+              '';
+            };
+          };
+        }
+      )
+
+      # ---- generic per-app consumers (option description above) -------------------------
+      # Same doctrine as coroot-postgres-setup: idempotent statements, password via a psql
+      # variable from the sops file - never argv - so rotating the sops value +
+      # `systemctl restart <name>-postgres-setup` is the whole story. The role's TCP path
+      # stays the loopback scram lines; nothing opens here.
+      (
+        lib.mapAttrs' (
+          n: c:
+            lib.nameValuePair "${n}-postgres-setup" {
+              description = "Provision Postgres role and database for ${n}";
+              after = ["postgresql.service"];
+              wantedBy = ["multi-user.target"];
+              serviceConfig = {
+                Type = "oneshot";
+                User = "postgres";
+                RemainAfterExit = true;
+                ExecStart = pkgs.writeShellScript "${n}-postgres-setup" ''
+                  set -euo pipefail
+                  psql=${config.services.postgresql.package}/bin/psql
+                  "$psql" -v ON_ERROR_STOP=1 -v pw="$(< ${config.sops.secrets.${c.passwordSecret}.path})" <<'SQL'
+                  DO $$ BEGIN
+                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${c.role}') THEN
+                      CREATE ROLE ${c.role} LOGIN;
+                    ELSE
+                      ALTER ROLE ${c.role} LOGIN;
+                    END IF;
+                  END $$;
+                  ALTER ROLE ${c.role} PASSWORD :'pw';
+                  SELECT 'CREATE DATABASE ${n} OWNER ${c.role}'
+                  WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${n}')\gexec
+                  ALTER DATABASE ${n} OWNER TO ${c.role};
+                  SQL
+                '';
+              };
+            }
+        )
+        cfg.consumers
+      )
+    ];
   };
 }

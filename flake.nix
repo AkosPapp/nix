@@ -2,7 +2,12 @@
   description = "My Nixos Configuration";
 
   inputs = {
-    deploy-rs.url = "github:serokell/deploy-rs";
+    deploy-rs = {
+      url = "github:serokell/deploy-rs";
+      # Deploy only calls into nixpkgs' lib for a few helpers; forcing it to its
+      # own nixpkgs locked a whole second package set into every closure.
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # Private source: the operator building hp needs authenticated GitHub access.
     gymlog = {
       url = "git+https://github.com/AkosPapp/gymlog.git";
@@ -12,6 +17,12 @@
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Deliberately NOT follows=nixpkgs(-unstable) despite locking a stale 2025
+    # nixpkgs: this fork's flake is from 2025-03 and its copilot-vim plugin
+    # hard-references pkgs.nodejs-18_x, removed from both current branches -
+    # following re-pins it onto a nixpkgs where it cannot even evaluate
+    # (verified 2026-12-17 against both). Its `packages.default` (used by
+    # profiles/global.nix) builds only against its own locked nixpkgs_3.
     my-nixvim.url = "github:PPAPSONKA/nixvim";
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
     nixpkgs-unstable.url = "nixpkgs/nixos-unstable";
@@ -50,10 +61,11 @@
     # with `nix flake update hermes-agent` (take whatever THEIR flake.lock locks).
     # Pin the upstream parent of the former fork to keep the runtime and Nix
     # module unchanged apart from its downstream package-manager warning suppression.
-    # Bumped to main@442afe9d (2026-12-16, owner ask: newest version) - their
-    # flake.lock still locks the same nixpkgs 02c087f3f, so the override stays.
+    # Bumped to main@bdec7102 (2026-12-17, owner ask: newest version; previous
+    # bump 442afe9d 2026-12-16) - their flake.lock still locks the same nixpkgs
+    # 02c087f3f, so the override stays.
     hermes-agent = {
-      url = "github:NousResearch/hermes-agent/442afe9d70fbc069a830e6c4bb652530dbf833c7";
+      url = "github:NousResearch/hermes-agent/bdec71028897427c0ac284bfadabf0449737725c";
       inputs.nixpkgs.url = "github:NixOS/nixpkgs/02c087f3fe673c9e317f206a627cb6b910336dbe";
     };
     # gpu-unlock (tensor-core throttle removal) as of 2026-10-28 only carries Nix packaging in
@@ -69,6 +81,10 @@
     #   nix-instantiate --eval --expr '<gpu-unlock>/kernel/gpu_unlock/recipes.c' --raw | grep 28e0
     gpu-unlock = {
       url = "github:bearice/gpu-unlock/nix-flake";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    hermes-webui = {
+      url = "github:nesquena/hermes-webui";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -187,6 +203,7 @@
     in {
       tailscale-policy-bundle = bundle;
       tailscale-sync = nixpkgs.legacyPackages.${system}.callPackage ./packages/tailscale-sync.nix {};
+      lathe = nixpkgs.legacyPackages.${system}.callPackage ./packages/lathe.nix {};
     };
 
     apps.${system} = {
@@ -241,6 +258,7 @@
             disko.nixosModules.disko
             nix_autobuild.nixosModules.nix_autobuild
             inputs.hermes-agent.nixosModules.default
+            inputs.hermes-webui.nixosModules.default
           ]
           ++ module_files;
       }))

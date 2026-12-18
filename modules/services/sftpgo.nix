@@ -140,21 +140,27 @@ in {
     };
 
     services.tailscale.permitCertUid = mkIf tailnetWebdavEnabled config.systemd.services.traefik.serviceConfig.User;
-    services.traefik = mkIf tailnetWebdavEnabled {
-      staticConfigOptions.certificatesResolvers.tailscale.tailscale = {};
-      dynamicConfigOptions.http = {
-        middlewares.sftpgo-tailnet-only.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
-        routers.sftpgo-tailnet-webdav = {
-          rule = "Host(`${config.networking.fqdn}`) && (Path(`${tailnetWebdavPath}`) || PathPrefix(`${tailnetWebdavPath}/`))";
-          entryPoints = ["websecure"];
-          middlewares = ["sftpgo-tailnet-only"];
-          service = "sftpgo-tailnet-webdav";
-          tls.certResolver = "tailscale";
+    # 2026-12-17: Zotero PUTs were cut off at exactly 60s (unexpected EOF).
+    # Traefik's entrypoint read timeout includes the entire request body, not
+    # just headers. Keep a finite upload window; this is listener-scoped upstream.
+    services.traefik = lib.mkMerge [
+      {staticConfigOptions.entryPoints.websecure.transport.respondingTimeouts.readTimeout = "10m";}
+      (mkIf tailnetWebdavEnabled {
+        staticConfigOptions.certificatesResolvers.tailscale.tailscale = {};
+        dynamicConfigOptions.http = {
+          middlewares.sftpgo-tailnet-only.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
+          routers.sftpgo-tailnet-webdav = {
+            rule = "Host(`${config.networking.fqdn}`) && (Path(`${tailnetWebdavPath}`) || PathPrefix(`${tailnetWebdavPath}/`))";
+            entryPoints = ["websecure"];
+            middlewares = ["sftpgo-tailnet-only"];
+            service = "sftpgo-tailnet-webdav";
+            tls.certResolver = "tailscale";
+          };
+          services.sftpgo-tailnet-webdav.loadBalancer.servers = [
+            {url = "http://127.0.0.1:${toString config.PORTS.sftpgoTailnetWebdav}";}
+          ];
         };
-        services.sftpgo-tailnet-webdav.loadBalancer.servers = [
-          {url = "http://127.0.0.1:${toString config.PORTS.sftpgoTailnetWebdav}";}
-        ];
-      };
-    };
+      })
+    ];
   };
 }

@@ -729,12 +729,16 @@ in {
     # block (measured on hp 2026-12-12). The fork's own consumers use
     # lib.optionalAttrs for exactly this reason.
     services.hermes-agent.settings.webapp =
-      lib.optionalAttrs cfg.webapp.enable {
-        enabled = true;
-        host = "127.0.0.1";
-        # The PORTS registry row IS the fork's DEFAULT_PORT (9120).
-        port = config.PORTS.hermesWebapp;
-      }
+      (
+        if cfg.webapp.enable
+        then {
+          enabled = true;
+          host = "127.0.0.1";
+          # The PORTS registry row IS the fork's DEFAULT_PORT (9120).
+          port = config.PORTS.hermesWebapp;
+        }
+        else {enabled = false;}
+      )
       // lib.optionalAttrs (cfg.webapp.enable && cfg.webapp.exposeTailnet) {
         # The non-loopback public URL ENGAGES the sign-in gate (the fork's
         # June-2026 hardening refuses to trust a loopback-only bind); the gate is
@@ -768,6 +772,17 @@ in {
     # lands in - the dashboard precedent above.
     services.traefik.dynamicConfigOptions.http.services.hermes-app.loadBalancer.passHostHeader =
       mkIf (cfg.webapp.enable && cfg.webapp.exposeTailnet) false;
+
+    # Measured 2026-12-17: the initial renderer eagerly loads a 3.3 MB main
+    # bundle plus transport/SDK chunks, all sent uncompressed over HTTPS.
+    # Compress static code/fonts only: never buffer chat streams or compress
+    # authenticated HTML/JSON together with reflected input.
+    services.traefik.dynamicConfigOptions.http.middlewares.hermes-app-assets.compress = mkIf (cfg.webapp.enable && cfg.webapp.exposeTailnet) {
+      encodings = ["gzip"];
+      includedContentTypes = ["text/javascript" "application/javascript" "text/css" "font/ttf" "font/woff" "font/woff2"];
+    };
+    services.traefik.dynamicConfigOptions.http.routers.hermes-app.middlewares =
+      mkIf (cfg.webapp.enable && cfg.webapp.exposeTailnet) ["hermes-app-assets"];
 
     # The gateway key + the bot's password (same underlying value as in matrix.nix),
     # rendered into the env file the module copies into $HERMES_HOME/.env at
@@ -844,6 +859,9 @@ in {
             ${pkgs.findutils}/bin/find ${cfg.notes.shareDir} -type d -exec ${pkgs.coreutils}/bin/chmod 2775 {} +
             ${pkgs.coreutils}/bin/chown -R ${cfg.notes.shareOwner}:${hermes.group} ${cfg.notes.shareDir}
           '');
+        # 5min repair loop; the tools are silent by design, so warning drops only
+        # systemd's per-run bookkeeping (49 kB/day on hp, measured 2026-12-17).
+        LogLevelMax = "warning";
       };
     };
     systemd.timers.hermes-notes-perms = lib.mkIf cfg.notes.enable {
@@ -996,6 +1014,10 @@ in {
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${syncGatewayApiEgress}/bin/hermes-egress-sync-gateway-api";
+        # 2min backstop timer + every gateway restart; the script's only output is
+        # stderr failures (kept: level err), everything else is systemd's 4-line
+        # per-run bookkeeping - 268 kB/day on hp, measured 2026-12-17.
+        LogLevelMax = "warning";
       };
       # Fail-soft by design, so the default start-limit must not weaponize that
       # softness: measured 2026-12-12, a double gateway restart churned

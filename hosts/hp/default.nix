@@ -135,6 +135,72 @@
         proto = "tcp";
         accept = ["hp:8443"];
       };
+      # ---- deny pins (2026-12-17). Each mirrors a boundary the CURRENT grant set already
+      # enforces (grants are additive with no deny, so every src below genuinely holds no
+      # path to its deny dst - the counterpart of a named grant, never new semantics).
+      # The ops back-reach grant is PORT-scoped: akos01 may dial the laptop's replication
+      # ports (opsPorts) and nothing else. 51820 is the wireguard/NetBird data port hp's
+      # own VPN stack uses: a server must never grow a path to a laptop-hosted tunnel.
+      akos01-no-vpn-dial = {
+        doc = "Servers start nothing beyond opsPorts (the 22/22000/3003/11434 replication list): akos01 must never dial the laptop's VPN data port - pins the ops back-reach grant's port scope against a widened list or a mesh-style *:* toward devices.";
+        src = "akos01";
+        proto = "tcp";
+        deny = ["legion5:51820"];
+      };
+      # The robot/PLC plane (r4uai* @ 10.210.0.0/24, behind hp's lanTransit route) is
+      # crossed from the tailnet ONLY by management devices (their `*` dst covers approved
+      # routes - the phone's robot apps are the live consumer). The generated leaf pins
+      # cover the J3011 side; this is the server-side counterpart: a compute server that
+      # is ever rooted must still hold no policy path into the lab net.
+      akos01-no-robot-net = {
+        doc = "Robot/PLC boundary: akos01 holds no grant to hp's advertised 10.210.0.0/24 (r4uai* ssh); the robot net is reachable via tailnet from management devices only, never as a server-side pivot.";
+        src = "akos01";
+        proto = "tcp";
+        deny = ["10.210.0.10:22" "10.210.0.50:22"];
+      };
+      # The iPad node (100.94.88.9, key EXPIRED 2026-08-28, offline since 2026-11-07) is
+      # deliberately unlisted in deviceRules - "unlisted = it reaches nothing and nothing
+      # reaches it" is doctrine stated in the block above, pinned here. A test
+      # src naming an unenrolled/unknown node fails validation, so the assertion runs
+      # from a concrete listed src toward the retired node's IP (raw IPs are legal test
+      # destinations - the generated robot denyTargets prove it). Delete this check in
+      # the SAME change that re-enrolls the iPad.
+      retired-ipad-reaches-nothing = {
+        doc = "The expired iPad node (100.94.88.9) stays reachable by nobody: unlisted is deny-by-default, pinned - re-enrollment must come with its own management rule, not a silent accept.";
+        src = "akos01";
+        proto = "tcp";
+        deny = ["100.94.88.9:22" "100.94.88.9:443"];
+      };
+      # The funnel grant (tag:baumit -> hp tcp:80/443/8443) is documented as "not general
+      # server reach"; the generated 8888 controls prove the leaf holds no dashboard, but
+      # the fleet's real tailnet-facing planes are prometheus/loki (both servers) - pin
+      # them, so a widened dst or a future member-default grant reddens validation.
+      leaf-no-observability-plane = {
+        doc = "The J3011 leaf never touches Prometheus/Loki on either server: the funnel grant is installer ports on hp only, not observability reach - and no future default-member grant may quietly give the industrial terminal scrape access.";
+        src = "baumit-j3011";
+        proto = "tcp";
+        deny = ["hp:8009" "hp:8031" "akos01:8009" "akos01:8031"];
+      };
+      # PORTS.corootAlerts (8144) is the one fleet listener deliberately open on
+      # tailscale0 (firewall.interfaces.tailscale0.allowedTCPPorts) - its only declared
+      # caller is akos01's Coroot via the mesh grant. Pin that the leaf terminal (and
+      # with it any console-widened tag grant) can neither push nor probe it.
+      leaf-no-alert-webhooks = {
+        doc = "The Coroot alert receiver on hp's tailscale0 (8144) is machine-to-machine (akos01 via the mesh grant); the inbound-only J3011 must never reach it.";
+        src = "baumit-j3011";
+        proto = "tcp";
+        deny = ["hp:8144"];
+      };
+      # The ssh absence for the leaf alias is generated (inbound-baumit-j3011-leaf-no-outbound);
+      # this pins the TAG selector the funnel grant actually keys on: whoever/whatever
+      # ENROLLS CARRYING tag:baumit inherits web-installer reach only - the tag itself is
+      # never a management identity (contrast tag:management's `*` dst).
+      tag-baumit-is-web-only = {
+        doc = "tag:baumit grants hp's installer ports and nothing else: the tag carries zero management reach (ssh), so enrollment as a Baumit leaf can never pivot into the servers.";
+        src = "tag:baumit";
+        proto = "tcp";
+        deny = ["hp:22"];
+      };
     };
     # Declared so the device can CARRY tag:baumit once this policy is live (the Cloud API
     # refuses tags no tagOwners entry permits - verified 2026-12-08: POST -> 400
@@ -220,6 +286,8 @@
   ];
   # Nightly: pull images whose pin changed (docker-images-update.nix).
   MODULES.virtualisation.docker-images-update.enable = true;
+  # Weekly: prune unused images + build cache, volumes never touched (docker-gc.nix).
+  MODULES.virtualisation.docker-gc.enable = true;
   # herdr (herdr.dev): binaries only, no desktop app. hp has no normal user account (the
   # akos module is opt-in and off here), so there is nothing to launch a GUI at - but the
   # hermes/datalab service accounts DO get laid out per-user state (users.* below).
@@ -428,6 +496,7 @@
   ];
 
   PROFILES.zroot.enable = true;
+  MODULES.services.hermesWebui.enable = true;
   # 2026-11-11 user request: hardened kernel on the ZFS servers. nixpkgs 26.05 removed
   # linuxPackages_hardened ("lack of maintenance"), so modules/system/hardened-kernel.nix
   # rebuilds the pinned kernel with the grafix linux-hardened patchset + the vendored
@@ -611,7 +680,9 @@
   ];
   # Short local TSDB: it is the transport buffer + the box's own /metrics UI now, not the
   # fleet's store; a week comfortably covers a reboot + reconnect gap, hub retention wins.
-  services.prometheus.retentionTime = "7d";
+  # Named MODULES option since 2026-12-17; the bare upstream option is written by
+  # prometheus.nix — a second writer there would be an eval clash.
+  MODULES.services.prometheus.retentionTime = "7d";
   # 21 GiB box; eval fails if the LIMITS table's MemoryHigh lines stop fitting (PLAN.md §1.2).
   # 19G since 2026-10-30 (the paperless row landed and broke the old 18G sum; owner measured
   # the box idle at ~60% RAM with most of that reclaimable ZFS ARC, so the throttle-line cap -
@@ -624,7 +695,8 @@
   # real boundary anyway.
   # 2026-12-04: 23G -> 26G for the agentGhidra row (GhidraMCP headless JVM,
   # modules/dev/agentSandbox) - same doctrine.
-  MODULES.system.limits.memoryBudget = "26G";
+  # scirius+rabbit raised 26G->29G 2026-12-17.
+  MODULES.system.limits.memoryBudget = "29G";
   # 2026-11-26: the §1.7 PSI-pressure alert rules are authored on akos01 now (the hub);
   # Syncthing still ships the file into THIS rulesDir, and the hub evaluates them over
   # the merged fleet data.
@@ -670,22 +742,31 @@
     jobs = [
       {
         dataset = "zroot/root";
-        plan = "1d=>1h,2w=>1d,8w=>1w";
+        # 2026-12-17: journald/audit + Loki/Prometheus deliberately live in the
+        # unbacked zroot siblings (logs/metrics-*) declared in ./disko.nix.
+        # 2026-12-17 re-plan (owner): 8w tier dropped (month-old garbage),
+        # +30m tier for same-day oops protection.
+        plan = "4h=>30min,1d=>1h,2w=>1d,4w=>1w";
       }
       {
         dataset = "zroot/persist/hp";
-        plan = "1d=>1h,2w=>1d,8w=>1w";
+        plan = "4h=>30min,1d=>1h,2w=>1d,4w=>1w";
         destinations.akos01 = {
           host = "root@akos01";
           dataset = "zroot/persist/hp";
         };
       }
       # The laptop replica this box receives: local snapshots only (§4.2 row 3).
+      # 2026-12-17: capped at the laptop's own 7d horizon (owner call: the
+      # replica must not outlive the source).
       {
         dataset = "zroot/persist/legion5";
-        plan = "1d=>1h,2w=>1d,8w=>1w";
+        plan = "12h=>1h,7d=>1d";
       }
     ];
+    # Operator-made restore snaps (pre-joplin-cleanup-2026-11-27 and friends) age out
+    # after a week - znapzend never prunes labels it did not create (module comment).
+    foreignSnapPrune.enable = true;
   };
   # PLAN §6: microVM host - prototype guest proves the pipeline before any jail flips
   # backend = "microvm" (jail.nix refuses the flip until the name is in this list).
@@ -740,6 +821,11 @@
   # edge-analytics Alloy pipeline.
   MODULES.security.serviceGraph.suricata.edge.enable = true;
   MODULES.networking.traefik.accessLogs.enable = true;
+  # Suricata's rule-management UI (modules/services/scirius.nix), owner ask
+  # 2026-12-17; rides the local rabbitmq + postgresql the module pulls in.
+  MODULES.services.scirius.enable = true;
+  # Weekly ZFS scrub + stale-scrub alert (modules/system/zfs-scrub.nix).
+  MODULES.system.zfsScrub.enable = true;
   # 2026-11-26 (owner ask): hp is no longer the log AGGREGATOR - akos01 is (the hub:
   # Grafana + Prometheus store + Loki store). hp keeps its local Loki (the spine writes
   # there first) and pushes fleetPushTargets - plus the journald spine itself via
@@ -768,8 +854,9 @@
   # coroot-clickhouse-data docker volumes. Loopback OTLP emitters (open-webui)
   # key off coroot.enable and switch their trace export off on this host by themselves.
   MODULES.services.coroot.agentEnable = true;
-  # Coroot RCA -> Postgres metrics for this box's cluster (role+extensions provisioned by
-  # postgresql.nix; credentials go into Coroot's per-app form once per monitored instance).
+  # Coroot RCA -> Postgres metrics for this box's cluster (role+extensions provisioned
+  # by postgresql.nix; coroot.nix renders the agent's --config-file scrape target from
+  # the same facts - no Coroot UI step needed, see coroot.nix header).
   MODULES.services.postgres.corootIntegration.enable = true;
 
   # Coroot alerting lands HERE, where the talking parts of the fleet live: a webhook
@@ -846,9 +933,9 @@
   # a SECOND rootless docker daemon (own namespace/data-root/socket - an agent
   # holding its socket can never see or kill a fleet container), the devcontainer
   # CLIs pinned to it (agent-docker / agent-devcontainer / load-sandbox-image),
-  # the nix-built RE/debug dev image (gdb, ghidra 12.2, stlink, openocd,
-  # radare2, ARM toolchain), the GhidraMCP headless server, and the
-  # gdb/ghidra/stm32 MCP servers on root's omp + the tool set on Hermes' PATH.
+  # the nix-built RE/debug dev image (gdb, stlink, openocd,
+  # radare2, ARM toolchain), and the
+  # gdb/stm32 MCP servers on root's omp + the tool set on Hermes' PATH.
   # No host values needed - consumers names who drives it through omp.
   MODULES.services.agentSandbox = {
     enable = true;
@@ -936,11 +1023,8 @@
         end = 8400;
       }
     ];
-    # The gateway's browser workspace (the fork's Webapp, replacing the
-    # deprecated dashboard UI): served BY hermes-agent.service itself on
-    # 127.0.0.1:9120, routed as https://hermes-app.hp (tailnet) with the
-    # dashboard's basic-auth sign-in (akos + hermes/dashboard_password).
-    webapp.enable = true;
+    # The standalone hermes-webui service replaces the embedded browser workspace.
+    webapp.enable = false;
     # Bind the Syncthing notes share (the MODULES.services.syncthing.shares entry above) into
     # the agent's sandbox at <stateDir>/notes, with the tmpfiles modes (hermes-agent.nix -
     # whole-share 2775 since the 2026-11-27 vault restructure, agent edits the vault like the
@@ -1205,4 +1289,8 @@
       port = config.PORTS.ultraTrainerR4uai01;
     };
   };
+
+  # Footprint cuts (owner ask 2026-12-17): 512M journal cap + daily store GC.
+  MODULES.system.journal.enable = true;
+  MODULES.nix.gc.enable = true;
 }

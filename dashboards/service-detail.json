@@ -1,0 +1,772 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Provisioned by MODULES.services.grafana providedDashboards (dashboards/service-detail.json). One systemd unit under the microscope: identity+state from node_exporter, cgroup CPU/mem/disk and the eBPF-derived inbound HTTP/Redis/Postgres families from the coroot-node-agent (docker/* containers are not mapped onto units - they live in the Coroot UI), logs joined straight from Loki. The postgres and redis rows only light up when $unit is the unit that actually serves them (the queries gate on that unit being active). Prometheus is referenced by TYPE (the isDefault provisioned row); Loki panels pin uid loki-fleet.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": false,
+      "tags": [],
+      "targetBlank": false,
+      "title": "Fleet Overview",
+      "type": "link",
+      "url": "/d/fleet-overview-v2/fleet-overview"
+    }
+  ],
+  "liveNow": false,
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "panels": [],
+      "title": "1 · Identity & health of $unit on $host",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "systemd's view of the unit over the panel time window: active (green), activating (orange - a unit that stays here is starting forever), failed (red). Sampled once per scrape, so a fast crash-loop shows as many thin orange/red ticks between greens. WHEN TO WORRY: fat red blocks (hard-down) or a unit that never returns to active.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "", "axisPlacement": "auto", "fillOpacity": 90, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "lineWidth": 0, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "max": 1,
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": "(?i).*activating.*" }, "properties": [ { "id": "color", "value": { "mode": "fixed", "color": "#E0B400" } } ] },
+          { "matcher": { "id": "byRegexp", "options": "(?i).*failed.*" }, "properties": [ { "id": "color", "value": { "mode": "fixed", "color": "#F2495C" } } ] }
+        ]
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 1 },
+      "id": 101,
+      "options": {
+        "mergeDatasets": false,
+        "legend": { "calcs": ["count"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "maxHeight": 600, "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "max by (host,state) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=~\"active|activating|failed\"} == 1)",
+          "instant": false,
+          "queryType": "range",
+          "intervalMs": 60000,
+          "maxDataPoints": 700,
+          "legendFormat": "{{host}} {{state}}"
+        }
+      ],
+      "title": "Unit state timeline",
+      "type": "state timeline"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Restarts of this unit's cgroup counted by the coroot eBPF agent in 24h. No data = coroot-agent not running on the selected host (legion5), not 'zero restarts' - use the transitions tile next to it.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "mappings": [],
+          "min": 0,
+          "noValue": "no agent",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 1 }, { "color": "red", "value": 10 } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 3, "w": 3, "x": 12, "y": 1 },
+      "id": 102,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host) (increase(container_restarts_total{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"}[24h]))",
+          "instant": true,
+          "queryType": "instant",
+          "legendFormat": "{{host}} restarts/24h"
+        }
+      ],
+      "title": "cgroup restarts (24h)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Changes of the active-state signal in 24h from node_exporter (available on every host, incl. legion5 without coroot): counts transitions INTO active, so 0 = steady, 1 = was inactive at window start or restarted once, >3 = crash-loop even when the timeline looks green on average.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 2 }, { "color": "red", "value": 10 } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 3, "w": 3, "x": 15, "y": 1 },
+      "id": 103,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host) (changes(node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"}[24h]))",
+          "instant": true,
+          "queryType": "instant",
+          "legendFormat": "{{host}} transitions/24h"
+        }
+      ],
+      "title": "State transitions (24h)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Disk used by the unit's cgroup (coroot eBPF agent). For units with StateDirectory= this is effectively the service's own state footprint (WALs, queues, upload dirs). WHEN TO WORRY: a monotonic climb without cap - the root-disk tile on Fleet Overview turns yellow when it matters. No data on hosts without the coroot agent.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [],
+          "min": 0,
+          "noValue": "no agent",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 80530636800 }, { "color": "red", "value": 161061273600 } ] },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 3, "w": 3, "x": 12, "y": 4 },
+      "id": 104,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "max by (host) (container_resources_disk_used_bytes{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"})",
+          "instant": true,
+          "queryType": "instant",
+          "legendFormat": "{{host}} disk used"
+        }
+      ],
+      "title": "cgroup disk used",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "CPU seconds/sec used by the unit's cgroup now (coroot eBPF). Compare with the limit line in the same graph: pinned at limit = the service wants more than systemd allows (then check throttling on its Coroot page). No data on hosts without the coroot agent.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "cores", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 15, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "linear", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "limit" }, "properties": [ { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10], "dashLength": 10 } }, { "id": "color", "value": { "mode": "fixed", "color": "#808080" } } ] }
+        ]
+      },
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 1 },
+      "id": 105,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host) (rate(container_resources_cpu_usage_seconds_total{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"}[5m]))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} cores used"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "expr": "max by (host) (container_resources_cpu_limit_cores{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"})",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} cpus limit"
+        }
+      ],
+      "title": "cgroup CPU (used vs limit)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 8 },
+      "id": 200,
+      "panels": [],
+      "title": "2 · Is it sick? (eBPF-observed traffic; postgres/redis rows light up only for the serving unit)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "HTTP requests INTO this unit's cgroup per second (coroot-agent parses the wire, no app instrumentation) + p95 latency. Most units serve plain TCP or unix sockets and show No data here - that is normal, not an outage. WHEN TO WORRY (for http-serving units): rps collapses while the unit stays active (hung workers) or p95 jumps an order of magnitude vs the dashed past.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "req/s", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 15, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "linear", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "reqps"
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "p95" }, "properties": [ { "id": "custom.axisPlacement", "value": "right" }, { "id": "unit", "value": "s" }, { "id": "custom.drawStyle", "value": "line" }, { "id": "custom.fillOpacity", "value": 0 } ] }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 9 },
+      "id": 201,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host) (rate(container_http_inbound_requests_total{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"}[5m]))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} inbound rps"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le,host) (rate(container_http_inbound_requests_duration_seconds_total_bucket{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"}[5m])))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} inbound p95"
+        }
+      ],
+      "title": "Inbound HTTP (eBPF)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "TCP connects this unit's cgroup FAILED in 1h (coroot-agent): refused listeners, dead upstreams, timeouts on dial. WHEN TO WORRY: a rising line while the unit looks active - it is alive but cannot reach what it depends on (cross-check the log tail below and the Fleet Overview matrix). Zero = nothing failing or unit does no outbound TCP.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 15, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "linear", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 9 },
+      "id": 202,
+      "options": {
+        "legend": { "calcs": ["max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host) (increase(container_net_tcp_failed_connects_total{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"}[1h]))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} failed connects/h"
+        }
+      ],
+      "title": "Failed TCP connects (eBPF)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Memory used by the unit's cgroup now vs its MemoryMax limit (coroot-agent). WHEN TO WORRY: the used line sitting glued under the limit line = the unit is at its ceiling and the kernel/OOM policy will pick victims next - restarts in tile 102 then explain themselves. No data on hosts without the coroot agent.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 15, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "linear", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "bytes"
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "limit" }, "properties": [ { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10], "dashLength": 10 } }, { "id": "color", "value": { "mode": "fixed", "color": "#808080" } } ] }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 9 },
+      "id": 203,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "max by (host) (container_resources_memory_rss_bytes{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"})",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} rss"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "expr": "max by (host) (container_resources_memory_limit_bytes{host=~\"$host\",container_id=~\"^/system.slice/($unit)$\"})",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} mem limit"
+        }
+      ],
+      "title": "cgroup memory (rss vs limit)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Postgres: transactions committed/sec + rolled back/sec per database, only while the selected unit IS postgresql.service and active (the join gates on that - with any other $unit this panel is honestly empty). WHEN TO WORRY: a rollback line matching the commit line (clients erroring en masse), or commits flat-lining during business traffic. pg_stat_activity sessions by state (idle in transaction > a few minutes = locks waiting).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "xact/s", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 10, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "linear", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 17 },
+      "id": 204,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host,datname) (rate((label_replace(pg_stat_database_xact_commit,\"name\",\"postgresql.service\",\"\",\"\") and on(host,name) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"} == 1))[5m:1m]))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} {{datname}} commit/s"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host,datname) (rate((label_replace(pg_stat_database_xact_rollback,\"name\",\"postgresql.service\",\"\",\"\") and on(host,name) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"} == 1))[5m:1m]))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} {{datname}} rollback/s"
+        }
+      ],
+      "title": "Postgres xacts (active-unit gated)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Postgres: sessions by state, active locks by mode, replication/flush latency - all gated on the selected unit being an active postgresql.service (empty for every other unit - by design). WHEN TO WORRY: connections near max_connections (pg_database_connection_limit is on the Coroot/PG board), a fat exclusive-lock stack (AccessExclusiveLock = a stuck migration/DDL), or a growing lock pile at all.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 10, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "linear", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "normal" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "pg latency" }, "properties": [ { "id": "custom.axisPlacement", "value": "right" }, { "id": "unit", "value": "s" }, { "id": "custom.stacking", "value": { "mode": "none" } } ] }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 17 },
+      "id": 205,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host,state) ((label_replace(pg_connections,\"name\",\"postgresql.service\",\"\",\"\") and on(host,name) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"} == 1)))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} sessions {{state}}"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host,mode) ((label_replace(pg_locks_count,\"name\",\"postgresql.service\",\"\",\"\") and on(host,name) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"} == 1)))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} lock {{mode}}"
+        },
+        {
+          "refId": "C",
+          "datasource": { "type": "prometheus" },
+          "expr": "max by (host) ((label_replace(pg_latency_seconds,\"name\",\"postgresql.service\",\"\",\"\") and on(host,name) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"} == 1)))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} pg latency"
+        }
+      ],
+      "title": "Postgres sessions / locks / latency (active-unit gated)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Redis (job redis-immich: latency-histogram exporter + redis-latency sidecar on akos01): commands executed per second and p99 command latency by duration bucket. Gated the same postgres way - only lights up when the selected unit (redis-immich.service) is active. WHEN TO WORRY: p99 climbing while ops are steady = memory eviction churn or a slow disk; ops collapsing while immich still returns = redis blocked on something (check blocked clients on the Immich board).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 15, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "linear", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "reqps"
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "p99" }, "properties": [ { "id": "custom.axisPlacement", "value": "right" }, { "id": "unit", "value": "s" }, { "id": "custom.fillOpacity", "value": 0 } ] }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 17 },
+      "id": 206,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host) (rate((label_replace(redis_command_execution_duration_seconds_count,\"name\",\"redis-immich.service\",\"\",\"\") and on(host,name) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"} == 1))[5m:1m]))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} redis ops/s"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus" },
+          "expr": "histogram_quantile(0.99, sum by (le,host) (rate((label_replace(redis_command_execution_duration_seconds_bucket,\"name\",\"redis-immich.service\",\"\",\"\") and on(host,name) (node_systemd_unit_state{name=~\"^($unit)$\",host=~\"$host\",state=\"active\"} == 1))[5m:1m])))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}} redis p99"
+        }
+      ],
+      "title": "Redis ops / p99 latency (active-unit gated)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 25 },
+      "id": 300,
+      "panels": [],
+      "title": "3 · Journal logs for $unit",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Journal lines for this unit bucketed by syslog level over 15m windows (Loki stream from Alloy, level label already parsed). WHEN TO WORRY: red (error/crit/alert) or orange (warning) bands widening - read the table below for what it is screaming about. Set the filter box to 'error' to cut the tail query to noise-free lines.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "lines/15m", "axisPlacement": "auto", "fillOpacity": 70, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "lineWidth": 1, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "normal" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 26 },
+      "id": 301,
+      "options": {
+        "legend": { "calcs": ["sum"], "displayMode": "table", "placement": "right", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "sum by (host,level) (count_over_time({job=\"systemd-journal\",host=~\"$host\",unit=~\"^($unit)$\",level=~\".+\"}[15m]))",
+          "instant": false,
+          "queryType": "range",
+          "intervalMs": 900000,
+          "maxDataPoints": 400,
+          "legendFormat": "{{host}} {{level}}"
+        }
+      ],
+      "title": "Log volume by level",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Tail of this unit's journal (newest first, capped by the panel's line limit; extend the time range to go back further). $logfilter is a case-insensitive |~ substring applied to the line body - leave it empty for everything, put 'error' or a request id in it to cut. Empty result = the unit logged nothing that matches in the window, NOT that it is dead (row1 proves life).",
+      "fieldConfig": { "defaults": { "color": { "mode": "palette-classic" }, "custom": { "hideFrom": { "legend": false, "tooltip": false, "viz": false } }, "mappings": [] }, "overrides": [] },
+      "gridPos": { "h": 12, "w": 16, "x": 0, "y": 32 },
+      "id": 302,
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "signature",
+        "sortOrder": "Descending",
+        "clockFormat": "system",
+        "timezone": "browser"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "{job=\"systemd-journal\",host=~\"$host\",unit=~\"^($unit)$\"} |~ \"(?i)$logfilter\"",
+          "queryType": "range",
+          "instant": false,
+          "maxLines": 500
+        }
+      ],
+      "title": "Journal tail (filter with $logfilter)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Same stream as a table for skimming columns instead of prose: newest lines with their host, level and unit. Handy for spotting one repeated error signature fast (sort the Line column). Honors $logfilter; empty panel = nothing matched.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": true },
+          "mappings": [],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] }
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Line" }, "properties": [ { "id": "custom.width", "value": 640 }, { "id": "custom.filterable", "value": true } ] }
+        ]
+      },
+      "gridPos": { "h": 12, "w": 8, "x": 16, "y": 32 },
+      "id": 303,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true,
+        "sortBy": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "{job=\"systemd-journal\",host=~\"$host\",unit=~\"^($unit)$\"} |~ \"(?i)$logfilter\"",
+          "queryType": "range",
+          "instant": false,
+          "maxLines": 100
+        }
+      ],
+      "title": "Recent lines as table",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "tsNs": true, "labelTypes": true, "id": true },
+            "renameByName": { "Line": "line", "Time": "time", "labels": "labels (expand row for unit/level)" }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 44 },
+      "id": 400,
+      "panels": [],
+      "title": "4 · Notifications about this service (coroot-alerts receiver, hp)",
+      "type": "row"
+    },
+    {
+      "gridPos": { "h": 2, "w": 24, "x": 0, "y": 45 },
+      "id": 401,
+      "options": {
+        "code": { "language": "html", "showLineNumbers": false, "showMiniMap": false },
+        "content": "<p style=\"margin:0\">The coroot-alerts receiver (hp, unit coroot-alerts.service) is what DMs Coroot alerts to @coroot:akosp.app. Its journald stream lands in Loki and is searchable below. Measured reality: the receiver logs delivery outcomes, not payload bodies (7d sample = startup banner + 'admin DM failed: matrix HTTP 429' + tracebacks), so the useful search terms here are the failure signatures below - app names usually return nothing, which is honest, not missing data.</p>"
+      },
+      "targets": [],
+      "title": "",
+      "type": "text"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Every line the coroot-alerts receiver logged about delivering alerts, newest first. Try $notifyfilter values: 'DM failed' (delivery problems - the receiver hitting Matrix rate limits means YOUR alerts may not have arrived), 'created room' (a new alert room opened), 'Traceback' (receiver crashing). Empty = quiet receiver (good). This is NOT the alert body - open the Coroot links on Fleet Overview row3 for content.",
+      "fieldConfig": { "defaults": { "color": { "mode": "palette-classic" }, "custom": { "hideFrom": { "legend": false, "tooltip": false, "viz": false } }, "mappings": [] }, "overrides": [] },
+      "gridPos": { "h": 9, "w": 14, "x": 0, "y": 47 },
+      "id": 402,
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "signature",
+        "sortOrder": "Descending",
+        "clockFormat": "system",
+        "timezone": "browser"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "{unit=\"coroot-alerts.service\",host=\"hp\"} |~ \"(?i)$notifyfilter\"",
+          "queryType": "range",
+          "instant": false,
+          "maxLines": 200
+        }
+      ],
+      "title": "Alert-delivery receiver log (search $notifyfilter)",
+      "type": "logs"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Delivery-failure rate over time per signature: 'admin DM failed' = the Matrix DM to the admin was refused (429 backoff storms mean alert spam or a Matrix hiccup - if it overlaps YOUR incident, the notification was late or lost). 'created room' = a new incident room opened on hp's Matrix side. Empty chart = nothing failed. Keep as proof the panel renders 0 gracefully when quiet.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "lines", "axisPlacement": "auto", "fillOpacity": 70, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "lineWidth": 1, "scaleDistribution": { "type": "linear" }, "showPoints": "never", "spanNulls": false, "stacking": { "group": "A", "mode": "normal" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 10, "x": 14, "y": 47 },
+      "id": 403,
+      "options": {
+        "legend": { "calcs": ["sum"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "sum by (host) (count_over_time({unit=\"coroot-alerts.service\",host=\"hp\"} |~ \"(?i)DM failed\" [15m]))",
+          "instant": false,
+          "queryType": "range",
+          "intervalMs": 900000,
+          "maxDataPoints": 400,
+          "legendFormat": "DM failed"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "sum by (host) (count_over_time({unit=\"coroot-alerts.service\",host=\"hp\"} |~ \"(?i)created room\" [15m]))",
+          "instant": false,
+          "queryType": "range",
+          "intervalMs": 900000,
+          "maxDataPoints": 400,
+          "legendFormat": "created room"
+        }
+      ],
+      "title": "Delivery failures / new rooms (15m buckets)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": ["fleet", "service", "logs"],
+  "templating": {
+    "list": [
+      {
+        "name": "host",
+        "label": "host",
+        "type": "query",
+        "datasource": { "type": "prometheus" },
+        "query": "label_values(node_systemd_unit_state, host)",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "current": { "text": "akos01", "value": "akos01" },
+        "options": []
+      },
+      {
+        "name": "unit",
+        "label": "unit",
+        "type": "query",
+        "datasource": { "type": "prometheus" },
+        "query": "label_values(node_systemd_unit_state{host=~\"$host\"}, name)",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "sort": 1,
+        "current": { "text": "loki.service", "value": "loki.service" },
+        "options": []
+      },
+      {
+        "name": "logfilter",
+        "label": "line filter",
+        "type": "textbox",
+        "query": "",
+        "current": { "text": "", "value": "" },
+        "options": []
+      },
+      {
+        "name": "notifyfilter",
+        "label": "notification search",
+        "type": "textbox",
+        "query": "",
+        "current": { "text": "", "value": "" },
+        "options": []
+      }
+    ]
+  },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Service Detail",
+  "uid": "service-detail",
+  "version": 1,
+  "weekStart": ""
+}

@@ -22,7 +22,7 @@
 # private config/state directories. The app's agent MENU is declarative too (MODULES.services.herdr.agents ->
 # ~/.config/herdr-app/programs.json, merged at activation): upstream's built-in
 # table (verified against v0.1.10's defaults/programs.json 2026-11-09) lacks the
-# fleet's omp/cline/kilo, so without this the GUI never offers them and their
+# fleet's omp, so without this the GUI never offers it and its
 # panes render as generic "Program" tiles (legion5 report 2026-11-09).
 #
 # Multiple machines: enable the module per host and list the users who get state
@@ -122,6 +122,25 @@
       })
     else null;
 
+  # The clipboard-image bridge (see installClipHelper). Non-null wherever the
+  # option can be on: its default follows installApp, whose assertion demands
+  # appPkg, and hc comes from the same pin's herdr-core.
+  clipHelperPkg =
+    if appPkg != null && corePkg != null
+    then
+      pkgs.writeShellScriptBin "herdr-clip" ''
+        ${builtins.replaceStrings ["@herdr-app@" "@hc@" "@wl-clipboard@" "@jq@" "@coreutils@" "@gnugrep@"] [
+            "${appPkg}"
+            "${corePkg}"
+            "${pkgs.wl-clipboard}"
+            "${pkgs.jq}"
+            "${pkgs.coreutils}"
+            "${pkgs.gnugrep}"
+          ]
+          (builtins.readFile ./herdr/clip.sh)}
+      ''
+    else null;
+
   # Users whose herdr state we lay out. The TUI and the app are two different programs, so
   # each user picks them independently (userDirs / userConfigSeeds branch on cli.enable and
   # app.enable); a user with both gets both, and the two servers stay separate - agents
@@ -198,9 +217,8 @@
     # before it reads config.users.users).
     ua = config.users.users.${name} or null;
     g = ua.group;
-    # 0700 on the XDG parents too, which is what modules/services/kilo.nix already declares
-    # for $HOME/.config on this fleet - same value, so the two modules agree rather than
-    # fighting over one path's mode.
+    # 0700 on the XDG parents too - the fleet's private-dir floor, same value
+    # every module uses for $HOME/.config so nobody fights over one path's mode.
     dir = p: "d ${p} 0700 ${name} ${g} -";
   in
     if ua == null
@@ -458,7 +476,7 @@
           icons there, so "icons/agent.svg" reuses the built-in bot glyph; a
           custom SVG must be placed beside it by the host). The mods render
           nothing at all for a null icon, hence the shipped-glyph default -
-          upstream has no icon for omp/cline/kilo.
+          upstream has no icon for omp.
         '';
       };
 
@@ -760,38 +778,12 @@
   #            bundle's discovery/builtin.ts user-level scan; proven on disk
   #            2026-11-12 (a copy under ~/.omp/agent/skills listed by
   #            `omp skill list`).
-  #   pi       agentRoots = [join(agentDir,"skills"), ...] in the 1.5.0
-  #            bundle (chunk-44DLKSKE.js); same layout as omp (its fork).
-  #   kilo     PROBED on kilo-cli 7.8.27 with `kilo debug skill`: a copy at
-  #            ~/.config/kilo/skills/herdr-probe/SKILL.md was discovered with
-  #            that exact location; the OpenCode-fork layout matches.
-  #   codex    ~/.codex/skills/<name>/SKILL.md: codex itself creates and fills
-  #            that root (the on-disk .system/ skills, imagegen & friends) -
-  #            user skills are the top-level siblings.
-  #   claude   ~/.claude/skills: claude code's root (also read by kilo/amp
-  #            compat scans).
-  #   amp      ampcode.com/docs/customize/skills precedence list entry 3 =
-  #            ~/.config/amp/skills - the amp-ONLY root, chosen over the
-  #            shared ~/.agents/skills (#2) to keep amp's copy from showing up
-  #            in other tools' scans.
-  #   cline    ~/.agents/skills: the global root cline's own skill install
-  #            code writes (the 3.0.74 binary's "Cannot install skill globally
-  #            because ~/.agents/skills is not writable" guard); cline has no
-  #            private root, so this one copy is deliberately visible to
-  #            omp/opencode/amp's compat scans too - each of those dedupes or
-  #            precedence-resolves a same-named skill against its own copy.
   #   hermes   $HERMES_HOME/skills: hp's live agent already discovers its
   #            skills there (/var/lib/hermes/.hermes/skills/*/SKILL.md).
   # A skill added here only fires where the matching harness MODULE is enabled
   # (the derivation below), so this table costs nothing on hosts without it.
   herdrSkillRoots = {
     omp = ".omp/agent/skills";
-    pi = ".pi/agent/skills";
-    kilo = ".config/kilo/skills";
-    codex = ".codex/skills";
-    claude = ".claude/skills";
-    amp = ".config/amp/skills";
-    cline = ".agents/skills";
     hermes = ".hermes/skills";
   };
 
@@ -811,42 +803,6 @@
               user = u;
             })
             config.MODULES.services.omp.users))
-        ++ (lib.optionals (config.MODULES.services.pi.enable or false)
-          (map (u: {
-              harness = "pi";
-              user = u;
-            })
-            config.MODULES.services.pi.users))
-        ++ (lib.optionals (config.MODULES.services.kilo.enable or false)
-          (map (u: {
-              harness = "kilo";
-              user = u;
-            })
-            config.MODULES.services.kilo.users))
-        ++ (lib.optionals (config.MODULES.services.codex.enable or false)
-          (map (u: {
-              harness = "codex";
-              user = u;
-            })
-            config.MODULES.services.codex.users))
-        ++ (lib.optionals (config.MODULES.services.claudeCode.enable or false)
-          (map (u: {
-              harness = "claude";
-              user = u;
-            })
-            config.MODULES.services.claudeCode.users))
-        ++ (lib.optionals (config.MODULES.services.amp.enable or false)
-          (map (u: {
-              harness = "amp";
-              user = u;
-            })
-            config.MODULES.services.amp.users))
-        ++ (lib.optionals (config.MODULES.services.cline.enable or false)
-          (map (u: {
-              harness = "cline";
-              user = u;
-            })
-            config.MODULES.services.cline.users))
         ++ (lib.optionals (config.services.hermes-agent.enable or false) [
           {
             harness = "hermes";
@@ -875,12 +831,12 @@
         if p.harness == "hermes"
         then "${config.services.hermes-agent.stateDir}/${herdrSkillRoots.${p.harness}}"
         else "${ua.home}/${herdrSkillRoots.${p.harness}}";
-      # The harness root (e.g. ~/.codex, ~/.agents, ~/.omp/agent) and its
+      # The harness root (e.g. ~/.omp/agent) and its
       # skills dir, created 0700 BEFORE copying: C+ would build a not-yet-
       # existing dir with tmpfiles' default 0755 (measured 2026-11-12), and
       # homes laid out before the harness first ran have no such dir yet. The
       # roots' OWN parents are already 0700 by other units' rules (~/.config
-      # via userDirs, ~/.omp and ~/.pi via the harness modules) or app-
+      # via userDirs, ~/.omp via the harness module) or app-
       # created. Hermes is exempt: its .hermes tree (2700 skills dir included,
       # measured on hp 2026-11-12) is created and owned by the agent itself,
       # and a `d` rule RE-MODES existing directories - a 0700 here would
@@ -900,7 +856,7 @@
       # creates the full destination tree with the given owner, does NOT
       # re-copy or re-chmod once the target exists, and never touches the
       # mode/owner of an EXISTING parent). The 0700 skill dirs and copied dirs
-      # match userDirs/kilo.nix; SKILL.md inside keeps its store 0444 bit,
+      # match the userDirs rules above; SKILL.md inside keeps its store 0444 bit,
       # which the scanner reads through the owner.
       rootRules
       ++ map (prod: "C+ ${base}/${prod} 0700 ${p.user} ${ua.group} - ${herdrSkillSources.${prod}}")
@@ -1042,14 +998,42 @@ in {
       '';
     };
 
+    installClipHelper = mkOption {
+      type = types.bool;
+      default = cfg.installApp;
+      example = false;
+      description = ''
+        Install `herdr-clip`, the laptop-side clipboard-image bridge for agent panes
+        running on ANOTHER machine (e.g. omp as datalab@hp inside a herdr pane).
+
+        Why a helper exists at all (probed 2026-12-18): omp's image paste reads the
+        OS clipboard through wl-paste/xclip/arboard and needs WAYLAND_DISPLAY or
+        DISPLAY set in the pane; a remote datalab pane has neither (no graphical
+        session for that uid), and omp never queries the terminal over OSC 52 - its
+        OSC 52 use is write-only (verified in the 19.4.9 bundle: utils/clipboard.ts
+        gates every read on a display; tui output/sink.ts only intercepts OSC 52 on
+        the output path). herdr's own remote path, Ctrl+V = terminal.paste_image,
+        stages the clipboard image beside the pane and pastes its path (which omp
+        attaches), but herdr-app 0.1.20's Wayland image read serves a CACHED stale
+        image: repeated paste_image calls delivered one old clipboard photo after
+        the clipboard was replaced with two fresh test PNGs and even after it was
+        cleared (md5-proven; text paste in the same session stayed live).
+        herdr-clip sidesteps the stale cache: it grabs the LIVE clipboard image with
+        wl-paste on the laptop, ships it with `hc put` to the focused pane's machine,
+        then bracketed-pastes the delivered path - omp's paste handler attaches an
+        image path as an attachment chip (no Enter, so nothing submits), and the
+        laptop's text clipboard is restored. Re-evaluate once the pin carries a
+        herdr-desktop whose image cache is fixed; until then this is the reliable
+        route. Only meaningful where the app runs, hence defaulting to installApp.
+      '';
+    };
+
     agents = mkOption {
       type = types.attrsOf (types.submodule agentEntrySubmodule);
       default = {
         # The fleet harnesses herdr-app's built-in table lacks (see the
         # agentEntrySubmodule comment).
         omp = {name = "oh-my-pi";};
-        cline = {name = "Cline";};
-        kilo = {name = "Kilo Code";};
         # UltraTrainer (datalabHarness web harness): the menu row probes `command -v
         # ultra-trainer`, which resolves to the datalab account's shim -> the cluster
         # tmux (see datalab-harness agentShim). Its pane is the training app's process;
@@ -1057,7 +1041,7 @@ in {
         ultra-trainer = {name = "UltraTrainer";};
       };
       defaultText = literalExpression ''
-        { omp, cline, kilo } - the fleet harnesses upstream's table has no entry for
+        { omp } - the fleet harness upstream's table has no entry for
       '';
       description = ''
         Entries for the app's ~/.config/herdr-app/programs.json (its agent menu
@@ -1121,7 +1105,7 @@ in {
       disable = mkOption {
         type = types.listOf types.str;
         default = [];
-        example = ["cline"];
+        example = ["omp"];
         description = ''
           Harness names to skip even though the harness is enabled on this host.
           Names must be one of the table's keys (asserted); an agent whose skill
@@ -1449,6 +1433,10 @@ in {
             Type = "oneshot";
             UMask = "0077";
             ExecStart = "${pkgs.python3}/bin/python3 ${./herdr/registry-sync.py} ${registrySettings}";
+            # 10s timer, no stdout on the happy path (registry-sync.py prints only
+            # real merge activity): the ~4 status lines per run were hp's #3 writer
+            # (1.0 MB/day, 1.9 MB/day legion5, measured 2026-12-17).
+            LogLevelMax = "warning";
           };
         };
         systemd.timers.herdr-registry-sync = lib.mkIf registryEnabled {
@@ -1507,7 +1495,8 @@ in {
         environment.systemPackages =
           (lib.optionals (cfg.installCli && herdrPkg != null) [herdrPkg])
           ++ (lib.optionals (cfg.installCore && corePkg != null) [corePkg])
-          ++ (lib.optionals (cfg.installApp && appPkg != null) [appPkg]);
+          ++ (lib.optionals (cfg.installApp && appPkg != null) [appPkg])
+          ++ (lib.optionals (cfg.installClipHelper && clipHelperPkg != null) [clipHelperPkg]);
 
         # The catalog fragment (exact SavedSshEndpoint JSON, deterministic ids) and the alias-
         # keyed known_hosts both machines ssh and any human `ssh herdr-<name>` read. Both are

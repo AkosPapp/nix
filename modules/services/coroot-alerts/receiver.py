@@ -27,6 +27,7 @@ import os
 import pathlib
 import secrets
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,6 +60,12 @@ class MatrixError(Exception):
     def __init__(self, status, body):
         super().__init__(f"matrix HTTP {status}: {body[:300]}")
         self.status = status
+        self.retry_after_ms = None
+        if status == 429:
+            try:
+                self.retry_after_ms = json.loads(body).get("retry_after_ms")
+            except (ValueError, AttributeError):
+                pass
 
 
 class MatrixClient:
@@ -66,8 +73,24 @@ class MatrixClient:
 
     def __init__(self):
         self._token = None
+        self._request_lock = threading.RLock()
 
     def _request(self, method, path, body=None, auth=True, retry=True):
+        # Alert bursts share one Matrix account and rate-limit bucket. Serialize
+        # requests and honor its retry delay without changing PUT transaction IDs.
+        with self._request_lock:
+            for attempt in range(3):
+                try:
+                    return self._request_once(method, path, body, auth, retry)
+                except MatrixError as error:
+                    if error.status != 429 or attempt == 2:
+                        raise
+                    delay = error.retry_after_ms
+                    if not isinstance(delay, (int, float)) or not 0 <= delay <= 5000:
+                        raise
+                    time.sleep(delay / 1000)
+
+    def _request_once(self, method, path, body=None, auth=True, retry=True):
         req = urllib.request.Request(
             CONFIG["homeserver"] + path,
             data=None if body is None else json.dumps(body).encode(),
@@ -89,7 +112,7 @@ class MatrixClient:
             if auth and retry and e.code in (401, 403) and "token" in payload.lower() and self._token:
                 self._token = None
                 self.login()
-                return self._request(method, path, body, auth=auth, retry=False)
+                return self._request_once(method, path, body, auth=auth, retry=False)
             raise MatrixError(e.code, payload) from None
         except OSError as e:
             raise MatrixError(0, str(e)) from None

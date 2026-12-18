@@ -47,6 +47,36 @@
   dataDir = "/var/lib/coroot";
   secretsFile = "${dataDir}/secrets.env";
 
+  # Database instrumentation for the node agent: the systemd agent reads its scrape
+  # targets ONLY from --config-file (default /etc/coroot-node-agent/config.yaml, parsed
+  # once at startup). It has no config-pull client: the /v1/config endpoint and the UI
+  # "Configure Postgres integration" form it feeds serve only the Kubernetes
+  # coroot-cluster-agent (verified on 1.38.3 2026-12-17: zero "/v1/config" strings in
+  # the node-agent binary; a config.yaml alone produced the full pg_* series on akos01).
+  # So wherever this host runs BOTH the agent AND its own corootIntegration postgres
+  # cluster, render that file as a sops template (the role password rides sops-nix - the
+  # rendered YAML carries only a placeholder; sops expands it at activation and restarts
+  # the agent via restartUnits). The config's host is loopback and the target must be a
+  # container THIS agent observes, so only the local cluster is ever eligible - a remote
+  # cluster's agent handles it there.
+  pgIntegration = config.MODULES.services.postgres.corootIntegration;
+  agentDbConfigured = pgIntegration.enable && config.services.postgresql.enable && (cfg.enable || cfg.agentEnable);
+  # sslmode=disable matches the hardened pg_hba: the role is admitted on loopback by
+  # scram over plaintext (TLS would add nothing loopback does not already have). The
+  # cluster only listens on loopback (services.postgresql default + the pg_hba TCP
+  # lines), and the agent runs on the same host as its own server.
+  agentDbConfigYaml = ''
+    databases:
+      - type: postgres
+        host: 127.0.0.1
+        port: "${toString pgIntegration.port}"
+        credentials:
+          username: ${pgIntegration.role}
+          password: ${config.sops.placeholder.${pgIntegration.passwordSecret}}
+        params:
+          sslmode: disable
+  '';
+
   # Hosts running the server half (clickhouse + coroot + its own agent). Multiple servers
   # may coexist (2026-10-25: per-host Coroot UIs by request - each visualises only its own
   # host; agentEnable hosts and microVM guests push to the FIRST server in the list).
@@ -310,6 +340,13 @@ in {
           "fleet-connections.json" = ../../dashboards/fleet-connections.json;
         };
 
+      sops.templates."coroot-node-agent/config.yaml" = lib.mkIf agentDbConfigured {
+        mode = "0400";
+        owner = "root";
+        content = agentDbConfigYaml;
+        restartUnits = ["coroot-node-agent.service"];
+      };
+
       systemd.services.coroot-node-agent = {
         description = "Coroot node agent";
         wantedBy = ["multi-user.target"];
@@ -325,16 +362,19 @@ in {
           RestartSec = "5s";
           # The only writable state is the WAL spool for push retries.
           StateDirectory = "coroot-node-agent";
-          ExecStart = lib.concatStringsSep " " [
-            "${pkgs-unstable.coroot-node-agent}/bin/coroot-node-agent"
-            # Loopback: nothing connects TO the agent (it pushes); the port serves plain
-            # /metrics. The package default is 0.0.0.0:80 - always override it.
-            "--listen=127.0.0.1:${toString config.PORTS.corootNodeAgent}"
-            "--collector-endpoint=${collectorUrl}"
-            # cgroup v2, this machine's own tree (the docker variant needed /host).
-            "--cgroupfs-root=/sys/fs/cgroup"
-            "--wal-dir=/var/lib/coroot-node-agent"
-          ];
+          ExecStart = lib.concatStringsSep " " ([
+              "${pkgs-unstable.coroot-node-agent}/bin/coroot-node-agent"
+              # Loopback: nothing connects TO the agent (it pushes); the port serves plain
+              # /metrics. The package default is 0.0.0.0:80 - always override it.
+              "--listen=127.0.0.1:${toString config.PORTS.corootNodeAgent}"
+              "--collector-endpoint=${collectorUrl}"
+              # cgroup v2, this machine's own tree (the docker variant needed /host).
+              "--cgroupfs-root=/sys/fs/cgroup"
+              "--wal-dir=/var/lib/coroot-node-agent"
+            ]
+            ++ lib.optionals pgIntegration.enable [
+              "--config-file=${config.sops.templates."coroot-node-agent/config.yaml".path}"
+            ]);
         };
       };
     })

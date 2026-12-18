@@ -50,13 +50,13 @@
 in
   (buildGoModule.override {go = go_1_26;}) {
     pname = "jmpchat-matrix-bridge";
-    version = "0.9.6";
+    version = "0.16.0";
 
     src = fetchFromGitHub {
       owner = "williamkray";
       repo = "jmpchat-matrix-bridge";
-      rev = "v0.9.6";
-      hash = "sha256-eNnbvWmsjpjncWJ4P0r4z1lvBgA3McSVRC+DFvtyvoQ=";
+      rev = "v0.16.0";
+      hash = "sha256-5/Y5ZbgEe9TJKwfHT7G9FaLLB5naeqExmTbyYV+k2xo=";
     };
 
     # Default build (no `nocrypto` tag) = with end-to-bridge encryption (E2BE), which the
@@ -65,7 +65,7 @@ in
     # above; mautrix v0.32 dropped goolm, so there is no pure-Go path here.
     tags = [];
 
-    vendorHash = "sha256-ymvKhJhEu7bdc0Xe/OUf+aQkOZctVgHD7cDGapzsGb4=";
+    vendorHash = "sha256-1nNw9BlKpG8Ha0uGKsAxcOzaenDUI62lXeoFz3gp37Q=";
 
     nativeBuildInputs = [pkg-config];
     buildInputs = [

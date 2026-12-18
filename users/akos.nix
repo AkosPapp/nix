@@ -15,11 +15,10 @@
 
   config = lib.mkIf config.USERS.akos.enable {
     # Deliberately-accepted vulnerable pins (2026-10-24 audit #7):
-    # - electron-39.8.10: logseq's derivation in nixpkgs - stable AND unstable alike -
-    #   still builds against electron_39, so there is no update path that dodges the
-    #   annotation; dropping this entry takes logseq (and any other electron_39 app
-    #   that shows up here) down with an eval error. Re-check whenever logseq's
-    #   packaging moves to a patched electron.
+    # - electron-39.8.10: logseq (retired 2026-12-17) was this pin's only user;
+    #   kept until an eval proves nothing else in the profile still builds on
+    #   electron_39 - dropping the entry takes any electron_39 app down with an
+    #   eval error.
     # - firefox-esr-140-bin (26.11 bump): zotero 10.0.9 hardcodes its EOL ESR140
     #   (reached end-of-life 2026-10-13; pkgs/by-name/zo/zotero/package.nix calls
     #   firefox-esr-140-bin.nix directly - no switchable newer-ESR variant exists).
@@ -61,6 +60,11 @@
         "openrazer"
         "scanner"
         "lp"
+        # Capture without root: programs.wireshark (enabled below) setcaps the
+        # dumpcap wrapper for THIS group only; membership alone did nothing
+        # until the module existed (dialog "CAP_NET_RAW may be required",
+        # legion5 2026-12-18). Needs a re-login after the switch.
+        "wireshark"
       ];
       # Was a committed yescrypt hash shared verbatim with root on hp and legion5
       # (2026-10-24 audit #1). The value is a sops secret now, distinct from root's, and the
@@ -87,6 +91,15 @@
     };
     nix.settings.trusted-users = ["akos"];
     programs.zsh.enable = true;
+    # The NixOS capture story: group + security.wrappers.dumpcap
+    # (cap_net_raw,cap_net_admin+eip, group wireshark, g+x). package is the
+    # GUI so the wrapper wraps the very dumpcap the GUI spawns, not the
+    # module's wireshark-cli default - a CLI/GUI split would leave the GUI
+    # calling its own un-capped dumpcap.
+    programs.wireshark = {
+      enable = true;
+      package = pkgs.wireshark;
+    };
     services.gnome.gnome-keyring.enable = true;
 
     fonts.packages = with pkgs; [
@@ -108,10 +121,10 @@
       security.sops.enable = true;
       # The coding-agent harness set for this user consolidated onto omp ALONE
       # (2026-11-19): opencode, pi, kilo, cline, codex, claude-code and amp are
-      # retired here; herdr gates its per-harness config syncs on each module's
-      # `enable`, so the retired ones drop out automatically. To bring a harness
-      # back, re-add its enable block (git history carries the exact pins and
-      # rationale comments).
+      # retired here; their modules were deleted from the repo 2026-12-17
+      # (owner call). To bring a harness back, re-add its module and its
+      # enable block (git history carries the exact pins and rationale
+      # comments).
       # oh-my-pi (pi's fork, `omp`): the same gateway pair through ITS native
       # models.yml - built-in discovery replaces pi's extension (openai-models-list
       # reads omniroute's /v1/models), keys stay out of the store (models.yml's
@@ -122,19 +135,34 @@
       # The default is the module's gateway-route pin (omniroute/futurelab/
       # qwen3.8-flash-next) on EVERY host (owner call 2026-12-10): sessions pay
       # the gateway hop to ride its cap, keys and call logs uniformly. The
-      # direct futurelab provider stays configured (the fallback below names
-      # it) and reachable for whatever is not a chat session; mnemopi's
-      # embeddings go through the gateway too, via omnirouteMemory.
+      # direct futurelab provider stays configured and reachable for whatever
+      # is not a chat session; mnemopi's embeddings go through the gateway too,
+      # via omnirouteMemory.
       services.omp = {
         enable = true;
         users = ["akos"];
         omnirouteMemory.enable = true;
-        # Only the Codex route keeps a net: a codex 429/wall degrades to the
-        # qwen model through the gateway. The qwen3.8 GATEWAY route gets NO
-        # direct fallback on purpose (2026-12-10, owner ask): a stalled gateway
-        # should surface as such, not silently re-route the primary model
-        # around the cap, keys and call logs the gateway hop exists to provide.
-        fallbackChains."omniroute/codex/gpt-6.1-sol" = ["futurelab/qwen3.8-flash-next"];
+        # NO fallback chains anywhere (the codex->qwen chain removed
+        # 2026-12-17, owner call). Doctrine: a gateway route gets no silent
+        # fallback - a stalled gateway should surface as such, not silently
+        # re-route around the cap, keys and call logs the gateway hop exists
+        # to provide.
+        # The owner's role map (2026-12-17); merge semantics and the effort
+        # suffix spelling are documented in extraModelRoles
+        # (modules/services/omp.nix) - these pins win there for the names
+        # listed. The `web` role stays on the module's webSearchModel
+        # default (SearXNG).
+        extraModelRoles = {
+          default = "omniroute/futurelab/qwen3.8-flash-next:medium";
+          smol = "omniroute/futurelab/qwen3.8-flash-next:low";
+          tiny = "omniroute/futurelab/qwen3.8-flash-next:minimal";
+          commit = "omniroute/futurelab/qwen3.8-flash-next:minimal";
+          task = "omniroute/futurelab/qwen3.8-flash-next:medium";
+          vision = "omniroute/codex/gpt-6.2-sol:medium";
+          slow = "omniroute/codex/gpt-6.2-sol:high";
+          plan = "omniroute/codex/gpt-6.3-astra:high";
+          advisor = "omniroute/codex/gpt-6.3-astra:high";
+        };
       };
       # The document/office capability (modules/services/agent-documents.nix):
       # office CLIs + skills + the `documents` MCP for omp, all wired by the
@@ -166,7 +194,8 @@
       # noctalia v5 bar plugins shell out to these and run with a minimal
       # PATH (only ~/.local/bin + system sw); measured 2026-12-07: the
       # tailscale plugin's status widget failed on missing jq, the zed
-      # provider needs sqlite3 (Zed's project db). The ad-hoc ~/.local/bin
+      # provider needs sqlite3 (Zed's project db - Lathe keeps its own
+      # equivalent, imported from Zed on first launch). The ad-hoc ~/.local/bin
       # symlinks point at GC-able store paths - packages are the fix.
       jq
       sqlite
@@ -176,7 +205,6 @@
       mpv
       fd
       fzf
-      rsync
       htop
       btop-cuda
       devcontainer
@@ -185,12 +213,10 @@
       alejandra
       nil
       nixd
-      sanoid
       rclone
       # ad-hoc transfer to a machine that isn't a host in this fleet (its own relay
       # otherwise, `--relay`/`--noc` to point it at one of ours over the tailnet).
       pkgs-unstable.croc
-      sops
       immich-go
       immich-cli
       # (no bare `md2pdf` here: pkgs.md2pdf is the old Python/WeasyPrint tool
@@ -202,11 +228,9 @@
       usbutils
       sshpass
       sshfs
-      lm_sensors
       lsof
       cryptsetup
       openssl
-      lz4
       nmap
       iperf2
       netcat
@@ -216,13 +240,11 @@
       pciutils
       acpi
       wget
-      curl
-      ffmpeg
-      zip
-      unzip
+      # curl + ffmpeg ship via modules/wm/niri; zip/unzip via
+      # modules/services/agent-documents; fuse via programs.fuse (turned on by
+      # xdg.portal). Rule 2: the user file never restates a system-installed
+      # binary.
       killall
-      fuse
-      tesseract
       wifi-qr
       openconnect
       networkmanager-openconnect
@@ -261,16 +283,9 @@
       pkgs-unstable.foxglove-studio
       pkgs-unstable.rerun
       pkgs-unstable.vscode
-      pkgs-unstable.zed-editor
-      pkgs-unstable.github-copilot-cli
-      # claude-code stays OUT of this list: if MODULES.services.claudeCode is
-      # ever re-enabled it ships a bin/claude WRAPPER (gateway env exports) and
-      # a plain package here would shadow it (home profile precedes the system
-      # one). The acp adapter/monitor ride on top of whatever claude is on PATH.
-      pkgs-unstable.claude-agent-acp
-      pkgs-unstable.claude-monitor
-      pkgs-unstable.cursor-cli
-      pkgs-unstable.gitkraken
+      # Lathe (Zed fork) replaces zed-editor (2026-12-17); its own repo-pinned
+      # package - see packages/lathe.nix for the bump procedure.
+      (pkgs.callPackage ../packages/lathe.nix {})
       pkgs-unstable.picocom
       pkgs-unstable.xxd
       pkgs-unstable.rpi-imager
@@ -278,25 +293,18 @@
       pkgs-unstable.perf-tools
       pkgs-unstable.direnv
       pkgs-unstable.devenv
-      pkgs-unstable.devpod
-      pkgs-unstable.devpod-desktop
-      pkgs-unstable.neovide
       pkgs-unstable.vscode-extensions.vadimcn.vscode-lldb
       pkgs.vscode-extensions.vadimcn.vscode-lldb.adapter
       lldb
       gdb
-
-      #k8s
-      pkgs-unstable.kubectl
-      pkgs-unstable.k9s
 
       # user tools
       geogebra6
       zotero
       dracula-theme
       bitwarden-desktop
-      syncthing
-      discord
+      # syncthing ships via nixpkgs' services.syncthing module itself
+      # (environment.systemPackages = [cfg.package]).
       obs-studio
       signal-desktop
       # Electron 42 probes the xdg-desktop-portal Secret API first; portal-gnome only registers
@@ -308,23 +316,13 @@
       # Do not re-add joplin: retired fleet-wide 2026-11-26 (its sync target too);
       # the notes job lives in the Obsidian vault synced by Syncthing. History in
       # git and hosts/hp/default.nix.
-      logseq
       obsidian
       onlyoffice-desktopeditors
       libreoffice
-      pear-desktop
       freerdp
-      sxiv
-      kitty
+      # kitty ships via profiles/global (fleet-wide).
       nautilus
-      transmission-remote-gtk
       thunderbird
-      # XMPP desktop client for akos@akosp.app (Prosody on hp, modules/services/xmpp.nix):
-      # nbxmpp does XEP-0156 host-meta discovery + the wss://xmpp.akosp.app/xmpp-websocket
-      # transport the tunnel serves, i.e. the exact path xmpp-check validates; also the
-      # OMEMO-capable reference for the phone (Conversations/Cheogram).
-      gajim
-
       # cad tools
       freecad
       librecad
@@ -335,14 +333,14 @@
       brave
 
       # network tools
-      wireshark
-      burpsuite
+      # wireshark moved to programs.wireshark below (2026-12-18): the module
+      # ships the same GUI AND the setcap'd dumpcap the capture dialog asks
+      # for; a bare profile package gives neither the group nor the wrapper.
       networkmanagerapplet
 
       # graphics tools
       inkscape
       gimp
-      krita
     ];
 
     boot.extraModulePackages = [pkgs.perf];

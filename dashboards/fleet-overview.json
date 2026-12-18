@@ -1,0 +1,465 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Provisioned by MODULES.services.grafana providedDashboards (dashboards/fleet-overview.json). Fleet home board: row1 host vitals from each host's node/zfs exporters (remote-written to the akos01 hub Prometheus), row2 the sick-or-noisy service matrix (systemd state + eBPF restart counters + Loki journal error counts), row3 IDS/audit day-windows, row4 links to every other fleet board. Prometheus is referenced by TYPE (the isDefault provisioned row); Loki panels pin uid loki-fleet.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "panels": [],
+      "title": "1 · Host vitals (every fleet host)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "up of each host's node_exporter (last scrape the hub managed). Red = hub cannot scrape that host AT ALL (host down or network/auth broken) - it does not mean individual services are down; check row2 for those.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [
+            { "type": "value", "options": { "1": { "text": "OK", "color": "green" } } },
+            { "type": "value", "options": { "0": { "text": "SCRAPE DOWN", "color": "red" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 4, "x": 0, "y": 1 },
+      "id": 101,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus" }, "expr": "max by (host) (up{job=\"node\"})", "instant": true, "queryType": "instant", "legendFormat": "{{host}}" }
+      ],
+      "title": "Scrape reachability",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "1-minute load average per host (node_load1). WHEN TO WORRY: persistently above the host's core count, or one host far above its own normal. A momentary spike while row2 shows restarts = something is crash-looping.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 4 }, { "color": "red", "value": 8 } ] },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 4, "x": 4, "y": 1 },
+      "id": 102,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus" }, "expr": "max by (host) (node_load1)", "instant": true, "queryType": "instant", "legendFormat": "{{host}}" }
+      ],
+      "title": "Load1",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Used percent of the root filesystem (node_filesystem_avail/size at mountpoint=/ - on this fleet a ZFS dataset per host). WHEN TO WORRY: >80 amber, >95 red - ZFS starts refusing writes for reservations before that; check zfs-scrub alerts and row2 for journald write failures.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 1,
+          "mappings": [],
+          "max": 100,
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 80 }, { "color": "red", "value": 95 } ] },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 4, "x": 8, "y": 1 },
+      "id": 103,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "100 * (1 - node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"})",
+          "instant": true,
+          "queryType": "instant",
+          "legendFormat": "{{host}}"
+        }
+      ],
+      "title": "Root disk used",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Per host, min over all zpools of node_zfs_zpool_state{state=\"online\"}: 1 = every pool ONLINE, 0 = some pool degraded/faulted/offline. WHEN TO WORRY: red immediately - run zpool status on the host; the zfs-scrub-alert unit also fires to Matrix.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [
+            { "type": "value", "options": { "1": { "text": "ONLINE", "color": "green" } } },
+            { "type": "value", "options": { "0": { "text": "POOL NOT ONLINE", "color": "red" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 4, "x": 12, "y": 1 },
+      "id": 104,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["min"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus" }, "expr": "min by (host) (node_zfs_zpool_state{state=\"online\"})", "instant": true, "queryType": "instant", "legendFormat": "{{host}}" }
+      ],
+      "title": "ZFS pool state",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Seconds since each host's last boot (time() - node_boot_time_seconds), rendered as a duration. WHEN TO WORRY: an uptime much shorter than your memory of the last maintenance switch means the host rebooted on its own (kernel panic, watchdog, power event) - check journalctl -b -1.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "dtdurations"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 4, "x": 16, "y": 1 },
+      "id": 105,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus" }, "expr": "time() - node_boot_time_seconds", "instant": true, "queryType": "instant", "legendFormat": "{{host}}" }
+      ],
+      "title": "Uptime since boot",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Prometheus alert rules currently FIRING in the hub (ALERTS{alertstate=\"firing\"}, rules provisioned by service-graph/loki/prometheus modules - e.g. SuricataTapDown). WHEN TO WORRY: anything non-zero for longer than a few minutes. Coroot's own eBPF incidents are NOT here - they live in the Coroot UI, linked from row3.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 1 }, { "color": "red", "value": 5 } ] },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 4, "x": 20, "y": 1 },
+      "id": 106,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum(ALERTS{alertstate=\"firing\"}) or vector(0)",
+          "instant": true,
+          "queryType": "instant",
+          "legendFormat": "firing"
+        }
+      ],
+      "title": "Prometheus alerts firing",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 6 },
+      "id": 200,
+      "panels": [],
+      "title": "2 · Sick or noisy services (host x unit)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "THE MATRIX - only units that are sick or noisy are listed (healthy units never appear). Column 'issue' is the Prometheus signal: reason=failed -> unit in failed state (value 1); reason=activating -> stuck starting; reason=restarted24h -> coroot eBPF counted restarts of the unit's cgroup in 24h (value = count); reason=flapping24h -> >1 active-state transitions in 24h (value = count). systemd-coredump@ transient units are excluded (they are crash artifacts, look at the unit that dumped). Column 'log errors 15m' is joined from Loki: journal lines of level error/crit/alert for that unit in the last 15 minutes - a unit with NO issue row here but many log errors is misbehaving while still 'active'. WHEN TO WORRY: any row at all; click the unit for the per-service board.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "custom": {
+            "align": "auto",
+            "cellOptions": { "type": "auto" },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 2 }, { "color": "red", "value": 20 } ] }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "issue" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background" } },
+              { "id": "thresholds", "value": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "red", "value": 0 } ] } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "unit" },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Service Detail for ${__data.fields.unit} on ${__data.fields.host}",
+                    "url": "/d/service-detail/service-detail?var-host=${__data.fields.host}&var-unit=${__data.fields.unit}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "host" },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "System Overview: ${__data.fields.host}",
+                    "url": "/d/system-overview-v1/system-overview?var-host=${__data.fields.host}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 12, "w": 24, "x": 0, "y": 7 },
+      "id": 201,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+        "showHeader": true,
+        "sortBy": [ { "displayName": "issue", "desc": true } ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "max by (host,unit,reason,svc) (label_join((max by (host,unit,reason) (label_replace(label_replace(node_systemd_unit_state{state=\"failed\"} == 1,\"unit\",\"$1\",\"name\",\"(.+)\"),\"reason\",\"failed\",\"\",\".*\") or label_replace(label_replace(node_systemd_unit_state{state=\"activating\"} == 1,\"unit\",\"$1\",\"name\",\"(.+)\"),\"reason\",\"activating\",\"\",\".*\") or label_replace(label_replace(increase(container_restarts_total{container_id=~\"/system.slice/.+\"}[24h]) > 0,\"unit\",\"$1\",\"container_id\",\"/system.slice/(.+)\"),\"reason\",\"restarted24h\",\"\",\".*\") or label_replace(label_replace(changes(node_systemd_unit_state{state=\"active\",name!~\".*@.*|.*\\\\.target|.*\\\\.slice|.*\\\\.timer|.*\\\\.socket|.*-dispatcher.*\"}[24h]) > 3,\"unit\",\"$1\",\"name\",\"(.+)\"),\"reason\",\"flapping24h\",\"\",\".*\")) unless on(unit) (max by (unit) (label_replace(node_systemd_unit_state{name=~\"systemd-coredump@.*\"},\"unit\",\"$1\",\"name\",\"(.+)\") * 0 + 1))),\"svc\",\"|\",\"host\",\"unit\"))",
+          "format": "table",
+          "instant": true,
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "sum by (host,unit,svc) (count_over_time({job=\"systemd-journal\",level=~\"error|crit|alert\"} | label_format svc=`{{.host}}|{{.unit}}` [15m]))",
+          "format": "table",
+          "instant": true,
+          "queryType": "instant"
+        }
+      ],
+      "title": "Sick or noisy: failed / restarting / flapping units x their log errors",
+      "transformations": [
+        { "id": "joinByField", "options": { "byField": "svc", "mode": "outer" } },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "Time 1": true, "Time 2": true, "svc": true, "host 2": true, "unit 2": true },
+            "indexByName": {},
+            "renameByName": { "Value #A": "issue", "Value #B": "log errors 15m", "reason": "why listed" }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 19 },
+      "id": 300,
+      "panels": [],
+      "title": "3 · Fleet day-windows (IDS / audit / incidents)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus" },
+      "description": "Suricata detect-alert counter (scraped by Alloy from each tap's eve-stats, loki_process_custom_suricata_detect_alerts_total), 1-day increase per host+tap. Flat zero is the expected healthy state while Suricata is freshly deployed and tuned: rules exist but nothing matches. WHEN TO WORRY: a step up - drill down into the Network IDS / Public Edge boards (row4) for the SIDs; a FLAT-LINE while the tap is up means traffic stopped being inspected (SuricataTapDown alert also fires).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 15, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "stepAfter", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "auto", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 20 },
+      "id": 301,
+      "options": {
+        "legend": { "calcs": ["max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus" },
+          "expr": "sum by (host,tap) (increase(loki_process_custom_suricata_detect_alerts_total[1d]))",
+          "instant": false,
+          "queryType": "range",
+          "legendFormat": "{{host}}/{{tap}}"
+        }
+      ],
+      "title": "Suricata alerts / day by tap",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "loki", "uid": "loki-fleet" },
+      "description": "Auditd lines carrying a rule KEY from the pager universe defined by modules/security/audit.nix (mount ptrace kernel secret-access sops-access jail-break model-dir pg-data svc-exec-*), forwarded via unit=audit-forward.service into Loki, per host over a sliding day. Baseline is NOT zero - routine switches fire mount/svc-exec all day. WHEN TO WORRY: hills outside a deploy window, especially pg-data / sops-access / jail-break; the Audit board (row4) breaks it down per key.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "axisBorderShow": false, "axisCenteredZero": false, "axisColorMode": "text", "axisLabel": "", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 15, "gradientMode": "none", "hideFrom": { "legend": false, "tooltip": false, "viz": false }, "insertNulls": false, "lineInterpolation": "stepAfter", "lineWidth": 2, "pointSize": 5, "scaleDistribution": { "type": "linear" }, "showPoints": "auto", "spanNulls": false, "stacking": { "group": "A", "mode": "none" }, "thresholdsStyle": { "mode": "off" } },
+          "mappings": [],
+          "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 20 },
+      "id": 302,
+      "options": {
+        "legend": { "calcs": ["max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "loki", "uid": "loki-fleet" },
+          "expr": "sum by (host) (count_over_time({unit=\"audit-forward.service\"} |~ `key=\"(mount|ptrace|kernel|secret-access|sops-access|jail-break|model-dir|pg-data|svc-exec)` [1d]))",
+          "instant": false,
+          "queryType": "range",
+          "maxLines": 10,
+          "legendFormat": "{{host}}"
+        }
+      ],
+      "title": "Audit pager-class rule hits / day",
+      "type": "timeseries"
+    },
+    {
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 20 },
+      "id": 303,
+      "type": "text",
+      "title": "Coroot (open incidents live there)",
+      "description": "Coroot incidents/alerts are not in Prometheus (its API is a separate store on akos01) so this is a link-out: the server lists open incidents with the eBPF drill-down, and every alert also DMs @coroot:akosp.app on Matrix.",
+      "options": {
+        "code": { "language": "html", "showLineNumbers": false, "showMiniMap": false },
+        "content": "<p>Coroot keeps its own incident store (eBPF-derived: latency, errors, restarts per app). Its HTTP API does not expose an incident-count endpoint the hub can scrape (the /api paths all answer the SPA shell), so this is a link-out tile. Alert delivery: Coroot -> coroot-alerts receiver (hp) -> Matrix DM @coroot:akosp.app; delivery failures are visible on the Service Detail board, row 4.</p><p><a href=\"https://coroot.akos01/incidents\" target=\"_blank\" rel=\"noopener\">Open incidents</a> &middot; <a href=\"https://coroot.akos01/alerts\" target=\"_blank\" rel=\"noopener\">Active alerts</a> &middot; <a href=\"https://coroot.akos01/services\" target=\"_blank\" rel=\"noopener\">Service map</a></p>"
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 28 },
+      "id": 400,
+      "panels": [],
+      "title": "4 · The rest of the fleet boards",
+      "type": "row"
+    },
+    {
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 29 },
+      "id": 401,
+      "options": {
+        "colorMode": "text",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "showName": true,
+        "showTitle": true,
+        "width": 150
+      },
+      "targets": [],
+      "title": "Board index",
+      "type": "links",
+      "description": "Everything else that is provisioned for the fleet. Audit + IDS-drill boards are registered in providedDashboards as dashboards/audit.json and dashboards/ids-events.json (uid fleet-audit-v1 / fleet-ids-drill-v1); their links go dead-grey until that module registers them.",
+      "links": [
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "System Overview", "tooltip": "", "type": "dashboard", "url": "/d/system-overview-v1", "uid": "system-overview-v1" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Node Exporter Full", "tooltip": "", "type": "dashboard", "url": "/d/rYdddlPWk", "uid": "rYdddlPWk" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Node - ZFS Stats", "tooltip": "", "type": "dashboard", "url": "/d/i5y0zfoiz", "uid": "i5y0zfoiz" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Network IDS (taps)", "tooltip": "", "type": "dashboard", "url": "/d/fleet-ids", "uid": "fleet-ids" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Audit", "tooltip": "", "type": "dashboard", "url": "/d/fleet-audit-v1", "uid": "fleet-audit-v1" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "IDS drill-down", "tooltip": "", "type": "dashboard", "url": "/d/fleet-ids-drill-v1", "uid": "fleet-ids-drill-v1" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Public Edge (Traefik+DPI)", "tooltip": "", "type": "dashboard", "url": "/d/fleet-edge", "uid": "fleet-edge" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Egress (container TCP)", "tooltip": "", "type": "dashboard", "url": "/d/fleet-connections", "uid": "fleet-connections" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Apps & Runtimes", "tooltip": "", "type": "dashboard", "url": "/d/apps-stack", "uid": "apps-stack" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "Web Stack", "tooltip": "", "type": "dashboard", "url": "/d/web-stack", "uid": "web-stack" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "PostgreSQL Exporter", "tooltip": "", "type": "dashboard", "url": "/d/v5ciIbUZz", "uid": "v5ciIbUZz" },
+        { "asDropdown": false, "icon": "external link", "includeVars": false, "keepTime": true, "tags": [], "targetBlank": false, "title": "GymLog", "tooltip": "", "type": "dashboard", "url": "/d/gymlog", "uid": "gymlog" }
+      ]
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": ["fleet", "overview"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Fleet Overview",
+  "uid": "fleet-overview-v2",
+  "version": 1,
+  "weekStart": ""
+}

@@ -1,13 +1,12 @@
 # PLAN §1.5 / the agent spine: ONE entry per fleet agent model, consumed by every module that
 # has to describe that model to a harness - omp.nix (its provider catalogue), paseo.nix
-# (the installer scripts), paseo-machine.nix (declared harness machines), pi.nix (its
-# models.json catalogue) and hermes-agent.nix (Hermes' own LiteLLM provider block). Before
-# this lived here the qwen3.8-flash-next numbers
-# were restated five times (hp, akos, paseo install defaults, paseo-machine on legion5, hermes)
+# (the installer scripts), paseo-machine.nix (declared harness machines) and
+# hermes-agent.nix (Hermes' own LiteLLM provider block). Before this lived here
+# the qwen3.8-flash-next numbers were restated five times (hp, akos, paseo install defaults, paseo-machine on legion5, hermes)
 # and drift between them means one harness compacts early or one gateway rejects a request.
 #
 # Entries carry the FACTS (window sizes, thinking levels, modalities, price); the dialect each
-# consumer renders them in (kilo's variants, pi's thinkingLevelMap, Hermes'
+# consumer renders them in (omp's thinkingLevelMap, Hermes'
 # context_length) stays in the consumer module - it's the numbers that must not duplicate.
 #
 # Keyed by the model's gateway name (the fleet-canonical spelling; it was LiteLLM's
@@ -181,6 +180,29 @@ in {
           outputLength = 128000;
           thinkingWire = "openai-reasoning-effort";
           thinkingLevels = ["low" "medium" "high" "xhigh" "max"];
+          modalities = {
+            input = ["text" "image"];
+            output = ["text"];
+          };
+          cost = {
+            input = 8.0;
+            output = 40.0;
+            cache_read = 0.4;
+            cache_write = 10.0;
+          };
+        };
+        # 2026-12-17: context/effort/modalities read live off the gateway's
+        # /v1/models row (872000 window; effort tiers low..max + "persistent";
+        # the -high/-low id variants are not catalog entries, house style).
+        # max_output_tokens came back null; 128000 mirrors the 6.x siblings.
+        # Costs are the 6.2-astra numbers - the gateway row repeats them and
+        # the subscription bills zero locally either way (model_cost_guard gate).
+        "codex/gpt-6.3-astra" = {
+          directName = null;
+          contextLength = 872000;
+          outputLength = 128000;
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "medium" "high" "xhigh" "max" "persistent"];
           modalities = {
             input = ["text" "image"];
             output = ["text"];
