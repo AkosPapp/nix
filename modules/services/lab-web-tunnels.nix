@@ -96,6 +96,23 @@ in {
               in PORTS, never inlined.
             '';
           };
+
+          options.enable = mkOption {
+            type = types.bool;
+            default = true;
+            description = ''
+              This one tunnel (an entry with enable = false still declares the whole
+              publication - dns, certificate wildcard, Traefik service - without the
+              live ssh unit. The bind-or-die-forever doctrine stays for ON rows; this
+              exists for a target machine known OFF for longer than a switch window:
+              a dead target's Restart=always cycle parks a fresh start job on the
+              unit every RestartSec, and switch-to-configuration's start-new-units
+              pass then waits that job out - hp 2026-12-19 02:35 and 03:33 rolled
+              back with this unit named in the warning line while its own Result was
+              success. Flip back when the machine is powered up; the tunnel re-dials
+              by itself.
+            '';
+          };
         }
       ));
       default = {};
@@ -127,8 +144,9 @@ in {
       lib.mapAttrs' (
         n: t:
           lib.nameValuePair "lab-web-${n}" {
+            inherit (t) enable;
             description = "Loopback web tunnel ${traefik.hostOf t.subdomain} -> ${t.sshHost}:${toString t.port}";
-            wantedBy = ["multi-user.target"];
+            wantedBy = lib.optionals t.enable ["multi-user.target"];
             after = ["network-online.target" "netbird.service" "sops-install-secrets.service"];
             wants = ["network-online.target"];
             unitConfig.StartLimitIntervalSec = 0;

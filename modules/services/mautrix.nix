@@ -506,8 +506,14 @@ in {
       # Runs as root because the registration files are 0640 bridge-owned.
       systemd.services.mautrix-register-bots = {
         description = "Register mautrix bridge bot users on the homeserver";
-        after = [synapseUnit];
-        requires = [synapseUnit];
+        # Under MAS the clientUrl is the nginx compat splitter on 127.0.0.1:8096,
+        # not Synapse's own port - without the nginx order the oneshot dialed the
+        # vhost seconds before nginx started in the same activation and died with
+        # Connection refused x6 (hp 2026-12-18: failed on BOTH the 559 switch and
+        # the 558 re-activation; the file-existence wait above cannot cover the
+        # listener, only the registration files).
+        after = [synapseUnit] ++ lib.optional masOn "nginx.service";
+        requires = [synapseUnit] ++ lib.optional masOn "nginx.service";
         wantedBy = ["multi-user.target"];
         environment = {
           MATRIX_HOMESERVER = matrix.clientUrl;

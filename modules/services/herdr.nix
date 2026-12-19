@@ -141,6 +141,96 @@
       ''
     else null;
 
+  # users.users.<n>.shell is the option's RAW value at module-eval time (a package like
+  # pkgs.zsh, or a string path for a shell NixOS does not package); etc/passwd.nix resolves
+  # it to "${pkg}/bin/${pkg.pname}" only for the passwd entry. Same conversion here - and
+  # a shell that comes as a plain string (users.nix allows it) is already a path.
+  resolvedShell = shell:
+    if builtins.isString shell
+    then shell
+    else "${shell}/bin/${shell.pname or shell.name}";
+
+  # The waitForDisplay pane-shell wrapper (see the app.waitForDisplay option). Named after
+  # the user's real shell (herdr detects panes by foreground comm, verified on hc 0.1.23:
+  # a wrapper-store-path "zsh" reports exactly like the real zsh) and exec's that shell, so
+  # everything after the gate - prompt, PATH, login behavior - is the user's own shell.
+  # The gate reads the USER MANAGER's live environment rather than the wrapper's stale
+  # inherited copy, because that manager env is what herdr stamps later panes from: once
+  # niri has imported the display vars there, the wrapper exports them into the pane even
+  # though the core itself still holds a pre-login stamp.
+  paneShellWrapper = name: let
+    ua = config.users.users.${name};
+    sh = resolvedShell ua.shell;
+  in
+    pkgs.writeShellScriptBin (builtins.baseNameOf sh) ''
+      # MODULES.services.herdr.users.${name}.app.waitForDisplay gate.
+      if [ -z "''${WAYLAND_DISPLAY-}''${DISPLAY-}" ] && command -v systemctl >/dev/null 2>&1; then
+        i=0
+        while [ "$i" -lt 60 ]; do
+          lines="$(systemctl --user show-environment 2>/dev/null | grep -E '^(WAYLAND_DISPLAY|DISPLAY)=')" || lines=""
+          [ -n "$lines" ] && break
+          i=$((i + 1))
+          sleep 2
+        done
+        if [ -n "$lines" ]; then
+          # Heredoc (not a pipe): `printf | while export` runs the loop in a
+          # subshell and the exports would die with it. The values here are
+          # compositor session vars (wayland-N, :N) - no embedded quotes, so the
+          # per-line export needs no eval.
+          while IFS= read -r line; do
+            [ -n "$line" ] && export "''${line%%=*}=''${line#*=}"
+          done <<EOF
+      $lines
+      EOF
+        fi
+      fi
+      exec ${sh} "$@"
+    '';
+
+  # What the core's config.toml should carry: the user's coreConfig, plus the
+  # waitForDisplay pane shell when asked for and the user did not name a shell
+  # themselves (an explicit coreConfig.shell is the newer, more specific intent).
+  mergedCoreConfig = name: let
+    uCfg = cfg.users.${name};
+    wrap = uCfg.app.enable && uCfg.app.waitForDisplay && cfg.installCore && appPkg != null;
+    ua = config.users.users.${name};
+  in
+    uCfg.app.coreConfig
+    // lib.optionalAttrs (wrap && !uCfg.app.coreConfig ? shell) {
+      shell = ["${paneShellWrapper name}/bin/${builtins.baseNameOf (resolvedShell ua.shell)}"];
+    };
+
+  # Idempotent ensure-script for EXISTING homes: the tmpfiles seed is create-once
+  # (by design, see userConfigSeeds), so a laptop that already has a config never
+  # learns the shell line from it. Appending at the end is valid TOML only while
+  # the file's tail is not inside a [table]; that is exactly the shape this fleet
+  # seeds (flat scalars: notes = false), and the grep-guarded skip covers any file
+  # whose owner set a shell or moved to tables themselves.
+  paneShellEnsure = name: let
+    ua = config.users.users.${name};
+  in ''
+    # ${name}
+    target="${ua.home}/.config/herdr-core/config.toml"
+    # NO `exit` here: the bodies are concatenated into one script per user.
+    if [ -f "$target" ] && ! grep -qE '^ *shell *=' "$target"; then
+      printf '\n# added by MODULES.services.herdr (app.waitForDisplay): hold the pane\n# shell until the graphical session exports WAYLAND_DISPLAY/DISPLAY (see the module).\nshell = ["%s"]\n' "${paneShellWrapper name}/bin/${builtins.baseNameOf (resolvedShell ua.shell)}" >> "$target"
+    fi
+  '';
+
+  # Any user whose core pane shell should carry the wrapper (mirrors the
+  # mergedCoreConfig gate; the units below key off this).
+  paneShellWrapUsers =
+    lib.filterAttrs (
+      n: u:
+        (config.users.users.${n} or null)
+        != null
+        && u.app.enable
+        && u.app.waitForDisplay
+        && cfg.installCore
+        && appPkg != null
+    )
+    managedUsers;
+
   # Users whose herdr state we lay out. The TUI and the app are two different programs, so
   # each user picks them independently (userDirs / userConfigSeeds branch on cli.enable and
   # app.enable); a user with both gets both, and the two servers stay separate - agents
@@ -422,6 +512,38 @@
             into parent agents on its own, wait_timeout, the socket override. Pane and
             template defaults are the server's; themes and layouts are the app's local
             files. herdr.dev/docs/config-reference covers the core's keys too.
+
+            An explicit `shell` here wins over the waitForDisplay wrapper (see
+            mergedCoreConfig), since naming a shell is the more specific intent.
+          '';
+        };
+
+        waitForDisplay = mkOption {
+          type = types.bool;
+          default = cfg.installApp;
+          description = ''
+            Route the core's default pane shell through a wrapper that holds the shell
+            until the graphical session has registered its WAYLAND_DISPLAY/DISPLAY with
+            the systemd user manager, then re-reads and exports them before exec.
+
+            Why (legion5 2026-12-18): herdr-core stamps every pane's environment from
+            `systemctl --user show-environment` at terminal-creation time, and the
+            seat login that boot-starts the linger user manager is NOT the graphical
+            one - the display vars land only when niri starts a minute later. So every
+            keep-recovered pane from a boot is permanently stamped without them, and
+            agents that read the clipboard themselves (omp's image paste = wl-paste,
+            which gates on WAYLAND_DISPLAY) are clipboard-dead in exactly the panes the
+            owner uses first after a reboot. The same race omp-resume.nix documents for
+            the REPLAY (its waitForDisplay hold) - but the replay hold cannot help the
+            pane SHELLS the core itself respawns, which is what this wrapper fixes.
+            Keep-recovery spawns the config's shell (verified on hc 0.1.23 in an
+            isolated HC_SESSION), and a wrapper named after the real shell passes herdr's
+            pane detection identically (foreground comm reads zsh after the exec). The
+            wait is bounded (2 min) and skipped outright whenever the wrapper already
+            carries a display var, so post-login panes and non-graphical hosts never pay
+            it; a host with no graphical session ever just gets its shell 2 min late on
+            boot-recovered panes. Defaults to installApp: only meaningful where a
+            desktop session exists.
           '';
         };
       };
@@ -737,12 +859,14 @@
       (lib.optionals (uCfg.cli.enable && configToml uCfg != "") [
         (seed "${ua.home}/.config/herdr/config.toml" (pkgs.writeText "herdr-tui-${name}.toml" (configToml uCfg)))
       ])
-      ++ (lib.optionals (uCfg.app.enable && uCfg.app.coreConfig != {}) [
-        (
-          seed "${ua.home}/.config/herdr-core/config.toml"
-          (pkgs.writeText "herdr-core-${name}.toml" (toToml uCfg.app.coreConfig))
-        )
-      ]);
+      ++ (
+        lib.optionals (uCfg.app.enable && mergedCoreConfig name != {}) [
+          (
+            seed "${ua.home}/.config/herdr-core/config.toml"
+            (pkgs.writeText "herdr-core-${name}.toml" (toToml (mergedCoreConfig name)))
+          )
+        ]
+      );
 
   # ── agent skills: teach the fleet's harnesses hc/herdr ─────────────────────
   # The skill text ships INSIDE each pinned package's source tree (verified at
@@ -1613,6 +1737,29 @@ in {
                   // lib.optionalAttrs (e.match != []) {match = e.match;}
               )
               cfg.agents;
+          };
+        };
+
+        # Ensure the waitForDisplay wrapper into every wrapped user's EXISTING
+        # ~/.config/herdr-core/config.toml (fresh homes already carry it from the
+        # seed above, which merged mergedCoreConfig). Same doctrine as
+        # herdr-programs-merge below, adapted to TOML: create-once seeding cannot
+        # retrofit, so this re-asserts on every switch; the grep-guard leaves the
+        # owner's own shell line (or anything stranger) untouched. The running
+        # core is deliberately NOT restarted - panes are the owner's live agents;
+        # the new shell applies to terminals the core spawns after it next reads
+        # the config (a reboot is the guaranteed point).
+        systemd.services.herdr-pane-shell-merge = lib.mkIf (paneShellWrapUsers != {}) {
+          description = "Ensure herdr-core pane-shell waitForDisplay wrapper (MODULES.services.herdr)";
+          after = ["systemd-tmpfiles-setup.service"];
+          wantedBy = ["multi-user.target" "sysinit-reactivation.target"];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = pkgs.writeShellScript "herdr-pane-shell-merge" ''
+              set -eu
+              ${lib.concatMapStringsSep "\n" paneShellEnsure (lib.attrNames paneShellWrapUsers)}
+            '';
           };
         };
 

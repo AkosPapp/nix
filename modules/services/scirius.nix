@@ -200,13 +200,47 @@ in {
       # because the image's broker URL hardcodes 5672 (module header). Management plugin
       # stays off: 15672 would be another loopback port nobody dials.
       port = config.PORTS.rabbitmq;
+      # RabbitMQ 4.x denies the deprecated AMQP 0.9.1 feature flags by default, and
+      # kombu (the pinned image's celery client, unchanged since the image was built)
+      # still declares celery's queues with them - the worker died on
+      # queue.declare/internal_error "transient_nonexcl_queues" the moment rabbit
+      # actually answered (hp 2026-12-19). The two flags celery trips, permitted
+      # explicitly rather than via rabbitmq's blanket "permit all" escape hatch.
+      configItems = {
+        "deprecated_features.permit.transient_nonexcl_queues" = "true";
+        "deprecated_features.permit.consumer_cancel_notify" = "true";
+      };
     };
 
     # rabbitmq.nix pulls in socket-activated epmd, whose default ListenStream [::]:4369
     # trips nixpkgs' own assertion on IPv6-disabled hosts (hp is one: audit-era hardening).
     # Loopback is the only correct answer anyway - a single-node rabbit on the same box is
-    # epmd's only client here.
-    services.epmd.listenStream = "127.0.0.1:${toString config.PORTS.epmd}";
+    # epmd's only client here. BOTH loopbacks: tailscale's MagicDNS hosts line maps the
+    # bare hostname to 127.0.0.2 (`127.0.0.2 hp... hp`, measured in the generation's own
+    # /etc/hosts on hp 2026-12-19), and rabbit's prelaunch queries
+    # erl_epmd:names(hostname()) - which dials the RESOLVED hostname (127.0.0.2), an
+    # address ERL_EPMD_ADDRESS cannot influence (measured attempt-3 2026-12-19 01:47:
+    # env var + eager epmd both in, still "epmd error for host hp: address"). Listening
+    # only on 127.0.0.1 refused exactly that dial and failed hp's whole deploy
+    # (rabbitmq BOOT FAILED -> scirius/scirius-celery dependency-failed -> rollback).
+    services.epmd.listenStream = [
+      "127.0.0.1:${toString config.PORTS.epmd}"
+      "127.0.0.2:${toString config.PORTS.epmd}"
+    ];
+    # ERL_EPMD_ADDRESS covers the emulator's own registration leg (address()-based),
+    # the 127.0.0.2 socket the prelaunch names() query - the pair covers both epmd
+    # dial styles; the ejabberd/akkoma/plausible env is nixpkgs' own pattern.
+    systemd.services.rabbitmq.environment.ERL_EPMD_ADDRESS = "127.0.0.1";
+    # ...and nixpkgs only wires Wants=epmd.SOCKET: the first epmd query activates
+    # epmd.service, whose ~15s BEAM boot outlives rabbit's query timeout - the
+    # 01:33 re-deploy proved it (epmd.service "Started" one second AFTER rabbit's
+    # BOOT FAILED). Wants/After the SERVICE makes systemd boot epmd to its
+    # ready-notify before rabbit's first dial; the socket stays for anything
+    # else on the box (ejabberd-style re-activation later).
+    systemd.services.rabbitmq = {
+      after = ["epmd.service"];
+      wants = ["epmd.service"];
+    };
 
     # scirius role + scirius db on the host cluster, provisioned by postgresql.nix's
     # generic consumer hook (idempotent oneshot, scram password from sops).
@@ -265,7 +299,16 @@ in {
     virtualisation.oci-containers.containers.scirius = {
       inherit (cfg) image;
       serviceName = "scirius";
-      entrypoint = "/opt/scirius-fleet/scirius-start";
+      # sh <path>, NOT path-as-entrypoint: writeShellScript's shebang names nix's bash
+      # (/nix/store/...-bash/bin/bash), which exists only on hosts - inside the stamus
+      # image the kernel's execve fails on the missing INTERPRETER and docker reports it
+      # as "exec /opt/scirius-fleet/scirius-start: no such file or directory" (measured
+      # hp 2026-12-19: 23 restarts of a container whose bind file provably existed on
+      # the host). `sh file` ignores the shebang line (it is a comment to the reader);
+      # the image's own /bin/sh runs the shim, whose final `exec bash` lands on the
+      # image's bash as intended.
+      entrypoint = "/bin/sh";
+      cmd = ["/opt/scirius-fleet/scirius-start"];
       environment =
         {
           # The Traefik hostname (Host header arrives verbatim through nginx), plus the
@@ -361,6 +404,13 @@ in {
         "${dataDir}/logs:/logs"
       ];
       extraOptions = [
+        # The image bakes NO WORKDIR (verified: Config.WorkingDir empty, /), so the
+        # default cwd is / and `-A suricata` cannot import the app ("Module
+        # 'suricata' has no attribute 'celery'", hp 2026-12-19). The apps live in
+        # /opt/scirius (the image's own start-scirius.sh cds there); -w is what
+        # makes celery find them.
+        "-w"
+        "/opt/scirius"
         "--network=host"
         "--add-host=rabbitmq:127.0.0.1"
         "--log-driver=json-file"

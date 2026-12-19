@@ -207,7 +207,12 @@ in {
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
-        PrivateDevices = true;
+        # NO PrivateDevices: the watcher shells out to `zpool list`, whose libzfs
+        # opens /dev/zfs - with the private /dev the check died on its first-ever
+        # run (hp 2026-12-18 22:47:06: "/dev/zfs and /proc/self/mounts are
+        # required"), and a BindPath cannot restore it under PrivateDevices'
+        # closed device policy anyway. The rest of the jail stands.
+        PrivateDevices = false;
         RestrictAddressFamilies = ["AF_INET"];
         RestrictNamespaces = true;
         LockPersonality = true;

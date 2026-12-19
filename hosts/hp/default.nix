@@ -1287,6 +1287,12 @@
       sshHost = "herdr-r4uai01";
       subdomain = "ultra-trainer.r4uai01";
       port = config.PORTS.ultraTrainerR4uai01;
+      # r4uai01 is powered OFF and off-netbird (No route to host on 10.210.0.50,
+      # restart counter >2000 pre-deploy). Its re-dial cycle kept parking start
+      # jobs on the activation transaction and aborting the switch (hp 2026-12-19
+      # 02:35/03:33 - both rollbacks named this unit). DNS/cert/router stay; the
+      # UI answers 502 until this flips back true when the robot is up again.
+      enable = false;
     };
   };
 

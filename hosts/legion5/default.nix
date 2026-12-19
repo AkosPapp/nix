@@ -24,7 +24,18 @@
             # ask), so prometheus.nix contributes that share NATIVELY here; the
             # passive mirror would double-share the folder ID (the assertion in
             # syncthing.nix caught it at eval).
-            builtins.filter (s: lib.hasPrefix "/var/lib" s.path && s.path != "/var/lib/herdr-machine-registry" && s.path != "/var/lib/prometheus-rules")
+            # /var/lib/grafana-dashboards excluded since 2026-12-18: the fleet
+            # boards are git-provided now (providedDashboards -> /etc), and the
+            # passive mirror here never materialized on disk - akos01's copy has
+            # no peers left, so syncthing just logged "Failed initial scan
+            # (folder path missing)" on every start of this laptop.
+            builtins.filter (
+              s:
+                lib.hasPrefix "/var/lib" s.path
+                && s.path != "/var/lib/herdr-machine-registry"
+                && s.path != "/var/lib/prometheus-rules"
+                && s.path != "/var/lib/grafana-dashboards"
+            )
             (nixosConfigurations.${host}.config.MODULES.services.syncthing.shares)
           )
       )
@@ -328,7 +339,16 @@ in {
     ]
     ++ varLibShares;
   PROFILES.zroot.enable = true;
-  services.displayManager.ly.enable = true;
+  # Noctalia family (owner ask 2026-12-19): the shell as a user service in both
+  # sessions, Luciole as THE file manager, an Umbriel session next to niri, and
+  # the Noctalia Greeter (greetd) replacing ly as this seat's login - ly off,
+  # the module asserts against the two coexisting. akos gets passwordless
+  # wallpaper/palette sync into the greeter (appearance-only, see the module).
+  services.displayManager.ly.enable = false;
+  MODULES.wm.noctalia = {
+    enable = true;
+    greeterSyncUsers = ["akos"];
+  };
 
   environment.systemPackages = with pkgs; [
     lenovo-legion

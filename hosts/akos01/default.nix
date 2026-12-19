@@ -13,7 +13,12 @@
     # together by the module (owner call 2026-11-12: independently updated flake
     # deps). Takes effect on the NEXT boot; the current generation stays selectable.
     MODULES.system.hardenedKernel.enable = true;
-    MODULES.nix.builders.airlab = true;
+    # 2026-12-18 (owner call): fleet-wide OFF - r4unb02 has been powered off since
+    # 2026-12-12 (hp's comment there carries the diagnosis) and every build that
+    # wanted it just paid the ssh-ng timeout. Flip back to true after confirming
+    # the box is up and reachable (modules/nix/builders/airlab.nix holds the
+    # pin/identity doctrine).
+    MODULES.nix.builders.airlab = false;
     MODULES.security.sops.enable = true;
     # No X11 / ssh-agent auth on a server (2026-10-24 audit #8).
     MODULES.networking.sshd.x11Forwarding = false;
