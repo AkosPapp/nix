@@ -366,10 +366,6 @@ in {
         BindReadOnlyPaths = ["${zoteroMirror}:${config.services.hermes-agent.stateDir}/zotero-library"];
         SupplementaryGroups = ["zotero-library"];
       };
-      systemd.services.hermes-backend.serviceConfig = mkIf cfg.hermesFeed {
-        BindReadOnlyPaths = ["${zoteroMirror}:${config.services.hermes-agent.stateDir}/zotero-library"];
-        SupplementaryGroups = ["zotero-library"];
-      };
       services.traefik.dynamicConfigOptions.http = {
         middlewares.zotero-search-vpn.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
         routers.zotero-search = {
@@ -505,6 +501,12 @@ in {
             VS_TOKEN_FILE = "/run/secrets/vault-search-token";
           }
           // lib.optionalAttrs cfg.exposeTailnet {
+            # The public landing card's only outbound link (vault_search.py's
+            # VS_HOMEPAGE_URL).
+            VS_HOMEPAGE_URL =
+              if config.MODULES.services.homepage.enable or false
+              then config.MODULES.networking.traefik.urlOf "homepage"
+              else "";
             # FastMCP's DNS-rebinding guard checks the Host header on /mcp; the
             # tailnet face arrives with the Traefik service hostname.
             VS_ALLOWED_HOSTS = config.MODULES.networking.traefik.hostOf "vault-search";

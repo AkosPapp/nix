@@ -27,8 +27,11 @@
     exec ${hermes.package.passthru.hermesVenv}/bin/python3 ${./hermes-agent/strip_legacy_webapp.py} "$@"
   '';
 
-  # The sandbox both Hermes units run in - the gateway and the dashboard backend, which share
-  # HERMES_HOME and the uid (so the egress filter below covers both too).
+  # The sandbox the Hermes units run in (gateway + the matrix reader's twin shape); the
+  # uid and HERMES_HOME are shared, so the egress filter below covers every one of them.
+  # 2026-12-19: the deprecated dashboard backend unit (hermes-backend) is gone fleet-wide -
+  # the gateway's Webapp (settings.webapp, below) serves the browser workspace from the
+  # gateway process itself.
   sandbox = {
     # The module sets these looser for its shared-HERMES_HOME mode (interactive users in the
     # hermes group), which isn't used here.
@@ -79,11 +82,6 @@
     SystemCallArchitectures = "native";
     RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
   };
-
-  # Not 127.0.0.1: the dashboard only turns its login gate on when bound to something other
-  # than 127.0.0.1/::1/localhost. 127.0.0.2 is still loopback (only Traefik on this host reaches
-  # it) but counts as "not local" to Hermes, so the gate - and the password - are enforced.
-  dashboardHost = "127.0.0.2";
 
   # The loopback ports Hermes (and every command it runs) may dial; everything else
   # on this host, the tailnet and the LAN is refused - see the firewall block below.
@@ -687,18 +685,21 @@ in {
         url = "http://127.0.0.1:${toString config.PORTS.matrixReader}/mcp";
       };
 
-      # Web UI at https://hermes.<host> (tailnet only, through Traefik), with a password.
-      backend = {
-        mode = "dashboard";
-        host = dashboardHost;
-        port = config.PORTS.hermesDashboard;
-      };
+      # backend.mode stays the fork's "none": the deprecated `hermes dashboard` backend
+      # (and with it the hermes-backend unit the fork generates only for a non-none mode)
+      # is replaced by the gateway's Webapp - the fork's own
+      # `hermes gateway migrate --backends` refuses to touch Nix units and instructs
+      # exactly this config shape (owner ask 2026-12-19).
     };
     services.hermes-agent.settings.dashboard = {
-      public_url = traefik.urlOf "hermes";
-      # A single username/password, read from the env file (HERMES_DASHBOARD_BASIC_AUTH_*).
-      # Hermes' docs rate this provider for trusted networks / VPNs, which is what this is - it
-      # is never on the Funnel side.
+      # The sign-in provider the Webapp rides (webapp_listener reuses the dashboard's
+      # basic-auth): a single username, password + session secret from the env file
+      # (HERMES_DASHBOARD_BASIC_AUTH_*). Hermes' docs rate this provider for trusted
+      # networks / VPNs, which is what this is - it is never on the Funnel side.
+      # dashboard.public_url is NOT set: it named the dead hermes.hp; the Webapp's own
+      # gate engages from webapp.public_url below (a stale copy of the old value may
+      # linger in config.yaml - the fork's merge never deletes - but it is inert: it
+      # only widens Host acceptance for a name nothing serves the app under).
       basic_auth.username = "akos";
     };
 
@@ -742,7 +743,7 @@ in {
       // lib.optionalAttrs (cfg.webapp.enable && cfg.webapp.exposeTailnet) {
         # The non-loopback public URL ENGAGES the sign-in gate (the fork's
         # June-2026 hardening refuses to trust a loopback-only bind); the gate is
-        # the dashboard's basic_auth above - the same credential hermes.hp asks for.
+        # the dashboard's basic_auth above - the same credential hermes-app.hp asks for.
         public_url = traefik.urlOf "hermes-app";
       };
 
@@ -767,6 +768,15 @@ in {
     MODULES.networking.traefik.services.hermes-app =
       mkIf (cfg.webapp.enable && cfg.webapp.exposeTailnet) "127.0.0.1:${toString config.PORTS.hermesWebapp}";
 
+    # WARNING for anyone adding leaves near here: a `a.b.c = mkIf false x`
+    # definition drops the leaf but keeps the EMPTY intermediate attrsets in the
+    # merged freeform attrs. With webapp off, the three leaves below used to
+    # emit an empty `[http.services.hermes-app.loadBalancer]`, and Traefik 3.8
+    # rejected the whole dynamic file ("loadBalancer cannot be a standalone
+    # element") - every *.hp vhost 404'd (hp incident 2026-12-19; a /run
+    # repair pin had hidden it since Dec 17). The generator now prunes empty
+    # tables fleet-wide - see modules/networking/traefik.nix pruneEmpty.
+    #
     # The host-header defence (_is_accepted_host): Traefik sends the backend address
     # (the defence's first branch) instead of trusting which set webapp.public_url
     # lands in - the dashboard precedent above.
@@ -812,7 +822,7 @@ in {
           ]
         )
         + "\n";
-      restartUnits = ["hermes-agent.service" "hermes-backend.service"];
+      restartUnits = ["hermes-agent.service"];
     };
 
     # The agent's tool set is also handy in admin shells; the units run a closed
@@ -893,10 +903,7 @@ in {
         options = "bind";
         wantedBy = ["multi-user.target"];
         after = ["systemd-tmpfiles-setup.service"];
-        before = [
-          "hermes-agent.service"
-          "hermes-backend.service"
-        ];
+        before = ["hermes-agent.service"];
       }
     ];
 
@@ -1048,17 +1055,11 @@ in {
       };
     };
 
-    # The dashboard (web UI) - a separate process from the gateway, same HERMES_HOME.
-    systemd.services.hermes-backend = {
-      path = agentTools ++ cfg.agentToolFeeds;
-      serviceConfig =
-        sandbox
-        // lib.optionalAttrs (cfg.notes.enable || cfg.extraSandboxBinds != []) {
-          BindPaths = sandbox.BindPaths ++ lib.optionals cfg.notes.enable [notes-bind] ++ cfg.extraSandboxBinds;
-        };
-    };
-    systemd.services.hermes-backend.wants = ["matrix-reader.service"];
-    systemd.services.hermes-backend.after = ["matrix-reader.service"];
+    # (No hermes-backend unit: the fork generates one only for backend.mode != "none",
+    # and the fleet retired the deprecated dashboard on 2026-12-19 - the Webapp lives
+    # inside hermes-agent.service. Consumers that used to widen its sandbox - gymlog,
+    # vault-search, music, hermes-desktop, coroot-alerts - carry the same settings on
+    # hermes-agent.service alone.)
 
     # The Matrix reader: both E2EE sessions (@hermes read+DM-to-admin, @akos
     # read-only) as one loopback MCP server - the single owner of those devices and
@@ -1132,10 +1133,32 @@ in {
       };
     };
 
-    MODULES.networking.traefik.services.hermes = "${dashboardHost}:${toString config.PORTS.hermesDashboard}";
-    # The dashboard refuses any Host header but the address it is bound to (its DNS-rebinding
-    # defence), so Traefik sends the backend's own address instead of hermes.<host>.
-    services.traefik.dynamicConfigOptions.http.services.hermes.loadBalancer.passHostHeader = false;
+    # The deprecated name, kept alive for bookmarks only: https://hermes.hp now 301s to
+    # the Webapp (owner ask 2026-12-19 - the dashboard behind the name is gone, the app
+    # lives at hermes-app.hp). Needs a DNS answer (dnsmasq address= via dns.aliases) so
+    # step-ca can issue the cert and browsers can find the redirect; Traefik answers the
+    # router itself, no backend service (noop@internal).
+    MODULES.networking.dns.aliases = mkIf (cfg.webapp.enable && cfg.webapp.exposeTailnet) ["hermes"];
+    services.traefik.dynamicConfigOptions.http.middlewares.hermes-legacy-redirect.redirectRegex =
+      mkIf (
+        cfg.webapp.enable && cfg.webapp.exposeTailnet
+      ) {
+        permanent = true;
+        # Go-expand replacement: $1 re-emits the old path (it always carries the
+        # leading slash, so none is added here).
+        regex = "^https://hermes\\.hp(/.*)?$";
+        replacement = "https://${traefik.hostOf "hermes-app"}$1";
+      };
+    services.traefik.dynamicConfigOptions.http.routers.hermes-legacy =
+      mkIf (
+        cfg.webapp.enable && cfg.webapp.exposeTailnet
+      ) {
+        rule = "Host(`${traefik.hostOf "hermes"}`)";
+        entryPoints = ["websecure"];
+        service = "noop@internal";
+        middlewares = ["hermes-legacy-redirect"];
+        tls.certResolver = "stepca";
+      };
 
     # Per-uid egress filter: the sandbox can't express "these loopback ports only", the
     # firewall can. Applies to the gateway, every command the agent runs (same uid),

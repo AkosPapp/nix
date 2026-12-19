@@ -260,6 +260,21 @@
         memHigh = "512M";
         memMax = "768M";
       };
+      # The music pair (modules/services/music.nix, owner ask 2026-12-19).
+      # Navidrome is the heavier leg: its transcoder spawns ffmpeg per
+      # client-hung bitrate and the scanner walks the whole library on startup
+      # (watched dirs ride inotify, not CPU), so it earns 2 cores while the
+      # thin MCP daemon rides the boring tier with its indexer-adjacent twins.
+      navidrome = {
+        when = c: (c.MODULES.services.music.enable or false);
+        units = ["navidrome"];
+        tasks = 256;
+        cpu = "200%";
+        memHigh = "512M";
+        memMax = "768M";
+      };
+      musicGlue = boring "music-glue" (c: (c.MODULES.services.music.enable or false));
+
       grafana = {
         when = c: (c.services.grafana.enable or false);
         units = ["grafana"];
@@ -486,7 +501,6 @@
         when = c: (c.MODULES.services.hermes-agent.enable or false);
         units = [
           "hermes-agent"
-          "hermes-backend"
           "hermes-webui"
         ];
         tasks = 256;

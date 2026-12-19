@@ -1,0 +1,30 @@
+{
+  "id": " ytsearch5:khruangbin",
+  "title": "ytsearch",
+  "uploader": "YouTube",
+  "entries": [
+    {
+      "id": "abc123DEF45",
+      "title": "Khruangbin - Time (You and I)",
+      "duration": 264,
+      "channel": "Khruangbin",
+      "channel_id": "UCxyz",
+      "url": "https://www.youtube.com/watch?v=abc123DEF45",
+      "availability": "public"
+    },
+    {
+      "id": "zz99YY88xx7",
+      "title": "Ella Wu - August 10 [Official Audio]",
+      "duration": 200.5,
+      "uploader": "khruangbinVEVO",
+      "url": "https://www.youtube.com/watch?v=zz99YY88xx7"
+    },
+    {
+      "id": "noidontblink",
+      "title": "Mordechai full album",
+      "duration": null,
+      "channel": "Bongo Band"
+    },
+    null
+  ]
+}

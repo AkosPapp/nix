@@ -370,7 +370,12 @@ in {
         set +a
         export NODE_EXTRA_CA_CERTS="''${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}"
         export PI_CONFIG_FILES=${ompHome}/config.yml
-        export PATH="${pkgs-unstable.nodejs}/bin:''${PATH}"
+        # python3 on the PATH (owner report 2026-12-19): omp's `eval` tool execs a
+        # PATH python3 for Python cells, and hp's system has NONE (python lives
+        # only in per-service envs) - without this the session opens with
+        # "Python eval unavailable ... JavaScript only". Same nodejs reasoning:
+        # the profile belongs to the wrapper, not the machine.
+        export PATH="${pkgs.python3}/bin:${pkgs-unstable.nodejs}/bin:''${PATH}"
         exec ${config.MODULES.services.omp.package}/bin/omp "$@"
       '')
     ];

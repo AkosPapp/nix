@@ -358,10 +358,15 @@ in {
     (mkIf (cfg.enable && config.MODULES.services.mdbook.enable) {
       MODULES.services.homepage.services.mdbook = {
         href = traefik.funnel.urlOf "/mdbook/";
-        # The docs' own favicon (mdbook.nix symlinks this stable name next to the theme's
-        # content-hashed ones). Behind the login gate, but tile icons load in the browser,
-        # which carries the /mdbook session cookie.
-        icon = traefik.funnel.urlOf "/mdbook/favicon.svg";
+        # The simple-icons mdBook mark, NOT the docs' own favicon: that lives
+        # behind the Funnel's auth gate, and an <img> fetch carries no cookie to
+        # an UNKNOWN site (SameSite=Lax - measured 2026-12-19: the tile icon was
+        # always the 302-to-OAuth HTML, naturalWidth 0). A fresh browser with no
+        # git.robo4you.at session can't mint the cookie from an image request at
+        # all; and mdbook's own page head references its favicons relatively, so
+        # on the /mdbook/ mount they 404 too (same day) - the CDN icon is the
+        # only one that can actually render.
+        icon = "si-mdbook";
         description = "Docs (public, robo4you login)";
       };
     })
@@ -380,11 +385,14 @@ in {
       };
     })
     (mkIf (cfg.enable && config.MODULES.services.hermes-agent.enable) {
-      # The dashboard serves its own favicon unauthenticated (only the app itself needs the
-      # password), so link it straight.
-      MODULES.services.homepage.services.hermes = {
-        icon = "${traefik.urlOf "hermes"}/favicon.ico";
-        description = "Hermes agent dashboard";
+      # The gateway's Webapp (hermes-app.hp) replaced the deprecated hermes.hp dashboard
+      # (owner ask 2026-12-19). Its icon rides the dashboard-icons CDN rather than the
+      # gated app: the sign-in gate fronts every path once webapp.public_url is set, and
+      # the bundle's own marks live at relative ./apple-touch-icon.png paths, so the
+      # catch-all's /favicon.ico guess would 401.
+      MODULES.services.homepage.services."hermes-app" = {
+        icon = "hermes.png";
+        description = "Hermes Webapp - the gateway's browser workspace";
       };
     })
     (mkIf (cfg.enable && traefik.services ? ca) {
@@ -395,6 +403,44 @@ in {
     })
     (mkIf (cfg.enable && config.MODULES.services.syncthing.enable) {
       MODULES.services.homepage.services.syncthing.icon = "syncthing.png";
+    })
+    # Tiles whose backend cannot serve a favicon (owner report + live audit
+    # 2026-12-19: every entry here rendered naturalWidth=0). The catch-all's
+    # `<url>/favicon.ico` guess only works on apps that actually serve one
+    # unauthenticated; these ride the icon CDNs (same path element/loki use) so
+    # the tile stays intact even while the backend is down or gated. Gated on
+    # the Traefik route existing, so the override vanishes with the service.
+    (mkIf (cfg.enable && traefik.services ? gymlog) {
+      # The Flask app serves no favicon at all (404 measured).
+      MODULES.services.homepage.services.gymlog.icon = "mdi-dumbbell";
+    })
+    (mkIf (cfg.enable && traefik.services ? scirius) {
+      # Scirius lands on an auth-redirect even for /favicon.ico (302 measured -
+      # an <img> follows it into HTML).
+      MODULES.services.homepage.services.scirius.icon = "mdi-shield-search";
+    })
+    (mkIf (cfg.enable && (traefik.services ? "vault-search")) {
+      # The daemon used to 401 EVERY path through its gate (owner report
+      # 2026-12-19: the tile AND a visit to the root looked broken); it now
+      # serves a public zero-data landing card + this icon (vault_search.py
+      # Gate.PUBLIC_STATIC), so the tile rides the app's own mark.
+      MODULES.services.homepage.services."vault-search".icon = "${traefik.urlOf "vault-search"}/favicon.svg";
+    })
+    (mkIf (cfg.enable && (traefik.services ? "hermes-desktop")) {
+      # The page IS a noVNC canvas - and the desktop only runs on demand
+      # (wake socket), so a backend-served icon would 502 whenever Hermes is
+      # asleep.
+      MODULES.services.homepage.services."hermes-desktop".icon = "novnc.png";
+    })
+    (mkIf (cfg.enable && (traefik.services ? "ultra-trainer.datalab")) {
+      # On-demand TensorBoard-style tunnels (hp's coroot quiet-category note):
+      # 502 until someone spawns one, so no backend icon can be assumed.
+      # QUOTED key: the tile's name contains a dot ("ultra-trainer.datalab");
+      # an unquoted `a.b.c` assignment would create a NESTED tile instead.
+      MODULES.services.homepage.services."ultra-trainer.datalab".icon = "tensorflow.png";
+    })
+    (mkIf (cfg.enable && (traefik.services ? "ultra-trainer.r4uai01")) {
+      MODULES.services.homepage.services."ultra-trainer.r4uai01".icon = "tensorflow.png";
     })
     {
       # Every Traefik service gets a tile that links to it; the blocks above override the icon

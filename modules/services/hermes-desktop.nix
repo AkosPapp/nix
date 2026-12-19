@@ -773,9 +773,8 @@ in {
     systemd.services.hermes-agent = {
       after = ["hermes-xvfb.service" "hermes-playwright.service"];
     };
-    systemd.services.hermes-backend = {
-      after = ["hermes-xvfb.service" "hermes-playwright.service"];
-    };
+    # (hermes-backend's twin block went with the deprecated dashboard unit,
+    # 2026-12-19: writing systemd.services.hermes-backend now would MINT a ghost.)
 
     # The X socket + runtime dir into BOTH units' sandboxes through the
     # fleet module's own feed option - hermes-agent.nix composes BindPaths

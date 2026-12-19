@@ -349,6 +349,12 @@ in {
     enable = true;
     greeterSyncUsers = ["akos"];
   };
+  # The Navidrome TUI (modules/services/music-client.nix, owner ask 2026-12-19):
+  # `music` opens ostui against https://navidrome.hp with --mpris, so the noctalia
+  # media widget controls the terminal player like any desktop app (that is the
+  # integration - no bar config needed). Its own `ostui` navidrome login keeps
+  # laptop listens separate from the phone's.
+  MODULES.services.music.client.enable = true;
 
   environment.systemPackages = with pkgs; [
     lenovo-legion

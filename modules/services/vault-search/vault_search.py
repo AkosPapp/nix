@@ -561,9 +561,51 @@ def cmd_serve():
             "or disable exposeTailnet" % tf
         )
 
+    # The owner-facing face: a browser clicking https://vault-search.hp/ cannot
+    # set the X-Vault-Token header, so a fully closed gate made the site look
+    # broken (bare 401, then the browser's own favicon fetch 401s too - owner
+    # report 2026-12-19). These paths answer PUBLICLY but carry zero vault data:
+    # a static landing card and a static icon. /health, /search and /mcp stay
+    # gated exactly as before - nothing indexed, no counts, no results.
+    LANDING = (
+        b"<!DOCTYPE html><html><head><meta charset='utf-8'><title>vault-search</title>"
+        b"<link rel='icon' type='image/svg+xml' href='/favicon.svg'>"
+        b"<style>body{font-family:system-ui,sans-serif;background:#101418;color:#d7dee8;"
+        b"display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}"
+        b".card{max-width:34rem;padding:2rem;border:1px solid #2a3441;border-radius:12px;"
+        b"background:#161c24}h1{font-size:1.2rem;margin:0 0 .6rem}code{background:#0d1117;"
+        b"padding:.1rem .35rem;border-radius:4px}a{color:#7aa2f7}</style></head>"
+        b"<body><div class='card'><h1>&#128269; vault-search</h1><p>Semantic search over "
+        b"the owner's Obsidian vault (and Zotero, where mounted). This is the honest root: "
+        b"the daemon is an <b>MCP/REST API for agents</b>, not a website.</p>"
+        b"<p>Agents dial <code>POST /mcp</code> (loopback) or the gated tailnet face; "
+        b"REST lives at <code>POST /search</code>, <code>POST /zotero/search</code>, "
+        b"<code>GET /health</code> - all behind the token gate over Traefik.</p>"
+        + (
+            ("<p><a href='%s'>back to the fleet homepage</a></p>"
+             % os.environ.get("VS_HOMEPAGE_URL", "").replace("'", "")).encode()
+            if os.environ.get("VS_HOMEPAGE_URL", "")
+            else b""
+        )
+        + b"</div></body></html>"
+    )
+    FAVICON = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+        b'<rect width="32" height="32" rx="7" fill="#1e2630"/>'
+        b'<circle cx="14" cy="14" r="6.5" fill="none" stroke="#7aa2f7" stroke-width="2.5"/>'
+        b'<line x1="19" y1="19" x2="26" y2="26" stroke="#7aa2f7" stroke-width="3" stroke-linecap="round"/>'
+        b'<line x1="11" y1="14" x2="17" y2="14" stroke="#7aa2f7" stroke-width="1.6" stroke-linecap="round"/>'
+        b'<line x1="14" y1="11" x2="14" y2="17" stroke="#7aa2f7" stroke-width="1.6" stroke-linecap="round"/>'
+        b"</svg>"
+    )
+
     class Gate:
         """Traefik-carried traffic (XFF present) must show the gate token; direct
-        loopback clients pass free. See the module header for the trust argument."""
+        loopback clients pass free. See the module header for the trust argument.
+        Two static zero-data paths (the landing card and its favicon) answer for
+        browsers that cannot send the header."""
+
+        PUBLIC_STATIC = {"/": LANDING, "/favicon.svg": FAVICON}
 
         def __init__(self, app):
             self.app = app
@@ -572,6 +614,17 @@ def cmd_serve():
             if scope["type"] == "http" and gate_token:
                 headers = dict(scope.get("headers") or [])
                 if b"x-forwarded-for" in headers and headers.get(b"x-vault-token") != gate_token:
+                    path = scope.get("path", "")
+                    body = self.PUBLIC_STATIC.get(path) if scope.get("method") == "GET" else None
+                    if body is not None:
+                        ctype = b"text/html; charset=utf-8" if path == "/" else b"image/svg+xml"
+                        await send({"type": "http.response.start", "status": 200, "headers": [
+                            (b"content-type", ctype),
+                            (b"content-length", str(len(body)).encode()),
+                            (b"x-content-type-options", b"nosniff"),
+                        ]})
+                        await send({"type": "http.response.body", "body": body})
+                        return
                     await send({"type": "http.response.start", "status": 401, "headers": [(b"content-length", b"0")]})
                     await send({"type": "http.response.body", "body": b""})
                     return

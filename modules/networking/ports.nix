@@ -43,10 +43,12 @@ in {
     traefikFunnel = 8107;
     oauth2Proxy = 8108;
     webhook = 8109;
-    hermesDashboard = 8110;
+    # hermesDashboard 8110 retired 2026-12-19 with the deprecated `hermes dashboard`
+    # backend (owner ask): the browser workspace is the gateway's Webapp below.
     outline = 8111;
-    # Hermes' Matrix reader MCP server - loopback only; both Hermes units connect to it (E2EE
-    # state means exactly one reader process may run, so it is a service rather than a stdio child).
+    # Hermes' Matrix reader MCP server - loopback only; the gateway connects to it (E2EE
+    # state means exactly one reader process may run, so it is a service rather than a stdio
+    # child; since 2026-12-19 the gateway is also the only Hermes unit).
     matrixReader = 8112;
     # Paseo (modules/services/paseo.nix) - loopback only.
     paseoDaemon = 6767;
@@ -160,6 +162,17 @@ in {
     # loopback-only like mcpPerplexity; its tailnet face is Traefik's 443 route
     # (vault-search.<domain>), never this port directly.
     vaultSearch = 8155;
+    # Navidrome (modules/services/music.nix) - loopback only; the tailnet face is
+    # Traefik's music.<domain> route. 4533 is upstream's own default (kept so a
+    # hand-run `navidrome` beside the service agrees), rebound to 127.0.0.1 by
+    # the module - the flake music project ran it on 0.0.0.0, the fleet never does.
+    navidrome = 4533;
+    # music-glue's streamable-HTTP MCP listener (modules/services/music.nix) -
+    # loopback-only like vaultSearch; its consumers (Hermes, omp) live on this
+    # box's loopback, so no firewall/service-graph edge is involved. 8765 is the
+    # glue's own GLUE_PORT default (music project spec §9), registered here so the
+    # unit env and the hermes egress allow-list read one number.
+    musicGlue = 8765;
     # Stamus Scirius CE (modules/services/scirius.nix) - the nginx front Traefik
     # proxies as scirius.<host>; sciriusGunicorn is the container's own app server,
     # rewritten to a loopback bind by the module's entrypoint shim (upstream hardcodes

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "music-glue"
+version = "0.1.0"
+description = "MCP server: search/fetch/recommend/state glue for the AI music agent"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp<2",
+    "mutagen",
+    "httpx",
+]
+
+[project.scripts]
+music-glue = "music_glue.server:main"
+
+[tool.setuptools.packages.find]
+include = ["music_glue*"]
+
+[tool.setuptools.package-data]
+music_glue = ["schema.sql"]

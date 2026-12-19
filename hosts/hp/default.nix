@@ -1023,8 +1023,14 @@
         end = 8400;
       }
     ];
-    # The standalone hermes-webui service replaces the embedded browser workspace.
-    webapp.enable = false;
+    # The gateway's Webapp IS the browser workspace now (owner ask 2026-12-19: the web
+    # dashboard is deprecated upstream, `hermes gateway migrate --backends` refuses to
+    # touch Nix units and instructs this exact config move). The fork's activation
+    # strip-legacy script + the module's settings block own config.yaml; sign-in is the
+    # same akos credential the old dashboard used. The standalone hermes-webui service
+    # stays enabled alongside it (its own module) - it replaced the embedded workspace
+    # in December and the migration does not touch it.
+    webapp.enable = true;
     # Bind the Syncthing notes share (the MODULES.services.syncthing.shares entry above) into
     # the agent's sandbox at <stateDir>/notes, with the tmpfiles modes (hermes-agent.nix -
     # whole-share 2775 since the 2026-11-27 vault restructure, agent edits the vault like the
@@ -1294,6 +1300,32 @@
       # UI answers 502 until this flips back true when the robot is up again.
       enable = false;
     };
+  };
+
+  # The music stack (owner ask 2026-12-19): Navidrome streams /var/lib/music/library
+  # to the phone/laptop at https://navidrome.hp (named for the app, owner call
+  # 2026-12-19), and the vendored music-glue MCP daemon
+  # (search/fetch/recommend/playlist tools; modules/services/music.nix) lets Hermes
+  # EDIT the library - fetches land through it, playlists too, and Navidrome's watcher
+  # picks every change up on its next scan. The library was seeded by rsync from
+  # legion5's /scratch/music (the project's dev state); the glue's state.db rode along,
+  # so the dedupe/feedback history is intact. hp is the server host because hermes
+  # runs here and every dial is loopback (the TUI clients on other hosts reach it
+  # through Traefik - music-client.nix).
+  MODULES.services.music = {
+    enable = true;
+    # root's omp gets the same MCP server Hermes does (the vault-search precedent).
+    ompUsers = ["root"];
+  };
+  # Navidrome tile (the install-omp precedent): opens the web UI on the tailnet.
+  # The icon rides the selfhst CDN, NOT navidrome's own android-chrome png: that
+  # one renders as a dark near-invisible blob on the dark theme (owner report
+  # 2026-12-19), and every tailnet-direct tile icon goes dark-broken whenever
+  # hp's Traefik config breaks (the 404-storm of this evening).
+  MODULES.services.homepage.services.navidrome = {
+    href = config.MODULES.networking.traefik.urlOf "navidrome";
+    icon = "sh-navidrome";
+    description = "Navidrome - stream the fleet music library";
   };
 
   # Footprint cuts (owner ask 2026-12-17): 512M journal cap + daily store GC.

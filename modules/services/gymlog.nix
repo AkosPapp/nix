@@ -117,7 +117,6 @@ in {
         args = ["${../../packages/gymlog-mcp.py}" state preferences];
       };
       systemd.services.hermes-agent = hermesUnit;
-      systemd.services.hermes-backend = hermesUnit;
     })
     (mkIf (cfg.dashboardHost != null) {
       assertions = [

@@ -468,10 +468,7 @@ in {
         # $HERMES_HOME/.env runs as root).
         mode = "0400";
         content = ''COROOT_MCP_API_KEY=${config.sops.placeholder.${cfg.agent.keySecret}}'';
-        restartUnits = [
-          "hermes-agent.service"
-          "hermes-backend.service"
-        ];
+        restartUnits = ["hermes-agent.service"];
       };
       services.hermes-agent.mcpServers = mkIf (cfg.agent.enable && config.MODULES.services.hermes-agent.enable) {
         coroot = {

@@ -23,6 +23,32 @@ with lib; let
     if r.stripPrefixPath != null
     then r.stripPrefixPath
     else r.pathPrefix;
+
+  # Deep-remove tables that hold neither keys nor array elements. NixOS renders
+  # services.traefik.dynamicConfigOptions with pkgs.formats.toml, which faithfully
+  # emits `[http.services.foo.loadBalancer]` for the EMPTY attrset a gated leaf
+  # (`...loadBalancer.passHostHeader = mkIf false ...` - the leaf vanishes, its
+  # intermediate {} survives) leaves behind. Traefik 3.8 rejects such a standalone
+  # table and refuses the ENTIRE dynamic file: every *.hp vhost answered 404 on
+  # 2026-12-19 (hp) because hermes-agent's webapp-off leaves emitted one. The
+  # poison is per-leaf in several modules and recurs with every gated route, so
+  # it is pruned once here instead of teaching every contributor to write whole
+  # option values under mkIf.
+  pruneEmpty = attrs:
+    lib.filterAttrs (_: v: v != null) (
+      builtins.mapAttrs (
+        _: v: let
+          pruned =
+            if builtins.isAttrs v
+            then pruneEmpty v
+            else v;
+        in
+          if pruned == {}
+          then null
+          else pruned
+      )
+      attrs
+    );
 in {
   options.MODULES.networking.traefik = {
     enable = mkEnableOption "Traefik reverse proxy";
@@ -281,6 +307,16 @@ in {
 
       services.traefik = {
         enable = true;
+
+        # The fleet rendering contract: nixpkgs would generate the dynamic file
+        # straight from dynamicConfigOptions (formats.toml faithfully emits every
+        # empty intermediate table - see pruneEmpty); we hand it the pruned one.
+        # ("traefik-dynamic.toml": the file provider dispatches on EXTENSION -
+        # nameless it logs "unsupported file extension" and loads NOTHING,
+        # every vhost 404; measured 2026-12-19.)
+        dynamicConfigFile = (pkgs.formats.toml {}).generate "traefik-dynamic.toml" (
+          pruneEmpty config.services.traefik.dynamicConfigOptions
+        );
 
         staticConfigOptions = {
           entryPoints = {

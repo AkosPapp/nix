@@ -1250,7 +1250,10 @@
       export MNEMOPI_EMBEDDING_API_KEY="$OMPI_OMNIROUTE_API_KEY"
     ''}
     export PI_CONFIG_FILES=${lib.escapeShellArg piConfigFiles}
-    export PATH="${pkgs-unstable.nodejs}/bin:''${PATH}"
+    # python3 on the PATH for omp's Python `eval` cell (it execs a PATH python3;
+    # servers carry none - owner report on the hermes twin 2026-12-19, same fix
+    # here so root's omp gets Python eval too).
+    export PATH="${pkgs.python3}/bin:${pkgs-unstable.nodejs}/bin:''${PATH}"
     exec ${cfg.package}/bin/omp "$@"
   '';
 
