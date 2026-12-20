@@ -96,6 +96,30 @@ in {
       default = "/run/secrets/ostui.navidrome.toml";
       description = "Where the sops template (the ostui clapconf TOML) is rendered; the wrapper passes it as --config.";
     };
+
+    dj.enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Keep a music session alive through the whole graphical login
+        (MODULES.services.music.client.dj): a detached tmux session `music`
+        running the `music` wrapper, started with the desktop session and
+        restarted if the player dies. This is what makes the noctalia media
+        widget USEFUL without opening a terminal: the session bus always has
+        org.mpris.MediaPlayer2.ostui, so play/pause/skip from the bar work from
+        the moment of login, and a phone listening on navidrome.<domain> shows
+        up as the live stream (ostui scrobbles as the `ostui` account). The
+        full TUI is one command away whenever wanted: `tmux attach -t music`
+        (detach stays Ctrl-b d). tmux carries no --autoplay on purpose: login
+        must not start blasting music, queueing is the user's (or the phone's).
+      '';
+    };
+
+    djSession = mkOption {
+      type = types.str;
+      default = "music";
+      description = "Name of the detached tmux session hosting the player.";
+    };
   };
 
   config = mkIf cfg.enable {
@@ -113,7 +137,81 @@ in {
     environment.systemPackages = [
       pkgs.playerctl
       ostuiWrapper
+      # The launcher story (fuzzel / noctalia's launcher list $XDG data dirs):
+      # "music" opens a kitty running the TUI. The PLAYER itself needs no
+      # launch at all (dj unit below) - this is for actually driving the TUI.
+      (pkgs.makeDesktopItem {
+        name = "navidrome-music";
+        desktopName = "Music (Navidrome)";
+        genericName = "Fleet music player";
+        comment = "ostui TUI against the fleet Navidrome";
+        exec = "${pkgs.kitty}/bin/kitty --title music -e ${ostuiWrapper}/bin/music";
+        icon = "audio-x-generic";
+        categories = ["AudioVideo" "TerminalEmulator"];
+        terminal = false;
+      })
     ];
+
+    # The always-on listening surface (dj option). TUIs need a PTY, and systemd
+    # services have none - tmux is the standard trick, and it doubles as the
+    # attach story. Session-bus service: it dies WITH the graphical session
+    # (partOf), starts with it (after=), and the wrapper's --mpris fails fast
+    # outside a session, so the Restart below can never loop on a headless tty.
+    systemd.user.services.navidrome-dj = mkIf cfg.dj.enable {
+      description = "Fleet music player (detached ostui session, MPRIS for noctalia)";
+      partOf = ["graphical-session.target"];
+      after = ["graphical-session.target" "pipewire.service"];
+      wants = ["pipewire.service"];
+      wantedBy = ["graphical-session.target"];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        # NO shell semantics exist in a plain ExecStart string (measured on
+        # legion5 2026-12-20: a `||` there reaches tmux as a literal argv and
+        # the player never starts) - so the start is a script: create the
+        # session, and when it already exists, make sure a player runs in it
+        # (respawn-pane -k: harmless while one is alive, revives a dead pane).
+        ExecStart = pkgs.writeShellScript "navidrome-dj-start" ''
+          if ! ${pkgs.tmux}/bin/tmux has-session -t ${cfg.djSession} 2>/dev/null; then
+            ${pkgs.tmux}/bin/tmux new-session -d -s ${cfg.djSession} ${ostuiWrapper}/bin/music
+          else
+            ${pkgs.tmux}/bin/tmux respawn-pane -k -t ${cfg.djSession} ${ostuiWrapper}/bin/music
+          fi
+        '';
+        # kill-session's exit is irrelevant at stop; hence the script.
+        ExecStop = pkgs.writeShellScript "navidrome-dj-stop" ''
+          ${pkgs.tmux}/bin/tmux kill-session -t ${cfg.djSession} 2>/dev/null || true
+        '';
+      };
+    };
+    systemd.user.timers.navidrome-dj-ensure = mkIf cfg.dj.enable {
+      description = "Respawn the ostui pane if the player process died";
+      partOf = ["graphical-session.target"];
+      wantedBy = ["graphical-session.target"];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnUnitActiveSec = "1min";
+        Unit = "navidrome-dj-ensure.service";
+      };
+    };
+    systemd.user.services.navidrome-dj-ensure = mkIf cfg.dj.enable {
+      description = "Ensure the music tmux pane runs the player";
+      serviceConfig = {
+        Type = "oneshot";
+        # pane_current_command is exactly the wrapper's exec'd binary name
+        # ("ostui"); anything else (dead shell after a crash, exited player)
+        # gets a respawn. A user who QUIT ostui from inside the TUI gets it back
+        # within a minute by design - the bar widget is the product here;
+        # permanent removal is `systemctl --user stop navidrome-dj`.
+        ExecStart = pkgs.writeShellScript "navidrome-dj-ensure" ''
+          if ! ${pkgs.tmux}/bin/tmux has-session -t ${cfg.djSession} 2>/dev/null; then
+            ${pkgs.tmux}/bin/tmux new-session -d -s ${cfg.djSession} ${ostuiWrapper}/bin/music || true
+          elif [ "$(${pkgs.tmux}/bin/tmux display-message -p -t ${cfg.djSession} '#{pane_current_command}')" != "ostui" ]; then
+            ${pkgs.tmux}/bin/tmux respawn-pane -k -t ${cfg.djSession} ${ostuiWrapper}/bin/music || true
+          fi
+        '';
+      };
+    };
 
     # The account password stays root-only; it exists solely to fill the
     # placeholder in the rendered template below.

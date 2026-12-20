@@ -8,6 +8,38 @@
 
   cfg = config.MODULES.services.homepage;
   traefik = config.MODULES.networking.traefik;
+
+  # The tile catalogue minus the `enabled = false` hides (omniroute.nix's
+  # subdomainAliases precedent): every group below draws from this set.
+  visibleTiles =
+    lib.filterAttrs (
+      _: s:
+        (
+          if lib.isAttrs s
+          then s.enabled or true
+          else true
+        )
+        != false
+    )
+    cfg.services;
+
+  # tile -> group name (unmapped tiles must never vanish: they fall into
+  # fallbackCategory, just unsorted).
+  groupOf = name: cfg.category.${name} or cfg.fallbackCategory;
+
+  # group -> [tile names] for every NAMED category plus the fallback bucket,
+  # so "which groups does this host actually show" is one lookup.
+  grouped = lib.listToAttrs (
+    map (c: {
+      name = c;
+      value = lib.filter (n: groupOf n == c) (builtins.attrNames visibleTiles);
+    }) (cfg.categories ++ [cfg.fallbackCategory])
+  );
+
+  # categories order first, the fallback group last, empties dropped.
+  usedCategories =
+    lib.filter (c: grouped.${c} != []) cfg.categories
+    ++ lib.optionals (grouped.${cfg.fallbackCategory} != []) [cfg.fallbackCategory];
 in {
   options.MODULES.services.homepage = {
     enable = mkEnableOption "Homepage dashboard";
@@ -32,6 +64,89 @@ in {
         {{HOMEPAGE_VAR_OMNIROUTE_API_KEY}} placeholder is substituted from the unit
         environment. null (default) = the sops-mounted shared omniroute_api_key via
         the old HOMEPAGE_FILE_ mount, unchanged for non-gateway hosts.
+      '';
+    };
+
+    categories = mkOption {
+      type = types.listOf types.str;
+      default = [
+        "AI & Agents"
+        "Chat & Mail"
+        "Media & Photos"
+        "Observability & Security"
+        "Files & Sync"
+        "Personal"
+        "Docs & Search"
+        "System"
+      ];
+      description = "Order of the homepage groups; a group renders only when this host has a tile in it.";
+    };
+
+    category = mkOption {
+      type = types.attrsOf types.str;
+      default = {
+        # The fleet's tile catalogue (owner ask 2026-12-20: group the board).
+        # Keyed by the same names as MODULES.services.homepage.services; a tile
+        # missing here lands in fallbackCategory, so a new service is never
+        # hidden by an unmapped name - only unsorted.
+        "hermes-app" = "AI & Agents";
+        "hermes-desktop" = "AI & Agents";
+        "hermes-webui" = "AI & Agents";
+        omniroute = "AI & Agents";
+        litellm = "AI & Agents";
+        open-webui = "AI & Agents";
+        vault-search = "AI & Agents";
+        install-omp = "AI & Agents";
+        paseo = "AI & Agents";
+        "paseo-c" = "AI & Agents";
+        "ultra-trainer.datalab" = "AI & Agents";
+        "ultra-trainer.r4uai01" = "AI & Agents";
+
+        matrix = "Chat & Mail";
+        element = "Chat & Mail";
+        xmpp = "Chat & Mail";
+        roundcube = "Chat & Mail";
+
+        navidrome = "Media & Photos";
+        immich = "Media & Photos";
+        transmission = "Media & Photos";
+
+        grafana = "Observability & Security";
+        prometheus = "Observability & Security";
+        loki = "Observability & Security";
+        coroot = "Observability & Security";
+        scirius = "Observability & Security";
+        traefik = "Observability & Security";
+
+        sftpgo = "Files & Sync";
+        webdav = "Files & Sync";
+        syncthing = "Files & Sync";
+        ipfs = "Files & Sync";
+        "ipfs-gateway" = "Files & Sync";
+        nextcloud = "Files & Sync";
+
+        firefly = "Personal";
+        gymlog = "Personal";
+
+        searx = "Docs & Search";
+        mdbook = "Docs & Search";
+        nix = "Docs & Search";
+        outline = "Docs & Search";
+
+        homepage = "System";
+        ca = "System";
+        vaultwarden = "System";
+      };
+      description = "tile name -> homepage group (see categories); unset tiles fall into fallbackCategory.";
+    };
+
+    fallbackCategory = mkOption {
+      type = types.str;
+      default = "Apps";
+      description = ''
+        Group for tiles not named in `category`; rendered after every listed category.
+        A tile missing from `category` is only unsorted, NEVER hidden - the grouping
+        is a view, the services set stays complete.
       '';
     };
   };
@@ -71,14 +186,14 @@ in {
           headerStyle = "clean";
           hideVersion = true;
           theme = "dark";
-          layout = {
-            "Services" = {
-              useEqualHeights = true;
-              header = false;
-              columns = 3;
-              style = "row";
-            };
-          };
+          # One layout row per populated group (header on: the whole point of
+          # the grouping, owner ask 2026-12-20).
+          layout = lib.genAttrs usedCategories (_: {
+            useEqualHeights = true;
+            header = true;
+            columns = 3;
+            style = "row";
+          });
           quicklaunch = {
             searchDescriptions = true;
             hideInternetSearch = false;
@@ -91,37 +206,21 @@ in {
           };
         };
 
-        services = [
-          {
-            "Services" = (
-              mapAttrsToList
-              (name: config: {
-                # `enabled` is this module's control key, not homepage-dashboard's -
-                # strip it from the entry.
+        # services.yaml: one document per group (homepage renders the list order
+        # top-to-bottom; `enabled = false` tiles were already dropped by
+        # visibleTiles - the hide flag stays a module-side control key only).
+        services =
+          map (cat: {
+            ${cat} =
+              map (name: {
                 ${name} =
-                  if lib.isAttrs config
-                  then builtins.removeAttrs config ["enabled"]
-                  else config;
+                  if lib.isAttrs visibleTiles.${name}
+                  then builtins.removeAttrs visibleTiles.${name} ["enabled"]
+                  else visibleTiles.${name};
               })
-              # A module can hide a service by merging `enabled = false` into its entry
-              # (homepage-dashboard itself has no per-service hide flag - every entry in
-              # services.yaml renders, checked against the v1.12.3 source). Used for
-              # gateway alias subdomains (omniroute.nix's subdomainAliases): litellm.hp
-              # answers from OmniRoute now and must not earn a duplicate tile.
-              (lib.filterAttrs
-                (
-                  _: config:
-                    (
-                      if lib.isAttrs config
-                      then config.enabled or true
-                      else true
-                    )
-                    != false
-                )
-                config.MODULES.services.homepage.services)
-            );
-          }
-        ];
+              grouped.${cat};
+          })
+          usedCategories;
 
         widgets = [
           {

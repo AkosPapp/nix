@@ -298,6 +298,16 @@ in {
     # The library is group-readable for the other bits' sake too (navidrome's
     # PrivateUsers unit sees foreign gids as nobody; 0664 keeps `other` read).
     users.users.navidrome.extraGroups = ["music"];
+    # Group membership on the ACCOUNT, not only the unit (agent report
+    # 2026-12-20): herdr's terminal panes run as hc-* transient units in the
+    # hermes USER manager, which take their groups from the user DB - the unit
+    # SupplementaryGroups line below reaches hermes-agent.service only, so
+    # without this the agent's own terminals hit "readonly database" on the
+    # music-owned state.db. Fed through hermes-agent's own option (it forces
+    # the account's extraGroups to [] by jail doctrine; a cross-module
+    # users.users.hermes line here would silently lose to that mkForce).
+    MODULES.services.hermes-agent.userExtraGroups =
+      mkIf config.services.hermes-agent.enable ["music"];
 
     systemd.tmpfiles.rules = [
       "d ${cfg.musicRoot} 2775 music music - -"
@@ -330,9 +340,26 @@ in {
         Port = config.PORTS.navidrome;
         MusicFolder = "${cfg.musicRoot}/library";
         Scanner.ScanOnStartup = true;
+        # Prometheus endpoint on the SAME loopback bind (measured on 0.65.0:
+        # Prometheus.Enabled -> /metrics served unauthenticated, navidrome_*
+        # + go_* families). No password: the port binds loopback and the only
+        # reader is this host's prometheus; Traefik never proxies the root
+        # path's /metrics anywhere the tailnet could reach it without the
+        # app's own auth (the router serves the SPA, the API needs a token).
+        Prometheus.Enabled = true;
       };
       openFirewall = false;
     };
+
+    # The host's Prometheus scrapes it (through the scrapeJobs stamping funnel
+    # per AGENTS.md; streams ride remoteWriteTargets to the hub). Coroot and
+    # Grafana pick the series up wherever the hub aggregates them.
+    MODULES.services.prometheus.scrapeJobs = mkIf config.MODULES.services.prometheus.enable [
+      {
+        job_name = "navidrome";
+        static_configs = [{targets = ["127.0.0.1:${toString config.PORTS.navidrome}"];}];
+      }
+    ];
 
     sops.secrets = {
       # Only music-users.service (root-side) reads these three; see header.
@@ -362,7 +389,16 @@ in {
     };
     sops.templates."music-glue.env" = {
       owner = "root";
-      content = "LISTENBRAINZ_TOKEN=${config.sops.placeholder."music-listenbrainz"}\n";
+      # The LISTENING side's credentials (navidrome.py): the GLUE carries them
+      # so the agent never needs the navidrome password in its own env (the
+      # sops mount stays root-only 0400; PID1 renders this dotenv, systemd
+      # loads it at unit start - the agent process cannot read either file).
+      content = ''
+        LISTENBRAINZ_TOKEN=${config.sops.placeholder."music-listenbrainz"}
+        NAVIDROME_URL=http://127.0.0.1:${toString config.PORTS.navidrome}
+        NAVIDROME_USER=${cfg.agentUser}
+        NAVIDROME_PASSWORD=${config.sops.placeholder."music-hermes-password"}
+      '';
       restartUnits = ["music-glue.service"];
     };
 
@@ -472,9 +508,13 @@ in {
     };
 
     # hermes-agent's egress filter (hermesFeed): the MCP URL above is
-    # unreachable without this (the vault-search precedent).
+    # unreachable without this (the vault-search precedent). Navidrome's port
+    # too (agent report 2026-12-20): the CLI/terminal side of the agent dials
+    # the Subsonic API directly (ostui-style debugging, curl checks), and it
+    # died REJECT until listed.
     MODULES.services.hermes-agent.extraAllowedLoopbackPorts = mkIf (cfg.hermesFeed && config.MODULES.services.hermes-agent.enable) [
       config.PORTS.musicGlue
+      config.PORTS.navidrome
     ];
 
     # The library-editing half inside the sandbox: the shared root becomes
@@ -492,6 +532,22 @@ in {
     # --- the tailnet face ----------------------------------------------------------
     MODULES.networking.traefik.services = mkIf cfg.exposeTailnet {
       navidrome = "http://127.0.0.1:${toString config.PORTS.navidrome}";
+    };
+    # Prometheus metrics ride the app's OWN listener (no separate bind), so the
+    # navidrome.hp router would otherwise hand /metrics + version info to every
+    # tailnet browser (measured 2026-12-20: 200 through Traefik). The Prometheus
+    # scrape dials LOOPBACK, so a higher-priority deny router on exactly that
+    # path costs nothing and closes the face (the funnel-*-funnel-denied
+    # pattern; a password on the endpoint would only move the secret around).
+    services.traefik.dynamicConfigOptions.http.routers.navidrome-metrics-denied = mkIf cfg.exposeTailnet {
+      rule = "Host(`${traefik.hostOf "navidrome"}`) && Path(`/metrics`)";
+      entryPoints = ["websecure"];
+      service = "noop@internal";
+      # Traefik's default priority is the rule's LENGTH (the plain
+      # Host(`navidrome.hp`) router sits at ~19; a priority=2 here LOST to it -
+      # measured 2026-12-20). Well above any Host rule this app can grow.
+      priority = 100;
+      tls.certResolver = "stepca";
     };
   };
 }

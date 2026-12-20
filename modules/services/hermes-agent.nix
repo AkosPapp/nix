@@ -224,6 +224,19 @@ in {
       Matrix server and thinking through this host's OmniRoute gateway
     '';
 
+    userExtraGroups = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      example = ["music"];
+      description = ''
+        Deliberate supplementary GROUPS on the hermes account itself (user-DB),
+        so contexts outside the units' namespaces - herdr's hc-* terminal panes
+        in the user manager - share them. Keep it minimal: everything else
+        belongs in a unit's SupplementaryGroups, which this module forces to []
+        on the account by design.
+      '';
+    };
+
     model = mkOption {
       type = types.str;
       default = "futurelab/qwen3.8-flash-next";
@@ -926,11 +939,19 @@ in {
     # it spawns and Hermes' terminal tool runs commands through it - a forced nologin
     # killed every terminal() call. bash as login shell opens nothing: no password, no
     # groups, and keys only if sshAccess is on.
+    # The passwd-groups force below is the jail doctrine (no accidental wheel/
+    # users membership from stray modules) - but it also blocks the ONE grant
+    # that must exist OUTSIDE the unit's namespaces: herdr's terminal panes run
+    # as hc-* transient units in the hermes USER manager, which take groups
+    # from the user DB, not from hermes-agent.service's SupplementaryGroups
+    # (measured 2026-12-20: an agent terminal was `groups=hermes` only and its
+    # state.db writes died "readonly database"). Consumers feed the deliberate
+    # exceptions through this option - same trust level as the unit lines.
     users.users.${hermes.user} =
       {
         shell = mkForce "${pkgs.bash}/bin/bash";
         linger = mkForce cfg.sshAccess.linger;
-        extraGroups = mkForce [];
+        extraGroups = mkForce cfg.userExtraGroups;
         # The hermes CLI on the service user's per-user profile so Paseo terminal
         # profiles can launch `hermes chat`/`--tui` as this user (HERMES_HOME and
         # the gateway key come from the daemon's environment).

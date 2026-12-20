@@ -13,7 +13,8 @@ import tempfile
 
 from mcp.server.fastmcp import FastMCP
 
-from . import config, db, fetch, lyrics, mpdctl, recommend as rec, scrobbler, ytdlp
+from . import (config, db, fetch, lyrics, mpdctl, navidrome,
+               recommend as rec, scrobbler, ytdlp)
 
 # Host/port are read at import time (not in main()) because FastMCP decides
 # its DNS-rebinding allow-list from the constructor host: a Tailscale-IP bind
@@ -33,8 +34,10 @@ mcp_app = FastMCP(
         "profile (taste_profile), library stats (library_status), "
         "lyrics-based semantic search (search_lyrics) and corpus backfill "
         "(index_library), plus playback volume (volume) and seek (seek) — "
-        "the MPD MCP server may lack those. All state lives under "
-        "$MUSIC_ROOT."),
+        "the MPD MCP server may lack those — and the LISTENING side on "
+        "Navidrome itself: star_track, scrobble_track (finished listen or "
+        "now-playing ping) and now_playing, as the dedicated hermes account. "
+        "All state lives under $MUSIC_ROOT."),
 )
 
 
@@ -208,6 +211,35 @@ def scrobble_status() -> dict:
     return scrobbler.status_report()
 
 
+# The LISTENING side against the real player (no MPD here - owner decision
+# 2026-12-19): star/scrobble/now-playing through Navidrome's Subsonic API as
+# the dedicated `hermes` account (navidrome.py's header; music.nix renders the
+# credentials into the glue's env). Queries resolve via search3 first, so an
+# id-free "artist - title" string is enough.
+@mcp_app.tool()
+def star_track(query: str, on: bool = True) -> dict:
+    """Star (love) or unstar a track on Navidrome by search query or song id.
+    {ok, starred, id, track} or a graceful {error}."""
+    return navidrome.star(query, on)
+
+
+@mcp_app.tool()
+def scrobble_track(query: str, minutes_ago: int | None = None,
+                   now_playing: bool = False) -> dict:
+    """Record a listen of a track (by query or song id) on Navidrome:
+    minutes_ago backdates it; now_playing=true sends the playing-now ping
+    instead of a finished submission. {ok, kind, track} or {error}."""
+    return navidrome.scrobble(query, minutes_ago, now_playing)
+
+
+@mcp_app.tool()
+def now_playing() -> dict:
+    """Who is streaming what on the server right now ({playing: [...]});
+    Navidrome records listens but does not LIST them over Subsonic - this is
+    the only live view."""
+    return navidrome.now_playing()
+
+
 _PLAYLIST_NAME = re.compile(r"[A-Za-z0-9 _-]{1,64}")
 
 
@@ -250,6 +282,11 @@ def create_playlist(name: str, tracks: list[str]) -> dict:
         fd, tmp = tempfile.mkstemp(dir=str(pl_dir), prefix=".tmp-",
                                    suffix=".m3u")
         try:
+            # mkstemp creates 0600 REGARDLESS of the umask (POSIX), and
+            # os.replace keeps that mode - the group then could not read the
+            # playlist (Navidrome EACCES on its mirror, measured 2026-12-20).
+            # The fleet share contract is 0664.
+            os.fchmod(fd, 0o664)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
             os.replace(tmp, target)
@@ -284,6 +321,9 @@ def create_playlist(name: str, tracks: list[str]) -> dict:
         fd, tmp = tempfile.mkstemp(dir=str(nav_dir), prefix=".tmp-",
                                    suffix=".m3u")
         try:
+            # Same mkstemp-0600 fix as above: this is the file Navidrome's
+            # scanner (a different uid, group-music reader) must open.
+            os.fchmod(fd, 0o664)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(nav_lines) + "\n")
             os.replace(tmp, config.within_root(nav_dir / f"{name}.m3u"))

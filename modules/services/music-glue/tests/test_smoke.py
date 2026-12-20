@@ -972,6 +972,13 @@ def test_scrobble_and_playlist_tools():
             assert "../Kb/U/Alpha.opus" in mlines
             assert not any(l == "Kb/U/Alpha.opus" for l in mlines)
             assert not list((root / "library" / "playlists").glob(".tmp-*"))
+            # GROUP-READABLE modes (owner incident 2026-12-20): tempfile.mkstemp
+            # creates 0600 regardless of the UMask=0002 unit setting (POSIX),
+            # and os.replace kept it - Navidrome (another uid) then EACCES'd
+            # every mirror. Both files must land 0664 WITHOUT any relabel pass.
+            import stat as _stat
+            assert _stat.S_IMODE((root / "playlists" / "Road Trip.m3u").stat().st_mode) == 0o664
+            assert _stat.S_IMODE(mirror.stat().st_mode) == 0o664
             # same-name create overwrites: one saved_playlists row
             with db_connect() as conn:
                 server.create_playlist("Road Trip", ["yt:abc"])
