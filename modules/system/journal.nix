@@ -12,8 +12,8 @@
 # Keys merge per-attribute, so a second module writing a DIFFERENT
 # settings.Journal key composes fine; writing the SAME key would hard-conflict
 # at eval, which is the desired loud failure.
-# Storage=auto stays explicit (persistent when /var/log/journal exists, which
-# nixpkgs ensures) so the cap in SystemMaxUse is the whole story.
+# Require persistent storage explicitly: on 2026-12-19 legion5's fresh /var/log
+# dataset lacked /var/log/journal, so Storage=auto lost both frozen boots.
 #
 # Off by default like every sibling here; each host that wants the cap flips it.
 {
@@ -94,7 +94,7 @@ in {
     services.journald.settings.Journal = {
       SystemMaxUse = cfg.maxUse;
       MaxRetentionSec = cfg.maxRetention;
-      Storage = "auto";
+      Storage = "persistent";
       Seal = lib.boolToString cfg.seal;
       # Compress stays at systemd's default (yes -> ZSTD, confirmed
       # COMPRESSED-ZSTD on hp's live headers 2026-12-17): already the best

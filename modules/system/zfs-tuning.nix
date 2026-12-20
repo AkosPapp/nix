@@ -22,9 +22,9 @@
 #
 # Two mechanisms, two jobs:
 # - the watermarks below are REACTIVE (yield fast once anything wants RAM back);
-# - zfs_arc_sys_free (arcHeadroom) is PROACTIVE: it keeps a standing free-RAM floor
-#   the ARC grows up to but never into, so the first byte a service needs is already
-#   there instead of waiting on a shrink. 1 GiB (owner call 2026-11-11; the 2 GiB
+# - zfs_arc_sys_free (arcHeadroom) is PROACTIVE: it targets a standing free-RAM
+#   reserve, reducing the need for direct reclaim. This is not a guaranteed floor
+#   during allocation bursts. 1 GiB (owner call 2026-11-11; the 2 GiB
 #   value it was set with measured 0 direct-reclaim stalls/15s on akos01 - 1 GiB
 #   leaves more of the slow-Ceph read cache warm with the watermarks still backing
 #   it up). This one is a zfs module
@@ -58,12 +58,10 @@ in {
       default = 1073741824; # 1 GiB
       defaultText = lib.literalExpression "1073741824 # 1 GiB";
       description = ''
-        Bytes of RAM the ARC must always leave free (zfs_arc_sys_free): the ARC keeps
-        shrinking while system free memory sits below this floor, so it is a standing
-        headroom cushion for services, not a cap on the cache itself - everything
-        above the floor is still fair game for ARC and regrows into it the moment a
-        cache miss wants it. null disables the floor and leaves the watermarks alone
-        to do the yielding.
+        Target free memory in bytes (zfs_arc_sys_free). ARC can use remaining RAM
+        for caching and yields under pressure. This is a reclaim target, not a hard
+        guarantee during bursts or a fixed ARC ceiling. null leaves the default
+        OpenZFS behavior in place.
       '';
     };
   };

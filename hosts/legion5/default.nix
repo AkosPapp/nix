@@ -51,19 +51,11 @@
 in {
   imports = [./hardware-configuration.nix];
 
-  MODULES.services.immich.machineLearning.enable = true;
-  # Prioritize the nvidia GPU worker (MODULES.hardware.nvidia.enable below) over hp's
-  # CPU-only worker, which otherwise always wins by sorting first alphabetically in the
-  # failover chain.
-  MODULES.services.immich.machineLearning.priority = 10;
-  # Inference runs on the 4060: MODULES.services.immich.machineLearning.acceleration defaults to
-  # "cuda" here off MODULES.hardware.accelerator. The earlier from-scratch magma/hwloc build that
-  # kept this on the CPU is gone - cache.nixos-cuda.org (MODULES.nix.substituters.cuda, enabled in
-  # profiles/global.nix) has the cudaSupport closure prebuilt, so the switch is a download.
-  # Bumped from the default of 1 to handle more than one request at a time. Each worker loads its
-  # own copy of the models into VRAM now, on top of whatever Ollama is holding - drop back to 1
-  # if the worker starts failing allocations.
-  services.immich.machine-learning.environment.MACHINE_LEARNING_WORKERS = lib.mkForce "2";
+  # Retired after two hard freezes (2026-12-19): ML worker crashes coincided with
+  # repeated NVIDIA platform-power errors. Removing CUDA inference load is a mitigation,
+  # not a proven driver fix. The server's local ML worker remains available.
+  MODULES.services.immich.machineLearning.enable = false;
+  services.immich.machine-learning.enable = false;
   MODULES.security.sops.enable = true;
 
   # The GPU worker: an RTX 4060 laptop card, 8 GiB, which also drives the desktop session. Ollama
@@ -476,5 +468,13 @@ in {
   # Footprint cuts (owner ask 2026-12-17): the 2.6G journal was the trigger;
   # 512M cap + daily store GC.
   MODULES.system.journal.enable = true;
+  # 2026-12-19: ARC grew from 4 to 20 GiB in a minute, stalling the desktop
+  # despite the fleet's 1 GiB reserve. Leave 6 GiB of breathing room without
+  # imposing a fixed cache ceiling.
+  MODULES.system.zfsTuning.arcHeadroom = 6 * 1024 * 1024 * 1024;
+  # Earlier EFI pstore records (Nov 30 and Dec 7) show NVIDIA modeset/resume
+  # and rm_acpi_notify oopses. Neither Dec 19 freeze left a crash record.
+  MODULES.system.lockupForensics.enable = true;
+  services.fwupd.enable = true;
   MODULES.nix.gc.enable = true;
 }

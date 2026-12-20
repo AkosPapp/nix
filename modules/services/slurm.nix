@@ -454,10 +454,9 @@ in {
       after = ["network.target"];
       sliceConfig =
         {
-          CPUAccounting = true;
           MemoryAccounting = true;
           IOAccounting = true;
-          PIDAccounting = true;
+          TasksAccounting = true;
         }
         // lib.filterAttrs (_: v: v != null) {
           TasksMax = cfg.jobSlice.tasks;
