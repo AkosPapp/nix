@@ -331,6 +331,10 @@
       # Owner ask 2026-11-13, RE-AFFIRMED 2026-11-30 after a brief raise to 16:
       # never more than FOUR outbound requests to futurelab at once - the upstream
       # admin's hard allowance ("im not allowed to use more"), not a tuning knob.
+      # RAISED TO 6 on 2026-12-20 by direct owner instruction (the allowance
+      # grew). The cap is per-CONNECTION and this connection carries exactly
+      # one model (seedModels above), so "maxConcurrent = 6" IS the per-model
+      # limit for futurelab/qwen3.8-flash-next.
       # The fleet-side cost of the cap is queueing, and it is real: omp sessions
       # stream 100k+ token contexts for 45-112s (genuine futurelab decode time),
       # so a fifth concurrent request waits (up to the 120s budget below) and can
@@ -351,7 +355,7 @@
       # is the vendored-bun runtime / #16612 family, concurrency neither causes
       # nor prevents it, so the queue runs at the admin's ceiling again and the
       # watchdog (v3) owns the wedge.
-      maxConcurrent = 4;
+      maxConcurrent = 6;
       # Waits the longest the management API allows (the zod schema rejects >120000
       # outright, measured 2026-11-13), so queued traffic survives a busy slot
       # rather than seeing an immediate 429/503. The /v1/batches API dispatches

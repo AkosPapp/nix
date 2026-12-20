@@ -29,7 +29,8 @@ class _Env:
     def __enter__(self):
         for k in ("MUSIC_ROOT", "MAX_LIBRARY_GB", "EMBEDDING_MODEL",
                   "EMBEDDINGS_BASE_URL", "LLM_BASE_URL", "EMBEDDINGS_API_KEY",
-                  "LLM_API_KEY", "LISTENBRAINZ_TOKEN"):
+                  "LLM_API_KEY", "LISTENBRAINZ_TOKEN",
+                  "NAVIDROME_OWNER_KEY", "NAVIDROME_OWNER_CLIENT"):
             self.old[k] = os.environ.get(k)
         os.environ["MUSIC_ROOT"] = str(self.root)
         os.environ.pop("LISTENBRAINZ_TOKEN", None)
@@ -427,46 +428,223 @@ def test_fetch_track_lyrics_failure_survives():
             lyr.fetch_lyrics, lyr.embed_track, lyr.embedding_model = olr, oe, oi
 
 
-def test_volume_seek_branching():
-    """volume(): no arg → get; value → set (clamped). seek(): abs seconds.
-    MPD down / mpc missing → graceful {ok: false} dict, no exception."""
-    import music_glue.mpdctl as m
-    cmds = []
+# ---------------------------------------------------------------- navidrome queue
+def _stub_owner(payloads):
+    """Patch navidrome._call_owner; return (calls, restore). payloads maps
+    endpoint -> dict returned for it (a callable gets the extra dict)."""
+    import music_glue.navidrome as nav
+    calls = []
+    old = nav._call_owner
 
-    class P:
-        returncode, stdout, stderr = 0, "volume: 42%", ""
+    def fake(endpoint, extra=None):
+        calls.append((endpoint, extra))
+        p = payloads.get(endpoint, {"ok": True, "data": {}})
+        return p(extra) if callable(p) else p
 
-    real_run, real_which = m.subprocess.run, m.shutil.which
-    m.shutil.which = lambda c: "/usr/bin/mpc"
-    m.subprocess.run = lambda cmd, **k: (cmds.append(cmd), P())[1]
+    nav._call_owner = fake
+    return calls, lambda: setattr(nav, "_call_owner", old)
+
+
+def _pq(entries, current=None, position=0, username="akos"):
+    """Canned getPlayQueue payload shaped like live 0.65 playQueue."""
+    q = {"username": username, "current": current, "position": position,
+         "changedBy": "dj-glue"}
+    if entries:
+        q["entry"] = entries
+    return {"ok": True, "data": {"playQueue": q}}
+
+
+def _qsong(i):
+    return {"id": f"song{i}", "title": f"T{i}", "artist": "A", "album": "Al"}
+
+
+def test_queue_save_params_repeated_ids():
+    """savePlayQueue rides REPEATED id= + current= + position= (ms) — the
+    0.65 handler reads p.Strings("id"); a songId= param is the bug the
+    contract forbids. Empty queue must refuse, not send a bare save."""
+    import music_glue.navidrome as nav
+    calls, restore = _stub_owner({"savePlayQueue": {"ok": True, "data": {}}})
     try:
-        r = m.volume()
-        assert cmds[-1] == ["/usr/bin/mpc", "volume"] and r["ok"]
-        m.volume(150)
-        assert cmds[-1] == ["/usr/bin/mpc", "volume", "100"]  # clamped
-        m.volume(-5)
-        assert cmds[-1] == ["/usr/bin/mpc", "volume", "0"]
-        m.seek(12.7)
-        assert cmds[-1] == ["/usr/bin/mpc", "seek", "12"]     # int seconds
-        # MPD down: nonzero exit → error dict
-        class Bad(P):
-            returncode, stderr = 2, "connection refused"
-        m.subprocess.run = lambda cmd, **k: (cmds.append(cmd), Bad())[1]
-        assert m.volume() == {"ok": False, "error": "connection refused"}
-        assert m.seek(5)["ok"] is False
+        nav.queue_save(["a", "b", "c"], "b", 12500)
+        ep, extra = calls[-1]
+        assert ep == "savePlayQueue"
+        assert extra["id"] == ["a", "b", "c"]          # list -> repeated id=
+        assert extra["current"] == "b"
+        assert extra["position"] == "12500"
+        assert "songId" not in extra and "current" in extra
+        nav.queue_save([], "x")                        # refused pre-flight
+        assert len(calls) == 1 and calls[-1][0] == "savePlayQueue"
+        r = nav.queue_save([], "x")
+        assert "error" in r
     finally:
-        m.subprocess.run, m.shutil.which = real_run, real_which
-    # mpc absent entirely
-    m.shutil.which = lambda c: None
+        restore()
+    # and the list really serialises as repeated params through httpx
+    import httpx
+    url = httpx.URL("http://x/rest/savePlayQueue.view",
+                    params=nav._save_queue_params(["a", "b"], "b", 500))
+    q = url.query.decode()
+    assert q.count("id=") == 2 and "current=b" in q and "position=500" in q
+    # missing key → honest error, never a crash
+    old_key = os.environ.pop("NAVIDROME_OWNER_KEY", None)
     try:
-        assert m.volume() == {"ok": False, "error": "mpc not found on PATH"}
+        assert "NAVIDROME_OWNER_KEY" in nav._call_owner("getPlayQueue")["error"]
     finally:
-        m.shutil.which = real_which
-    # exposed as MCP tools too (skipped when the SDK is absent)
+        if old_key is not None:
+            os.environ["NAVIDROME_OWNER_KEY"] = old_key
+
+
+def test_queue_skip_advances_current():
+    """skip(2) on [s1..s4] with current s2 → save same order, current s4,
+    position 0. skip past the end clamps. Empty queue errors."""
+    import music_glue.navidrome as nav
+    payloads = {
+        "getPlayQueue": _pq([_qsong(1), _qsong(2), _qsong(3), _qsong(4)],
+                            current="song2", position=9000),
+        "getNowPlaying": {"ok": True, "data": {"nowPlaying": {"entry": []}}},
+        "savePlayQueue": {"ok": True, "data": {}},
+    }
+    calls, restore = _stub_owner(payloads)
+    try:
+        r = nav.queue_skip(2)
+        assert r["ok"] and r["current_id"] == "song4"
+        ep, extra = [c for c in calls if c[0] == "savePlayQueue"][-1]
+        assert extra["id"] == ["song1", "song2", "song3", "song4"]
+        assert extra["current"] == "song4" and extra["position"] == "0"
+        nav.queue_skip(99)                             # clamps to last
+        _, extra = [c for c in calls if c[0] == "savePlayQueue"][-1]
+        assert extra["current"] == "song4"
+        nav.queue_skip(-1)                             # back: song2->? from song2? base was song2 -> song1
+        _, extra = [c for c in calls if c[0] == "savePlayQueue"][-1]
+        assert extra["current"] == "song1"
+    finally:
+        restore()
+    calls, restore = _stub_owner({
+        "getPlayQueue": _pq([]),
+        "getNowPlaying": {"ok": True, "data": {}},
+    })
+    try:
+        assert "empty" in nav.queue_skip()["error"]
+    finally:
+        restore()
+
+
+def test_queue_state_merges_now_playing():
+    """queue_state: order/current from getPlayQueue, live state/positionMs/
+    player merged from getNowPlaying (0.62+ playbackReport fields); absent
+    entry key (empty queue) → queue [] not a crash."""
+    import music_glue.navidrome as nav
+    np = {"ok": True, "data": {"nowPlaying": {"entry": [
+        {"id": "song2", "state": "playing", "positionMs": 4321,
+         "playerName": "Sculpt", "username": "akos"}]}}}
+    calls, restore = _stub_owner({
+        "getPlayQueue": _pq([_qsong(1), _qsong(2)], current="song2",
+                            position=1000),
+        "getNowPlaying": np,
+    })
+    try:
+        st = nav.queue_state()
+        assert st["ok"] and st["username"] == "akos"
+        assert st["current_id"] == "song2"
+        assert st["position_ms"] == 4321          # nowPlaying wins over queue
+        assert st["state"] == "playing" and st["player"] == "Sculpt"
+        assert [t["id"] for t in st["queue"]] == ["song1", "song2"]
+    finally:
+        restore()
+    calls, restore = _stub_owner({
+        "getPlayQueue": _pq([]),
+        "getNowPlaying": {"ok": True, "data": {}},
+    })
+    try:
+        st = nav.queue_state()
+        assert st["ok"] and st["queue"] == [] and st["state"] is None
+    finally:
+        restore()
+
+
+def test_queue_next_insert_and_shuffle_honesty():
+    """next(id): insert after current, make current, dedupe if already there.
+    shuffle: 0.65 playQueue has no flag → on=True reshuffles only the tail
+    (current stays), on=False errors honestly instead of lying."""
+    import music_glue.navidrome as nav
+    payloads = {
+        "getPlayQueue": _pq([_qsong(1), _qsong(2), _qsong(3)], current="song1"),
+        "getNowPlaying": {"ok": True, "data": {}},
+        "savePlayQueue": {"ok": True, "data": {}},
+    }
+    calls, restore = _stub_owner(payloads)
+    try:
+        r = nav.queue_next("songX")
+        assert r["ok"] and r["index"] == 1
+        _, extra = [c for c in calls if c[0] == "savePlayQueue"][-1]
+        assert extra["id"] == ["song1", "songX", "song2", "song3"]
+        assert extra["current"] == "songX"
+        r = nav.queue_next("song3")                # already queued: MOVED
+        _, extra = [c for c in calls if c[0] == "savePlayQueue"][-1]
+        assert extra["id"].count("song3") == 1
+        assert extra["id"][:2] == ["song1", "song3"]
+        r = nav.queue_shuffle(False)
+        assert "no shuffle" in r["error"]          # honest refusal
+        r = nav.queue_shuffle(True)
+        assert r["ok"]
+        _, extra = [c for c in calls if c[0] == "savePlayQueue"][-1]
+        assert extra["id"][0] == "song1"           # current untouched
+        assert sorted(extra["id"][1:]) == ["song2", "song3"]
+    finally:
+        restore()
+
+
+def test_queue_tools_glue_ref_resolution():
+    """MCP surface: queue_* exposed; the dead MPD volume/seek tools are GONE.
+    queue_set resolves glue refs (canonical id, artist|title, numeric id,
+    raw 20+ navidrome id) through state.db + search3, refuses a search3 hit
+    whose title differs, and reports unmatched refs per-entry."""
     with _env():
+        from music_glue import db, navidrome
         server = _import_server()
-        assert any(t.name in ("volume", "seek")
-                   for t in __import__("asyncio").run(server.mcp_app.list_tools()))
+        names = {t.name for t in
+                 __import__("asyncio").run(server.mcp_app.list_tools())}
+        assert {"queue_state", "queue_set", "queue_skip", "queue_next",
+                "queue_seek", "queue_shuffle"} <= names
+        assert not ({"volume", "seek"} & names)
+        with db_connect() as conn:
+            t1 = db.insert_track(conn, source="youtube", canonical_id="yt:abc",
+                                 url="u", title="Alpha", artist="Kb", album="U",
+                                 duration=264.7, path="Kb/U/Alpha.opus",
+                                 fmt="opus", nbytes=1)
+            db.insert_track(conn, source="spotify", canonical_id="sp:def",
+                            url="u", title="Beta", artist="Kb", album=None,
+                            duration=None, path="Kb/Singles/Beta.opus",
+                            fmt="opus", nbytes=1)
+        RAW = "01234567890123456789"           # 20 chars: raw song id
+        saved = []
+        os.environ["NAVIDROME_OWNER_KEY"] = "nds_test"
+        oq, of = navidrome.queue_set, navidrome.find_song
+        navidrome.find_song = lambda q: {
+            "ok": True, "id": "nav-" + q.split()[1].lower(),
+            "artist": q.split()[0], "title": q.split()[1]}
+        navidrome.queue_set = lambda ids, cur=None, ms=0: (
+            saved.append((list(ids), cur, ms)) or {"ok": True})
+        try:
+            r = server.queue_set(["yt:abc", "kb|beta", RAW])
+            assert r["ok"] and r["size"] == 3
+            ids, cur, ms = saved[-1]
+            assert ids == ["nav-alpha", "nav-beta", RAW]
+            assert cur == "nav-alpha" and ms == 0
+            r = server.queue_set(["nope"], current_ref="yt:abc")
+            assert "error" in r and r["failed"][0]["ref"] == "nope"
+            r = server.queue_set(["yt:abc", str(t1)])  # numeric id form
+            assert saved[-1][0] == ["nav-alpha", "nav-alpha"]
+            r = server.queue_set(["yt:abc"], current_ref="kb|beta")
+            assert "current_ref" in r["error"]         # not among the queue
+            # title mismatch: search3 returned a DIFFERENT song → refuse
+            navidrome.find_song = lambda q: {"ok": True, "id": "nav-x",
+                                             "artist": "X", "title": "Moonlight"}
+            r = server.queue_set(["yt:abc"])
+            assert r["failed"][0]["reason"].endswith("not the same song")
+            r = server.queue_next("kb|beta")           # resolution in next too
+            assert r["failed"][0]["reason"].endswith("not the same song")
+        finally:
+            navidrome.queue_set, navidrome.find_song = oq, of
 
 
 # ---------------------------------------------------------------- embeddings

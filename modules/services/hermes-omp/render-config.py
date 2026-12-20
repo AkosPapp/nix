@@ -28,6 +28,7 @@ first day of this module):
      memory, not the same memories; nothing shared or synced).
 """
 
+import os
 import sys
 
 import yaml
@@ -35,6 +36,9 @@ import yaml
 
 def main() -> None:
     models_src, config_src, out_models, out_config, gateway_base, embed_model = sys.argv[1:7]
+    # Optional: a directory of hermes-owned per-provider key files (written by
+    # the refresh unit). A provider with a file here gets the `!cat` spelling.
+    keys_dir = sys.argv[8] if len(sys.argv) > 8 else ""
 
     with open(models_src) as f:
         models = yaml.safe_load(f) or {}
@@ -43,9 +47,21 @@ def main() -> None:
         if not isinstance(provider, dict):
             continue
         # The shared catalogue's apiKey is a `!cat <sops mount>` command value;
-        # the hermes uid cannot read root/secretOwner-only sops mounts, so point
-        # it back at the env-name spelling its 0600 keys.env supplies.
-        provider["apiKey"] = f"OMPI_{pname.upper()}_API_KEY"
+        # the hermes uid cannot read root/secretOwner-only sops mounts. Point it
+        # at the hermes-owned copy in keys_dir when one exists: an ENV name
+        # (OMPI_<PNAME>_API_KEY) breaks every restored session, because
+        # herdr-core's agent restore replays the resolved argv (bun cli.js
+        # --restore) and bypasses the profile wrapper that sources keys.env -
+        # the key resolves empty and the gateway answers
+        # `401 Invalid API key (type=AUTH_002)` (owner report 2026-12-20; root's
+        # catalogue got exactly this fix on 2026-12-16). No file = keep the env
+        # name (keyless local providers, and interactive sessions still get
+        # keys.env from the wrapper).
+        key_file = os.path.join(keys_dir, pname) if keys_dir else ""
+        if key_file and os.path.isfile(key_file):
+            provider["apiKey"] = f"!cat {key_file}"
+        else:
+            provider["apiKey"] = f"OMPI_{pname.upper()}_API_KEY"
     omniroute = providers.get("omniroute")
     if isinstance(omniroute, dict):
         omniroute["baseUrl"] = gateway_base

@@ -1,9 +1,11 @@
 """music-glue MCP server (stdio, or streamable-HTTP over Tailscale).
 
 Run with:  python -m music_glue.server   (transport from GLUE_TRANSPORT, below)
-Tools (15): search_tracks, fetch_track, fetch_spotify, fetch_radio, recommend,
+Tools (22): search_tracks, fetch_track, fetch_spotify, fetch_radio, recommend,
 record_feedback, note_taste, taste_profile, library_status, search_lyrics,
-index_library, volume, seek, scrobble_status, create_playlist.
+index_library, scrobble_status, create_playlist, plus the Navidrome listening
+side (star_track, scrobble_track, now_playing) and DJ queue control
+(queue_state, queue_set, queue_skip, queue_next, queue_seek, queue_shuffle).
 """
 from __future__ import annotations
 
@@ -33,10 +35,18 @@ mcp_app = FastMCP(
         "feedback (record_feedback), taste notes (note_taste) and taste "
         "profile (taste_profile), library stats (library_status), "
         "lyrics-based semantic search (search_lyrics) and corpus backfill "
-        "(index_library), plus playback volume (volume) and seek (seek) — "
-        "the MPD MCP server may lack those — and the LISTENING side on "
-        "Navidrome itself: star_track, scrobble_track (finished listen or "
-        "now-playing ping) and now_playing, as the dedicated hermes account. "
+        "(index_library); the LISTENING side on Navidrome itself: star_track, "
+        "scrobble_track (finished listen or now-playing ping) and "
+        "now_playing, as the dedicated hermes account; and DJ QUEUE CONTROL "
+        "on the owner's session (API key): queue_state, queue_set, "
+        "queue_skip, queue_next, queue_seek, queue_shuffle — these edit the "
+        "SERVER-side play queue (savePlayQueue), honored by OpenSubsonic "
+        "clients that poll getPlayQueue/indexBasedQueue (Sculpt on iOS, "
+        "Feishin), NOT by the navidrome web player, whose queue lives in "
+        "browser localStorage (upstream navidrome #6394). There is no "
+        "volume/seek playback control: MPD server-side playback is dead and "
+        "navidrome 0.65 has no Subsonic jukebox endpoint — the queue is all "
+        "the remote control there is. "
         "All state lives under $MUSIC_ROOT."),
 )
 
@@ -189,21 +199,6 @@ def index_library(limit: int = 20) -> dict:
 
 
 @mcp_app.tool()
-def volume(value: int | None = None) -> dict:
-    """Get the current MPD volume (no value) or set it (0-100, clamped).
-    Returns {ok, output} on success, {ok: false, error} when MPD/mpc is
-    unavailable — never an exception."""
-    return mpdctl.volume(value)
-
-
-@mcp_app.tool()
-def seek(seconds: float) -> dict:
-    """Seek to an absolute position (seconds) in the currently playing song.
-    Returns {ok, output} or a graceful {ok: false, error}."""
-    return mpdctl.seek(seconds)
-
-
-@mcp_app.tool()
 def scrobble_status() -> dict:
     """ListenBrainz scrobbler health: {configured (token set), recent (last
     10 scrobbles with title/artist/listened_at/status), pending_errors}.
@@ -338,6 +333,141 @@ def create_playlist(name: str, tracks: list[str]) -> dict:
     mpdctl.update_wait()
     return {"ok": True, "path": rel, "added": len(added), "missing": missing,
             "mirror": mirror}
+
+
+# ------------------------------------------------------------ DJ queue tools
+# These edit the OWNER's SERVER-SIDE play queue through Navidrome's
+# savePlayQueue, authenticated with the owner's revocable player API key
+# (NAVIDROME_OWNER_KEY; navidrome.py's header). Honored by OpenSubsonic
+# clients that poll getPlayQueue / indexBasedQueue (Sculpt on iOS, Feishin);
+# NOT by the navidrome web player, which keeps its queue in localStorage
+# (upstream navidrome discussion #6394). Refs are glue-local (numeric library
+# id, canonical id, "artist|title", or a library-relative path) resolved
+# through state.db, then mapped to a navidrome song id via search3 with a
+# title confirmation — free-text search alone is lossy (the round-2 star bug
+# proved it), so an unresolved ref fails that entry instead of guessing.
+def _nav_id_for_row(row) -> dict:
+    """Local tracks row -> {ok, id} via search3, refusing a best match whose
+    title differs (the search hit must actually be the same song)."""
+    hit = navidrome.find_song(f"{row['artist']} {row['title']}".strip())
+    if not hit.get("ok"):
+        return hit
+    want = (row["title"] or "").strip().casefold()
+    got = (hit.get("title") or "").strip().casefold()
+    if got != want:
+        return {"error": f"navidrome matched {hit.get('artist')} - "
+                         f"{hit.get('title')} for {row['artist']} - "
+                         f"{row['title']}, not the same song"}
+    return hit
+
+
+def _resolve_track_refs(refs: list) -> dict:
+    """Ordered glue refs -> navidrome song ids.
+    {ok, ids} or {"error", "failed": [{"ref", "reason"}...]} (fail-soft, the
+    caller sees exactly which refs died). A 20+ char ref that misses the
+    local db passes through as a raw navidrome song id, mirroring the
+    star/scrobble heuristic."""
+    ids, failed = [], []
+    with db.connect() as conn:
+        for ref in refs or []:
+            ref = str(ref).strip()
+            row = conn.execute(
+                "SELECT * FROM tracks WHERE canonical_id = ?"
+                " OR lower(artist)||'|'||lower(title) = ? OR path = ?",
+                (ref, ref.lower(), ref)).fetchone()
+            if row is None and ref.isdigit():
+                row = conn.execute("SELECT * FROM tracks WHERE id = ?",
+                                   (int(ref),)).fetchone()
+            if row is not None:
+                hit = _nav_id_for_row(row)
+                if hit.get("ok"):
+                    ids.append(hit["id"])
+                else:
+                    failed.append({"ref": ref, "reason": hit.get("error")})
+            elif len(ref) >= 20:
+                ids.append(ref)
+            else:
+                failed.append({"ref": ref, "reason": "not in local library"})
+    if failed:
+        return {"error": "unresolved track refs", "failed": failed}
+    if not ids:
+        return {"error": "no track refs given"}
+    return {"ok": True, "ids": ids}
+
+
+@mcp_app.tool()
+def queue_state() -> dict:
+    """The owner's live server-side play queue: {ok, username, current_id,
+    position_ms, state, player, queue: [{id, title, artist, album}...]}.
+    state/player/positionMs come from getNowPlaying (0.62+ playbackReport).
+    {error} when the backend or NAVIDROME_OWNER_KEY is unavailable."""
+    return navidrome.queue_state()
+
+
+@mcp_app.tool()
+def queue_set(track_refs: list[str], current_ref: str | None = None,
+              position_s: float | None = None) -> dict:
+    """REPLACE the owner's server-side play queue with these tracks, in this
+    order. Refs are glue-local (library id, canonical id like 'yt:ID',
+    'artist|title', or a library path); current_ref (default: first track)
+    must be among them; position_s seeks within it. Edits the SERVER queue:
+    honored by OpenSubsonic clients that poll getPlayQueue/indexBasedQueue
+    (Sculpt, Feishin), NOT the navidrome web player (localStorage queue,
+    upstream #6394)."""
+    r = _resolve_track_refs(track_refs)
+    if not r.get("ok"):
+        return r
+    ids = r["ids"]
+    current_id = ids[0]
+    if current_ref:
+        rc = _resolve_track_refs([current_ref])
+        if not rc.get("ok"):
+            return rc
+        current_id = rc["ids"][0]
+        if current_id not in ids:
+            return {"error": "current_ref must be one of track_refs"}
+    ms = max(0, int(float(position_s) * 1000)) if position_s is not None else 0
+    out = navidrome.queue_set(ids, current_id, ms)
+    if out.get("ok"):
+        out["size"] = len(ids)
+    return out
+
+
+@mcp_app.tool()
+def queue_skip(n: int = 1) -> dict:
+    """Skip n tracks forward (negative = back) in the owner's server queue,
+    resetting position to 0; the order is preserved. Same client caveats as
+    queue_set (works for queue-polling OpenSubsonic clients, not the web
+    player)."""
+    return navidrome.queue_skip(n)
+
+
+@mcp_app.tool()
+def queue_next(track_ref: str) -> dict:
+    """Play track_ref next: insert it right after the current song in the
+    owner's server queue and make it current (moved if already queued).
+    Glue-local refs like queue_set; same client caveats."""
+    r = _resolve_track_refs([track_ref])
+    if not r.get("ok"):
+        return r
+    return navidrome.queue_next(r["ids"][0])
+
+
+@mcp_app.tool()
+def queue_seek(position_s: float) -> dict:
+    """Set the owner's server queue resume position (seconds from the start
+    of the current song). Honored by queue-polling OpenSubsonic clients; not
+    the navidrome web player — there is no real server-side seek on 0.65."""
+    return navidrome.queue_seek(position_s)
+
+
+@mcp_app.tool()
+def queue_shuffle(on: bool = True) -> dict:
+    """Shuffle the owner's server queue. Navidrome 0.65's playQueue has no
+    shuffle FLAG, so on=True reshuffles everything after the current track
+    and on=False honestly errors (order cannot be remembered across
+    stateless calls — use queue_set to restore it)."""
+    return navidrome.queue_shuffle(on)
 
 
 def main() -> None:

@@ -121,6 +121,27 @@
     chmod 0600 ${ompHome}/keys.env.tmp
     mv -f ${ompHome}/keys.env.tmp ${ompHome}/keys.env
 
+    # --- keys/<provider> (0600 hermes): the RESTORE-proof spelling -----------
+    # herdr-core's agent restore replays the resolved argv (bun cli.js
+    # --restore) and BYPASSES this profile's wrapper, so an env-name apiKey
+    # resolves EMPTY in restored sessions and the gateway answers
+    # `401 Invalid API key (type=AUTH_002)` (owner report 2026-12-20; root's
+    # catalogue got exactly this fix on 2026-12-16 - omp.nix's header). The
+    # hermes uid cannot read root's /run/secrets mounts, so the `!cat` targets
+    # are per-provider copies owned by hermes itself; keys.env stays for
+    # interactive sessions and the mnemopi env name.
+    install -d -m 0700 -o ${hermes.user} -g ${hermes.group} ${ompHome}/keys
+    write_key() {
+      [ -n "$2" ] || return 0
+      printf "%s" "$2" > ${ompHome}/keys/$1.tmp
+      chown ${hermes.user}:${hermes.group} ${ompHome}/keys/$1.tmp
+      chmod 0600 ${ompHome}/keys/$1.tmp
+      mv -f ${ompHome}/keys/$1.tmp ${ompHome}/keys/$1
+    }
+    [ -n "$key_line" ] && write_key omniroute "''${key_line#OMNIROUTE_API_KEY=}"
+    [ -n "$futlab_line" ] && write_key futurelab "''${futlab_line#FUTURELAB_API_KEY=}"
+    true
+
     # --- mcp.json: Hermes' LIVE config.yaml, translated to omp's dialect ------
     # Placeholder credentials resolve from the sops mounts root reads here (the
     # env vars carry the paths; absent = this host has no such feed).
@@ -219,7 +240,7 @@
       if config.MODULES.services.searx.enable or false
       then "http://127.0.0.1:${toString config.PORTS.searx}"
       else ""
-    )}
+    )} ${ompHome}/keys
     chown ${hermes.user}:${hermes.group} ${ompHome}/models.yml.tmp ${ompHome}/config.yml.tmp
     chmod 0644 ${ompHome}/models.yml.tmp ${ompHome}/config.yml.tmp
     mv -f ${ompHome}/models.yml.tmp ${ompHome}/models.yml

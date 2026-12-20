@@ -27,6 +27,29 @@
     exec ${hermes.package.passthru.hermesVenv}/bin/python3 ${./hermes-agent/strip_legacy_webapp.py} "$@"
   '';
 
+  # Restarts the service user's RUNNING user manager when it lacks any of the
+  # deliberate userExtraGroups - full rationale at the activation site below.
+  healUserManagerGroups = pkgs.writeShellScript "hermes-heal-user-manager" ''
+    set -u
+    systemctl=${pkgs.systemd}/bin/systemctl
+    uid=$(${pkgs.coreutils}/bin/id -u ${hermes.user} 2>/dev/null) || exit 0
+    unit="user@$uid.service"
+    "$systemctl" is-active --quiet "$unit" || exit 0
+    mgr=$("$systemctl" show -p MainPID --value "$unit")
+    [ "$mgr" != "0" ] || exit 0
+    # The manager's OWN supplementary gids (what every transient unit inherits).
+    have=$(${pkgs.coreutils}/bin/tr "\0" " " < /proc/$mgr/status | ${pkgs.gnused}/bin/sed -n "s/^Groups:[[:space:]]*//p")
+    for g in ${lib.escapeShellArgs cfg.userExtraGroups}; do
+      gid=$(${pkgs.gawk}/bin/awk -F: -v g="$g" '$1 == g {print $3}' /etc/group)
+      [ -n "$gid" ] || continue
+      case " $have " in
+        *" $gid "*) ;;
+        *) echo "hermes-agent: user@$uid lacks group $g ($gid) - restarting the manager"
+           "$systemctl" restart "$unit"; exit 0 ;;
+      esac
+    done
+  '';
+
   # The sandbox the Hermes units run in (gateway + the matrix reader's twin shape); the
   # uid and HERMES_HOME are shared, so the egress filter below covers every one of them.
   # 2026-12-19: the deprecated dashboard backend unit (hermes-backend) is gone fleet-wide -
@@ -773,6 +796,23 @@ in {
         [ ! -f ${hermesHome}/config.yaml ] || ${stripLegacyWebapp}/bin/hermes-webapp-strip-legacy ${hermesHome}/config.yaml || true
       '');
 
+    # A RUNNING user manager keeps the credentials it was started with: NixOS
+    # activation rewrites /etc/passwd but never restarts user@<uid>, so every
+    # hc-* transient unit spawned afterwards (herdr's terminal panes - they
+    # take groups from the manager, not from the units) keeps the STALE group
+    # set (measured 2026-12-20: user@971 alive since Dec 14, terminals stuck
+    # at groups=hermes after music joined the account; state.db writes died
+    # "readonly database"). Heal it: if the live manager is missing any
+    # userExtraGroups gid, restart the manager. Cost: herdr hold panes die on
+    # the switch that changes these groups - correct, since the alternative is
+    # silently broken agent terminals forever.
+    system.activationScripts.hermes-user-manager-groups =
+      mkIf
+      (cfg.enable && cfg.userExtraGroups != [])
+      (lib.stringAfter ["users"] ''
+        ${healUserManagerGroups} || true
+      '');
+
     # Service-graph doctrine: no new edge. Tailnet clients dial Traefik's 443
     # (builtin https-tailnet edge); Traefik's proxy hop is loopback, exempt
     # from the iifname-gated chains, and the listener never dials out.
@@ -929,6 +969,19 @@ in {
         Type = "oneshot";
         ExecStart = "${pkgs.coreutils}/bin/mkdir -p ${hermes.stateDir}/notes";
       };
+      # THE DEFAULT DEPENDENCIES ARE A BOOT KILLER HERE (measured on hp
+      # 2026-12-20): mount units default-order Before=local-fs.target, but a
+      # plain service defaults to After=sysinit.target basic.target - and
+      # sysinit runs AFTER local-fs. The resulting cycle
+      # (mount -> mountpoint -> sysinit -> ... -> local-fs -> mount) makes
+      # systemd DELETE an arbitrary job from the boot transaction to break it:
+      # this boot it deleted docker.socket, so dockerd never started and
+      # omniroute crash-looped "docker API ... no such file or directory"
+      # (bad gateway on omniroute.hp) until docker was started by hand.
+      # DefaultDependencies=no leaves exactly the wantedBy+Before edges above:
+      # the helper joins only the mount's transaction (nixpkgs' own pattern
+      # for bind-mount mountpoint units).
+      unitConfig.DefaultDependencies = "no";
       wantedBy = [notesViewMountUnit];
       before = [notesViewMountUnit];
     };

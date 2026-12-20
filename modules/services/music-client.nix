@@ -50,6 +50,24 @@
   ostuiWrapper = pkgs.writeShellScriptBin "music" ''
     exec ${pkgs.ostui}/bin/ostui --mpris --config ${cfg.configPath} "$@"
   '';
+
+  # Feishin launcher: the package's own electron wrapper, shadowed by one that
+  # first sources the sops-rendered env file (SERVER_* + FEISHIN_USER/PASSWORD
+  # - the preload reads exactly these, src/preload/local-settings.ts). A
+  # missing file just means "launch unseeded" (a fresh switch before first
+  # activation must not brick the launcher).
+  feishinSeeded = pkgs.writeShellScriptBin "feishin" ''
+    ENV_FILE="/home/${cfg.desktopUser}/.config/feishin/config.env"
+    [ -r "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
+    # --password-store=basic: without a Secret Service (gnome-keyring/kwallet)
+    # on the session bus, Electron's safeStorage reports UNAVAILABLE and
+    # Feishin's passwordSet silently refuses to save (settings/index.ts
+    # password-set -> "encryption unavailable"), so every token expiry would
+    # mean retyping. The basic store still saves (Chromium "peanuts"
+    # obfuscation, not real crypto) - acceptable BECAUSE the stored secret is
+    # the revocable DJ API key, not the owner's login password.
+    exec ${pkgs.feishin}/bin/feishin --password-store=basic "$@"
+  '';
 in {
   options.MODULES.services.music.client = {
     enable = mkEnableOption ''
@@ -120,6 +138,46 @@ in {
       default = "music";
       description = "Name of the detached tmux session hosting the player.";
     };
+
+    feishin.enable = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        The Feishin desktop client (owner ask 2026-12-20) beside the TUI: the
+        Electron app installed with the SERVER_LOCK env trio pinned to this
+        fleet's Navidrome - the server form opens pre-filled (URL + type +
+        name) and not editable; user + key paste happens exactly once
+        (`feishin-login` prints both), every later start is automatic. MPRIS
+        needs nothing:
+        the Linux build registers org.mpris.MediaPlayer2.Feishin
+        unconditionally (src/main/features/linux/mpris.ts), which is what folds
+        it into the noctalia media widget next to the ostui DJ.
+      '';
+    };
+
+    feishin.username = mkOption {
+      type = types.str;
+      default = "akos";
+      description = ''
+        The Navidrome account the seeded login uses - the OWNER's own account,
+        not the ostui bot: Feishin is the human's player, and its server-queue
+        edits (the same queue the DJ manages) belong to the account that plays
+        them.
+      '';
+    };
+
+    feishin.passwordSecret = mkOption {
+      type = types.str;
+      default = "music/dj_api_key";
+      description = ''
+        sops key holding the password field for the seeded login. Default is
+        the owner's revocable Navidrome API KEY (nds_...), not the login
+        password: 0.65 accepts a player key in the Subsonic p= param for its
+        own user (authenticate -> playerFromPasswordKey; verified live
+        2026-12-20), so losing the laptop never loses the password the phone
+        types, and revoking in Settings kills Feishin alone.
+      '';
+    };
   };
 
   config = mkIf cfg.enable {
@@ -134,21 +192,58 @@ in {
       }
     ];
 
-    environment.systemPackages = [
-      pkgs.playerctl
-      ostuiWrapper
-      # The launcher story (fuzzel / noctalia's launcher list $XDG data dirs):
-      # "music" opens a kitty running the TUI. The PLAYER itself needs no
-      # launch at all (dj unit below) - this is for actually driving the TUI.
+    environment.systemPackages =
+      [
+        pkgs.playerctl
+        ostuiWrapper
+        # The launcher story (fuzzel / noctalia's launcher list $XDG data dirs):
+        # "music" opens a kitty running the TUI. The PLAYER itself needs no
+        # launch at all (dj unit below) - this is for actually driving the TUI.
+        (pkgs.makeDesktopItem {
+          name = "navidrome-music";
+          desktopName = "Music (Navidrome)";
+          genericName = "Fleet music player";
+          comment = "ostui TUI against the fleet Navidrome";
+          exec = "${pkgs.kitty}/bin/kitty --title music -e ${ostuiWrapper}/bin/music";
+          icon = "audio-x-generic";
+          categories = ["AudioVideo" "TerminalEmulator"];
+          terminal = false;
+        })
+      ]
+      ++ lib.optionals cfg.feishin.enable [
+        feishinSeeded
+        # One-time-setup convenience: prints exactly what the pre-filled form
+        # still wants (username + the revocable key), readable only by the
+        # desktop user (the file it reads is 0400 owned by them).
+      (pkgs.writeShellScriptBin "feishin-login" ''
+        ENV_FILE="/home/${cfg.desktopUser}/.config/feishin/config.env"
+        if [ ! -r "$ENV_FILE" ]; then
+          echo "not rendered yet (switch needed?)" >&2
+          exit 1
+        fi
+        set -a
+        . "$ENV_FILE"
+        set +a
+        echo "user:     $FEISHIN_USER"
+        echo "password: $FEISHIN_PASSWORD"
+      '')
+      # Same shape as the navidrome-music entry above: a bare makeDesktopItem
+      # in the profile feeds $XDG_DATA_DIRS/applications. The package's OWN
+      # entry is not installed (raw package not in the profile), so this is
+      # the one Feishin any launcher sees - and it always carries the seed
+      # wrapper.
       (pkgs.makeDesktopItem {
-        name = "navidrome-music";
-        desktopName = "Music (Navidrome)";
-        genericName = "Fleet music player";
-        comment = "ostui TUI against the fleet Navidrome";
-        exec = "${pkgs.kitty}/bin/kitty --title music -e ${ostuiWrapper}/bin/music";
-        icon = "audio-x-generic";
-        categories = ["AudioVideo" "TerminalEmulator"];
-        terminal = false;
+        name = "feishin";
+        desktopName = "Feishin";
+        genericName = "Navidrome desktop client";
+        comment = "Fleet Navidrome, server-locked";
+        exec = "${feishinSeeded}/bin/feishin %u";
+        # Absolute icon path: the package is not in a profile, so its hicolor
+        # index is not in XDG_DATA_DIRS for a name lookup.
+        icon = "${pkgs.feishin}/share/icons/hicolor/512x512/apps/feishin.png";
+        categories = ["AudioVideo" "Audio" "Player" "Music"];
+        mimeTypes = ["x-scheme-handler/feishin"];
+        startupNotify = true;
       })
     ];
 
@@ -237,6 +332,62 @@ in {
         host = '${cfg.serverUrl}'
         scrobble = true
       '';
+    };
+
+    # Feishin (owner ask 2026-12-20): the desktop Electron client, wired in via
+    # the ONLY seed channel upstream gives the desktop build - process env read
+    # by the preload (src/preload/local-settings.ts: SERVER_URL / SERVER_TYPE /
+    # SERVER_NAME / SERVER_LOCK), which the Add-server form consumes verbatim
+    # (add-server-form.tsx reads localSettings.env.*, never localStorage): it
+    # opens with this fleet's navidrome URL/type/name ALREADY FILLED and
+    # SERVER_LOCK hides the fields, so setup is pasting user + key ONCE
+    # (`feishin-login` prints them) and ticking "remember password" - the
+    # credential then persists renderer-side and later starts go straight to
+    # the library. There is no declarative login submit upstream: the zustand
+    # state lives in the renderer's leveldb and the saved password is Chromium
+    # safeStorage ciphertext, neither seedable from nix (measured 2026-12-20).
+    # FEISHIN_USER/FEISHIN_PASSWORD are NOT app env (no such upstream name) -
+    # they ride in the same file purely so `feishin-login` can hand the owner
+    # the two values to paste.
+    #
+    # The secret is the OWNER's revocable navidrome API key (music/dj_api_key,
+    # the same key the DJ glue queues with), NOT the login password: Feishin's
+    # password field goes into the Subsonic p= param and 0.65 accepts an nds_-
+    # key there for its own user (authenticate -> playerFromPasswordKey,
+    # verified live 2026-12-20). Revoking in Settings kills Feishin without
+    # touching the password the phone still types.
+    #
+    # Noctalia integration needs NO config: the Linux build registers
+    # org.mpris.MediaPlayer2.Feishin unconditionally
+    # (src/main/features/linux/mpris.ts - the mediaSession store toggle is
+    # explicitly for NON-Linux: "we are using mpris instead", src/main/index.ts
+    # ~923), so the noctalia media widget shows and controls Feishin the
+    # moment it plays; the ostui DJ unit idles whenever Feishin is the active
+    # player (mpv pauses per-user on the owner's own queue anyway).
+    # The raw package is deliberately NOT in systemPackages: its bin/feishin
+    # would collide with the wrapper (PATH order = coin flip).
+
+    # Rendered per-user 0400: the wrapper sources it at every start, so a key
+    # rotation is a `sops edit` + switch, no $HOME surgery.
+    sops.templates."feishin.env" = mkIf cfg.feishin.enable {
+      path = "/home/${cfg.desktopUser}/.config/feishin/config.env";
+      owner = cfg.desktopUser;
+      mode = "0400";
+      content = ''
+        SERVER_URL=${cfg.serverUrl}
+        SERVER_TYPE=navidrome
+        SERVER_NAME=hp navidrome (fleet)
+        SERVER_LOCK=true
+        FEISHIN_USER=${cfg.feishin.username}
+        FEISHIN_PASSWORD=${config.sops.placeholder."music-feishin-key"}
+      '';
+      # Restart nothing: a desktop app, the next launch picks up the file.
+    };
+
+    sops.secrets."music-feishin-key" = mkIf cfg.feishin.enable {
+      key = cfg.feishin.passwordSecret;
+      mode = "0400";
+      owner = "root";
     };
   };
 }

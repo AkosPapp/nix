@@ -107,9 +107,10 @@
     ADMIN_PW="$(cat ${config.sops.secrets."music-admin-password".path})"
     OSTUI_PW="$(cat ${config.sops.secrets."music-ostui-password".path})"
     AGENT_PW="$(cat ${config.sops.secrets."music-hermes-password".path})"
+    DJ_KEY="$(cat ${config.sops.secrets."music-dj-api-key".path})"
     # jq reads these via env.*; the prefix form would leak them to a command's
     # environment only, and the login retry below reuses ADMIN_PW - export once.
-    export ADMIN_PW OSTUI_PW AGENT_PW
+    export ADMIN_PW OSTUI_PW AGENT_PW DJ_KEY
 
     # Up = any HTTP answer at all (navidrome answers 200 on / with a redirect;
     # 000 is curl's "cannot connect" sentinel). 120x2s covers a cold first-run
@@ -169,6 +170,44 @@
     }
     create "${cfg.tuiUser}" "$OSTUI_PW"
     create "${cfg.agentUser}" "$AGENT_PW"
+
+    # The DJ player row (see the djPlayer option): declarative owner-side
+    # queue auth. POST /api/player REQUIRES an apiKey in the body (react-admin
+    # expects to generate it; a POST without one 400s - measured live
+    # 2026-12-20), so the key comes from sops, not the server. PUT keeps the
+    # row in sync with sops on every run (rotation = sops edit + switch, the
+    # template's restartUnits re-runs this unit). Ownership is by userId (the
+    # userName field is a read-join, structs:"-" in model/player.go - a body
+    # with only userName creates an UNOWNED row), so resolve the admin's id
+    # from /api/user first; rows page at 10 without listAll (rest/params.go).
+    users=$(${pkgs.curl}/bin/curl -s -H "$AUTH $token" "$BASE/api/user?listAll=true" \
+      | ${pkgs.jq}/bin/jq -c 'if type == "array" then . else .data // [] end')
+    admin_id=$(printf '%s' "$users" | ${pkgs.jq}/bin/jq -r \
+      --arg u "${cfg.adminUser}" '.[] | select(.userName == $u or .name == $u) | .id' | head -1)
+    [ -n "$admin_id" ] || { echo "admin user ${cfg.adminUser} not found via api/user" >&2; exit 1; }
+    players=$(${pkgs.curl}/bin/curl -s -H "$AUTH $token" "$BASE/api/player?listAll=true" \
+      | ${pkgs.jq}/bin/jq -c 'if type == "array" then . else .data // [] end')
+    dj_row=$(printf '%s' "$players" | ${pkgs.jq}/bin/jq -c \
+      --arg c "${cfg.djPlayer}" --arg uid "$admin_id" \
+      '[.[] | select(.client == $c and .userId == $uid)] | last // empty')
+    if [ -z "$dj_row" ]; then
+      ${pkgs.jq}/bin/jq -cn --arg uid "$admin_id" --arg nm "DJ glue" \
+        '{name: $nm, client: "${cfg.djPlayer}", userId: $uid, apiKey: env.DJ_KEY}' \
+        | ${pkgs.curl}/bin/curl -sf -X POST -H "$AUTH $token" \
+            -H 'Content-Type: application/json' -d @- "$BASE/api/player" >/dev/null \
+        || { echo "could not create the ${cfg.djPlayer} player" >&2; exit 1; }
+      echo "created DJ player ${cfg.djPlayer}"
+    else
+      # PUT replaces the row: send the WHOLE record back with only the key
+      # overridden (a partial body nulled name/client on the web player's row
+      # when I tried it - measured live 2026-12-20). hasApiKey is a read-only
+      # flag (db:"-", structs:"-") - harmless in the body.
+      dj_id=$(printf '%s' "$dj_row" | ${pkgs.jq}/bin/jq -r .id)
+      printf '%s' "$dj_row" | ${pkgs.jq}/bin/jq -c '. + {apiKey: env.DJ_KEY}' \
+        | ${pkgs.curl}/bin/curl -sf -X PUT -H "$AUTH $token" \
+            -H 'Content-Type: application/json' -d @- "$BASE/api/player/$dj_id" >/dev/null \
+        || { echo "could not re-key the ${cfg.djPlayer} player" >&2; exit 1; }
+    fi
   '';
 in {
   options.MODULES.services.music = {
@@ -195,6 +234,24 @@ in {
       type = types.str;
       default = "akos";
       description = "The navidrome first-admin account the bootstrap creates (owner's own login; password music/admin_password).";
+    };
+
+    djPlayer = mkOption {
+      type = types.str;
+      default = "dj-glue";
+      description = ''
+        Navidrome `client` id of the declarative DJ player row (per-device API
+        key holder, round-3 design 2026-12-20): the music-glue authenticates
+        its OWNER queue ops (getPlayQueue/savePlayQueue are per-user; the bot
+        cannot see the owner's queue) with sops `music/dj_api_key`, which this
+        player row carries for the admin account. Revoking the key in the web
+        UI or rotating it in sops + switch re-keys the row (music-users rides
+        the template's restartUnits). The same key is what the Feishin desktop
+        client logs in with on legion5 (music-client.nix), which is also what
+        makes the DJ's queue edits VISIBLE: the navidrome web player keeps its
+        queue in localStorage and never syncs it (upstream discussion #6394),
+        Feishin polls getPlayQueue.
+      '';
     };
 
     agentUser = mkOption {
@@ -378,6 +435,14 @@ in {
         owner = "root";
         mode = "0400";
       };
+      # The owner-side queue credential (djPlayer above): an nds_- API key,
+      # revocable in the web UI, NOT the admin login password. Seeded via
+      # `sops set` 2026-12-20; rotation = set + switch (see djPlayer).
+      "music-dj-api-key" = {
+        key = "music/dj_api_key";
+        owner = "root";
+        mode = "0400";
+      };
     };
     # The token leg for the glue: the template's placeholder is filled by sops at
     # activation; the unit gets the rendered dotenv (restartUnits re-renders +
@@ -398,8 +463,17 @@ in {
         NAVIDROME_URL=http://127.0.0.1:${toString config.PORTS.navidrome}
         NAVIDROME_USER=${cfg.agentUser}
         NAVIDROME_PASSWORD=${config.sops.placeholder."music-hermes-password"}
+        # Owner-side (akos) queue creds for the DJ tools: the nds_ key rides as
+        # Subsonic apiKey= (navidrome 0.65 resolves it to the key's player
+        # owner, no u/t/s - server/subsonic/middlewares.go authenticateAPIKey).
+        # music-users is in restartUnits so a rotation RE-KEYS the player row
+        # too, not just this file.
+        NAVIDROME_OWNER_URL=http://127.0.0.1:${toString config.PORTS.navidrome}
+        NAVIDROME_OWNER_USER=${cfg.adminUser}
+        NAVIDROME_OWNER_KEY=${config.sops.placeholder."music-dj-api-key"}
+        NAVIDROME_OWNER_CLIENT=${cfg.djPlayer}
       '';
-      restartUnits = ["music-glue.service"];
+      restartUnits = ["music-glue.service" "music-users.service"];
     };
 
     systemd.services.music-glue = {

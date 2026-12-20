@@ -347,6 +347,20 @@ in {
   # integration - no bar config needed). Its own `ostui` navidrome login keeps
   # laptop listens separate from the phone's.
   MODULES.services.music.client.enable = true;
+  # + the Feishin desktop client (owner ask 2026-12-20): server-locked to
+  # navidrome.hp, logging in as the OWNER with the revocable DJ API key - the
+  # same queue the Hermes DJ edits, so "next up" in the bar IS what the DJ set.
+  MODULES.services.music.client.feishin.enable = true;
+  # ...which makes the headless ostui DJ session redundant HERE (same owner
+  # ask): it would register a SECOND MPRIS player on the session bus, and
+  # because ostui listens as the `ostui` account while Feishin plays as `akos`,
+  # navidrome's per-user playback reporting would never pause one when the
+  # other starts - double audio on the laptop speakers and an ambiguous media
+  # widget. Feishin is now the desktop's always-claimable player (the DJ's
+  # queue_set/queue_skip land on akos's queue and Feishin is exactly the kind
+  # of queue-polling client that honors them); the TUI stays one `music` away,
+  # by hand, for when the terminal is the interface.
+  MODULES.services.music.client.dj.enable = false;
 
   environment.systemPackages = with pkgs; [
     lenovo-legion
