@@ -636,6 +636,20 @@
   };
   # FutureLab subnet access; enrollment stays runtime state, DNS stays dnsmasq.
   MODULES.networking.netbird.enable = true;
+  # 2026-12-21: the lab advertises 172.18.0.0/16 + 172.18.2.0/24 over netbird, but akos01's
+  # ens18 (172.18.2.112/16) lives in that same space with NO netbird membership. hp's wt0
+  # route for it made tailscale pick 172.18.2.112 as akos01's WG endpoint, so every
+  # hp<->akos01 tailnet packet (DRBD replication included) was WireGuard-inside-WireGuard
+  # through a RELAYED netbird route: hard ~113 KiB/s ceiling both directions (/tmp/ha-hp-link2.txt).
+  # Deselecting these two networks sends the endpoint to akos01's WAN 195.202.147.93 (measured
+  # scp 32 MiB: 249 s -> 7.9 s per direction) and the DRBD resync from ~0.04%/min to ~6%/min.
+  # Nothing on hp actually consumed the 172.18 plane: r4unb02 (the only tenant, 172.18.2.21)
+  # has been OFF and airlab builders are disabled above; datalab rides tun0 (TU VPN), the
+  # lab robots ride 10.210.0.0/24 (tailnet route) and 10.50/10.44 (still selected). Re-select
+  # (`netbird networks select --append airlab-infra airlab-general-purpose-vm` + drop these
+  # lines) if a 172.18 lab VM ever needs hp again - then also fix the endpoint collision at
+  # the source (re-IP akos01's VM bridge, plan item in /tmp/ha-hp-link2.txt verdict #3).
+  MODULES.networking.netbird.deselectedNetworks = ["airlab-infra" "airlab-general-purpose-vm"];
   networking.enableIPv6 = false;
 
   MODULES.services.syncthing.deviceID = "ST66PS2-5LYQY5J-LNI3FR4-3VLG7W3-F4ZHRS2-72NZMBG-QVWV2QD-6SB2DQF";
@@ -1384,6 +1398,11 @@
 
   networking = {
     networkmanager.enable = lib.mkForce true;
+    # 2026-12-21: rtw88 link power save was ON; it adds latency spikes to interactive
+    # traffic on wlo1 (secondary to the relayed-netbird ceiling above, which this does NOT
+    # fix - but the owner asked for the polish). NM wifi.powersave=2 (disable) is the
+    # boring knob; it applies on reconnect, interim runtime value was set with iw.
+    networkmanager.wifi.powersave = false;
   };
   hardware.cpu.amd.updateMicrocode =
     lib.mkDefault config.hardware.enableRedistributableFirmware;

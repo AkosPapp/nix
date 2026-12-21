@@ -26,6 +26,18 @@
     echo "netbird: 'networks select --append' still failing after 60 attempts (5 minutes); networks not selected" >&2
     exit 1
   '';
+
+  deselectNetworks = pkgs.writeShellScript "netbird-deselect-networks" ''
+    export PATH="${lib.makeBinPath [pkgs.netbird pkgs.coreutils]}"
+    for _ in $(seq 1 60); do
+      if netbird networks deselect ${lib.escapeShellArgs cfg.deselectedNetworks}; then
+        exit 0
+      fi
+      sleep 5
+    done
+    echo "netbird: 'networks deselect' still failing after 60 attempts (5 minutes); networks still selected" >&2
+    exit 1
+  '';
 in {
   options.MODULES.networking.netbird = {
     enable = lib.mkEnableOption "NetBird client with fleet split-DNS ownership and subnet-route support";
@@ -38,6 +50,16 @@ in {
       type = lib.types.listOf lib.types.str;
       default = [];
       description = "Advertised NetBird network IDs to append to the saved selection after the daemon starts; other selections remain unchanged.";
+    };
+    # Deselect counterpart of selectedNetworks, 2026-12-21. NetBird persists the network
+    # selection in /var/lib/netbird, so a one-off `netbird networks deselect` is not
+    # declarative: a fresh enrollment or a re-selection pass lands the unwanted route back.
+    # Same retry loop as selection; deselecting an already-deselected ID exits 0, so the
+    # unit converges idempotently on every boot.
+    deselectedNetworks = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [];
+      description = "Advertised NetBird network IDs to remove from the saved selection after the daemon starts.";
     };
     remoteSessionHosts = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -84,6 +106,17 @@ in {
         Type = "oneshot";
         RemainAfterExit = true;
         ExecStart = "${selectNetworks}";
+      };
+    };
+    systemd.services.netbird-deselect-networks = lib.mkIf (cfg.deselectedNetworks != []) {
+      wantedBy = ["multi-user.target"];
+      after = ["netbird.service"];
+      requires = ["netbird.service"];
+      partOf = ["netbird.service"];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${deselectNetworks}";
       };
     };
   };
