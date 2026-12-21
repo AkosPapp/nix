@@ -57,7 +57,7 @@
   # missing file just means "launch unseeded" (a fresh switch before first
   # activation must not brick the launcher).
   feishinSeeded = pkgs.writeShellScriptBin "feishin" ''
-    ENV_FILE="/home/${cfg.desktopUser}/.config/feishin/config.env"
+    ENV_FILE="/run/secrets/feishin.env"
     [ -r "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
     # --password-store=basic: without a Secret Service (gnome-keyring/kwallet)
     # on the session bus, Electron's safeStorage reports UNAVAILABLE and
@@ -215,37 +215,37 @@ in {
         # One-time-setup convenience: prints exactly what the pre-filled form
         # still wants (username + the revocable key), readable only by the
         # desktop user (the file it reads is 0400 owned by them).
-      (pkgs.writeShellScriptBin "feishin-login" ''
-        ENV_FILE="/home/${cfg.desktopUser}/.config/feishin/config.env"
-        if [ ! -r "$ENV_FILE" ]; then
-          echo "not rendered yet (switch needed?)" >&2
-          exit 1
-        fi
-        set -a
-        . "$ENV_FILE"
-        set +a
-        echo "user:     $FEISHIN_USER"
-        echo "password: $FEISHIN_PASSWORD"
-      '')
-      # Same shape as the navidrome-music entry above: a bare makeDesktopItem
-      # in the profile feeds $XDG_DATA_DIRS/applications. The package's OWN
-      # entry is not installed (raw package not in the profile), so this is
-      # the one Feishin any launcher sees - and it always carries the seed
-      # wrapper.
-      (pkgs.makeDesktopItem {
-        name = "feishin";
-        desktopName = "Feishin";
-        genericName = "Navidrome desktop client";
-        comment = "Fleet Navidrome, server-locked";
-        exec = "${feishinSeeded}/bin/feishin %u";
-        # Absolute icon path: the package is not in a profile, so its hicolor
-        # index is not in XDG_DATA_DIRS for a name lookup.
-        icon = "${pkgs.feishin}/share/icons/hicolor/512x512/apps/feishin.png";
-        categories = ["AudioVideo" "Audio" "Player" "Music"];
-        mimeTypes = ["x-scheme-handler/feishin"];
-        startupNotify = true;
-      })
-    ];
+        (pkgs.writeShellScriptBin "feishin-login" ''
+          ENV_FILE="/run/secrets/feishin.env"
+          if [ ! -r "$ENV_FILE" ]; then
+              echo "not rendered yet (switch needed?)" >&2
+              exit 1
+            fi
+            set -a
+            . "$ENV_FILE"
+            set +a
+            echo "user:     $FEISHIN_USER"
+            echo "password: $FEISHIN_PASSWORD"
+        '')
+        # Same shape as the navidrome-music entry above: a bare makeDesktopItem
+        # in the profile feeds $XDG_DATA_DIRS/applications. The package's OWN
+        # entry is not installed (raw package not in the profile), so this is
+        # the one Feishin any launcher sees - and it always carries the seed
+        # wrapper.
+        (pkgs.makeDesktopItem {
+          name = "feishin";
+          desktopName = "Feishin";
+          genericName = "Navidrome desktop client";
+          comment = "Fleet Navidrome, server-locked";
+          exec = "${feishinSeeded}/bin/feishin %u";
+          # Absolute icon path: the package is not in a profile, so its hicolor
+          # index is not in XDG_DATA_DIRS for a name lookup.
+          icon = "${pkgs.feishin}/share/icons/hicolor/512x512/apps/feishin.png";
+          categories = ["AudioVideo" "Audio" "Player" "Music"];
+          mimeTypes = ["x-scheme-handler/feishin"];
+          startupNotify = true;
+        })
+      ];
 
     # The always-on listening surface (dj option). TUIs need a PTY, and systemd
     # services have none - tmux is the standard trick, and it doubles as the
@@ -370,18 +370,60 @@ in {
     # Rendered per-user 0400: the wrapper sources it at every start, so a key
     # rotation is a `sops edit` + switch, no $HOME surgery.
     sops.templates."feishin.env" = mkIf cfg.feishin.enable {
-      path = "/home/${cfg.desktopUser}/.config/feishin/config.env";
+      # /run/secrets, NOT under ~/.config/feishin: sops-nix mkdir's a template's
+      # parent dirs ROOT-owned (measured twice on legion5 2026-12-20: the
+      # original path poisoned Electron's userData - every start died EACCES on
+      # config.json.tmp), and ~/.config is per-activation-persistent, so even
+      # moving the FILE leaves the root-owned DIR to heal by hand. /run/secrets
+      # is sops' own turf; the wrapper reads it by absolute path. The
+      # activation chown below repairs the dir this generation already broke.
+      path = "/run/secrets/feishin.env";
       owner = cfg.desktopUser;
       mode = "0400";
+      # EVERY value quoted: the wrapper does `. file` (shell), and
+      # `SERVER_NAME=hp navidrome (fleet)` unquoted is a syntax error on
+      # source ("near unexpected token `('") that aborts the whole env - and
+      # without SERVER_LOCK the seed silently did nothing (measured on the
+      # owner's own terminal 2026-12-21).
       content = ''
-        SERVER_URL=${cfg.serverUrl}
-        SERVER_TYPE=navidrome
-        SERVER_NAME=hp navidrome (fleet)
-        SERVER_LOCK=true
-        FEISHIN_USER=${cfg.feishin.username}
-        FEISHIN_PASSWORD=${config.sops.placeholder."music-feishin-key"}
+        SERVER_URL="${cfg.serverUrl}"
+        SERVER_TYPE="navidrome"
+        SERVER_NAME="hp navidrome (fleet)"
+        SERVER_LOCK="true"
+        FEISHIN_USER="${cfg.feishin.username}"
+        FEISHIN_PASSWORD="${config.sops.placeholder."music-feishin-key"}"
       '';
       # Restart nothing: a desktop app, the next launch picks up the file.
+    };
+
+    # Heal the damage the first template path did: it made sops-nix mkdir
+    # ~/.config/feishin (Electron's userData) ROOT-owned, and every Feishin
+    # start since dies EACCES writing config.json (owner terminal, 2026-12-21).
+    # The directory is outside nix's purge, so an activation-time chown is the
+    # only declarative fix - idempotent, and a no-op once healed.
+    systemd.services.feishin-userdata-heal = mkIf cfg.feishin.enable {
+      description = "Repair ownership of ~/.config/feishin (sops mkdir damage)";
+      after = ["sops-nix.service"];
+      wantedBy = ["multi-user.target"];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        UMask = "0077";
+      };
+      path = [ pkgs.coreutils ];
+      script = ''
+        d=/home/${cfg.desktopUser}/.config/feishin
+        if [ -d "$d" ] && [ "$(stat -c %u "$d")" = 0 ]; then
+          chown -R ${cfg.desktopUser}: "$d"
+          echo "feishin-userdata-heal: re-owned $d"
+        fi
+        # The old in-$HOME config.env symlink (now a dangling relic pointing at
+        # the old rendered name) would shadow nothing but confuses greps - gone.
+        rm -f "/home/${cfg.desktopUser}/.config/feishin/config.env" \
+              "/home/${cfg.desktopUser}/.config/feishin.env"
+      '';
+      # Re-run on every switch (activation restarts changed units; this one is
+      # new so it runs once now, and the condition makes repeats harmless).
     };
 
     sops.secrets."music-feishin-key" = mkIf cfg.feishin.enable {
