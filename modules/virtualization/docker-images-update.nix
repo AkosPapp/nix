@@ -91,9 +91,18 @@ in {
           if [ "$before" != "$after" ]; then
             if [ "$before" = absent ]; then
               echo "$image updated; nothing running to recreate"
-            else
+            elif systemctl is-active --quiet "$unit"; then
               echo "$image updated ($before -> $after); restarting $unit"
               systemctl restart "$unit"
+            else
+              # Step-3 dormancy guard (2026-12-21): a STOPPED unit is not
+              # "will come up anyway" anymore - under drbd-reactor takeover
+              # (manage.<res>) a container stays deliberately stopped on the
+              # Secondary node, and systemd RESTART of an inactive unit
+              # STARTS it: the nightly pull would wake a dormant gateway on
+              # its local non-DRBD state dir. The image still updates in
+              # place; the promoter owns when the unit runs.
+              echo "$image updated ($before -> $after); $unit not active (stopped/dormant) - image only, no restart"
             fi
           fi
         done

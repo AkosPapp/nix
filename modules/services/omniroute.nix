@@ -727,6 +727,14 @@
       done <<<"$recs"
     }
   '';
+
+  # True on a data host that has TAKEN OVER this gateway (drbd-reactor
+  # promotion, step 3): omniroute.service is promoter-governed - started
+  # only on whichever node holds DRBD Primary - so boot-time helper units
+  # (seed/catalog/watchdog/pull-recreate) must never start or restart the
+  # container here. Probed defensively: service-ha is only imported by
+  # cluster members, and witnesses never enable omniroute at all.
+  takeover = (config.MODULES.system.serviceHa.manage.omniroute or false) && (config.MODULES.system.serviceHa.enable or false);
 in {
   options.MODULES.services.omniroute = {
     enable = mkEnableOption ''
@@ -1205,6 +1213,21 @@ in {
         ExecStart = pkgs.writeShellScript "omniroute-watchdog" ''
           set -u
           STATE=/var/lib/omniroute-watchdog/fails
+          # Dormant-standby guard (2026-12-21, step-3 symmetry audit): with
+          # the gateway under drbd-reactor takeover it is NORMAL for this
+          # unit to be stopped (Secondary node - the promoter starts it only
+          # where DRBD is Primary). Without this guard the probe below would
+          # count 10 misses on a stopped gateway and the idle-wedge rule
+          # (`recent == 0` - `docker logs` of an absent container yields
+          # nothing) would `systemctl restart omniroute.service` - and
+          # systemd RESTART of an inactive unit STARTS it: a standby waking a
+          # fresh gateway on its LOCAL (non-DRBD) /var/lib/omniroute every
+          # ~5 min, exactly the split-brain-adjacent state takeover exists to
+          # prevent. A stopped unit is not a wedge; only probe while active.
+          if ! ${pkgs.systemd}/bin/systemctl is-active --quiet omniroute.service; then
+            echo 0 > "$STATE"
+            exit 0
+          fi
           if ${pkgs.curl}/bin/curl -fsS -m 15 "http://127.0.0.1:${toString config.PORTS.omniroute}/healthz" -o /dev/null; then
             fails=$(cat "$STATE" 2>/dev/null || echo 0)
             if [ "$fails" -ge 3 ]; then
@@ -1265,7 +1288,14 @@ in {
     systemd.services.omniroute-model-catalog = mkIf cfg.seed.enable {
       description = "Refresh provider account model catalogs in OmniRoute";
       after = ["omniroute.service"];
-      requisite = ["omniroute.service"];
+      # requisite REMOVED (2026-12-21, step-3 dormancy audit): a Requisite=
+      # dep makes this oneshot FAIL whenever the gateway is not running -
+      # and under takeover the gateway is legitimately stopped on the
+      # Secondary node for long stretches, so the hourly timer would park
+      # red failed units on every standby (and `systemctl --failed` stays a
+      # zero-signal contract fleet-wide). The is-active guard below gives
+      # the same "skip while down" outcome as a clean exit 0; the timer
+      # retries in 1h anyway.
       path = [pkgs.curl pkgs.jq];
       serviceConfig = {
         Type = "oneshot";
@@ -1273,6 +1303,12 @@ in {
       };
       script = ''
         set -eu
+        # Dormant-standby skip (same doctrine as omniroute-watchdog's guard):
+        # a stopped gateway under promoter governance is a skip, not a wedge.
+        if ! systemctl is-active --quiet omniroute.service; then
+          echo "omniroute-model-catalog: gateway not active (dormant standby or boot race) - skipping"
+          exit 0
+        fi
         token=$(cat "${config.sops.secrets."omniroute-management-access-token".path}")
         api="http://127.0.0.1:${toString config.PORTS.omniroute}"
         request() {
@@ -1536,7 +1572,32 @@ in {
     systemd.services.omniroute-seed-providers = mkIf (cfg.seed.enable && (managedSeedConns != [] || managedKeys != [] || grantSpecs != [])) {
       description = "Reconcile nix-declared OmniRoute provider connections and per-service API keys";
       after = ["omniroute.service"];
-      wants = ["omniroute.service"];
+      # Step-3 dormancy (2026-12-21): while the gateway is under drbd-reactor
+      # takeover (MODULES.system.serviceHa.manage.omniroute), this unit's
+      # wants=["omniroute.service"] would START the container at every boot -
+      # bypassing the promoter and waking the gateway on a node whose volume
+      # is Secondary (or whose local /var/lib/omniroute is the stale
+      # pre-cutover tree). The wants is therefore dropped under takeover and
+      # the unit gated on the bind mount existing: it reconciles exactly when
+      # the chain is up (a switch on the active node - today's semantics),
+      # and a boot on a fresh-failover node simply skips (conditions are
+      # silent, not failed units; the provider state rides the shared volume,
+      # nothing is lost). Non-managed hosts: behavior byte-identical to
+      # before (wants + no condition).
+      wants = lib.optionals (!takeover) ["omniroute.service"];
+      # KEY SPELLING FIX (2026-12-21, akos01 §10.2 live deviation): the first
+      # draft wrote ConditionPathIsMounted - NOT a systemd key; the journal
+      # said "Unknown key 'ConditionPathIsMounted' in section [Unit],
+      # ignoring" and the seed unit fired on the dormant host anyway
+      # (curl :8102 status 7, harmless oneshot, reset-failed). systemd.unit(5)
+      # spells it ConditionPathIsMountPoint. WantedBy stays multi-user (the
+      # gate asked for was the silent-skip condition, not a chain re-home:
+      # on the ACTIVE node the seed must still run at switch/boot exactly
+      # as today; on the dormant node the corrected condition now actually
+      # skips it).
+      unitConfig = lib.optionalAttrs takeover {
+        ConditionPathIsMountPoint = "/var/lib/omniroute";
+      };
       wantedBy = ["multi-user.target"];
       path = [
         pkgs.curl

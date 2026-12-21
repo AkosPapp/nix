@@ -12,7 +12,10 @@
   # copy of the Cloud API writer token lives here (sops `tailscale_api_access_token`,
   # 0400 root). Applying is operator-driven: `sudo tailscale-sync check|plan|validate|apply`
   # (RUNBOOK/RUNBOOK-tailscale-policy.md). Nothing pushes on boot/activation/rebuild.
-  MODULES.networking.tailscale.tags = ["tag:management" "tag:private-ingress" "tag:dns" "tag:route"];
+  # tag:server (2026-12-19): the servers' grouping label (hp, akos01, pi1/pi2/pi3 once
+  # enrolled) - marker only; this already-enrolled node re-tags via the reviewed reconcile
+  # noted at tagOwners."tag:server" below, never on rebuild.
+  MODULES.networking.tailscale.tags = ["tag:management" "tag:private-ingress" "tag:dns" "tag:route" "tag:server"];
   MODULES.networking.tailscalePolicy = {
     enable = true;
     authority = "hp";
@@ -110,6 +113,31 @@
         ip = ["tcp:8443" "tcp:443" "tcp:80"];
         doc = "The J3011 (tag:baumit) reaches hp's Funnel/HTTPS ports by name (public installer endpoint; needs the tailnet grant for MagicDNS to publish hp into its netmap - 2026-12-08).";
       }
+      # ---- service-HA DRBD replication lanes (2026-12-20, additive-only) ----
+      # Witnesses enrol pre-tagged (tag:ha-witness - pi1/pi2 live since 2026-12-19/20);
+      # the tag is their durable identity, so these grants never name IPs that a
+      # re-enrolment would change. Every port comes from the PORTS registry that
+      # hosts/witnesses/pi.nix renders the drbd resources from (one minor per
+      # resource, per the DRBD 9 replication plan). Nothing here gives a witness
+      # ssh/API reach, and nothing here gives any non-witness a path to a witness.
+      {
+        src = ["tag:ha-witness"];
+        dst = ["hp" "akos01"];
+        ip = ["tcp:${toString config.PORTS.drbdVaultwarden}" "tcp:${toString config.PORTS.drbdOmniroute}"];
+        doc = "DRBD replication (2026-12-20): witnesses dial the two data hosts' replication ports only (vaultwarden ${toString config.PORTS.drbdVaultwarden}, omniroute ${toString config.PORTS.drbdOmniroute}). Witness role is diskless quorum - no ssh, no service API, no other port.";
+      }
+      {
+        src = ["hp" "akos01"];
+        dst = ["tag:ha-witness"];
+        ip = ["tcp:${toString config.PORTS.drbdVaultwarden}" "tcp:${toString config.PORTS.drbdOmniroute}"];
+        doc = "DRBD replication (2026-12-20): the data hosts dial the witnesses' replication ports only (DRBD peers connect both directions). Deliberately NOT the server mesh ipset - a witness carries no data, so the mesh's *:* must never extend to it; this is the only server->witness path that exists.";
+      }
+      {
+        src = ["tag:ha-witness"];
+        dst = ["tag:ha-witness"];
+        ip = ["tcp:${toString config.PORTS.drbdVaultwarden}" "tcp:${toString config.PORTS.drbdOmniroute}"];
+        doc = "DRBD replication (2026-12-20): witness<->witness on the two replication ports (peer connections in the 5-node resource). tag-to-tag on one grant is still the replication ports ONLY - never a witness mesh on anything else.";
+      }
     ];
     checks = {
       # The owner's own ask (2026-12-08): ssh from the phone into the laptop. The
@@ -201,12 +229,71 @@
         proto = "tcp";
         deny = ["hp:22"];
       };
+      # Permanent pin (2026-12-19): tag:server takes akos01 out of the untagged pool the
+      # generated members-no-overreach-* controls draw their src from, so the generator
+      # moves that legion5 control to another representative member. The live policy holds
+      # the akos01-sourced twin, and apply hard-blocks ANY live test removal - pinning the
+      # akos01 edge verbatim keeps the bytes (and this src's guarantee: the tagged server
+      # holds no path to the laptop's loopback-bound dashboard either) while the generated
+      # twin stays on top. Same key, same src, same deny, same doc as the generator emits.
+      "members-no-overreach-legion5-akos01" = {
+        doc = "No accidental broad grant on legion5: the dashboard port is loopback-bound; src akos01 holds no grant to it.";
+        src = "akos01";
+        proto = "tcp";
+        deny = ["legion5:8888"];
+      };
+      # ---- DRBD witness boundary pins (2026-12-20) ----
+      # src tag:ha-witness resolves TODAY (pi1/pi2 enrolled carrying it), so the
+      # validator evaluates these against the real grant set: each deny is the
+      # proven absence of an allow (grants are additive; if any future grant
+      # ever hands a witness one of these ports, validation REDDENS before the
+      # bytes can ship). The accept pair pins the positive half.
+      "ha-witness-drbd-hp" = {
+        doc = "Witnesses reach hp on the DRBD ports (positive half of the replication lane).";
+        src = "tag:ha-witness";
+        proto = "tcp";
+        accept = ["hp:${toString config.PORTS.drbdVaultwarden}" "hp:${toString config.PORTS.drbdOmniroute}"];
+      };
+      "ha-witness-drbd-akos01" = {
+        doc = "Witnesses reach akos01 on the DRBD ports (positive half of the replication lane).";
+        src = "tag:ha-witness";
+        proto = "tcp";
+        accept = ["akos01:${toString config.PORTS.drbdVaultwarden}" "akos01:${toString config.PORTS.drbdOmniroute}"];
+      };
+      "ha-witness-no-ssh" = {
+        doc = "A witness is a quorum voter, never an operator shell: tag:ha-witness holds NO ssh path to either data host - enrollment compromise must not pivot into the servers.";
+        src = "tag:ha-witness";
+        proto = "tcp";
+        deny = ["hp:22" "akos01:22"];
+      };
+      "ha-witness-no-service-api" = {
+        doc = "Witnesses reach no service plane: neither Traefik ingress nor the apps' own ports (omniroute ${toString config.PORTS.omniroute} / vaultwarden ${toString config.PORTS.vaultwarden}) are grantable to tag:ha-witness by any replication-lane widening.";
+        src = "tag:ha-witness";
+        proto = "tcp";
+        deny = ["hp:443" "akos01:443" "hp:${toString config.PORTS.omniroute}" "akos01:${toString config.PORTS.vaultwarden}"];
+      };
+      "ha-witness-no-lateral" = {
+        doc = "Witnesses hold no path to personal/management devices or the leaf - the DRBD lane is hp/akos01 and nothing else.";
+        src = "tag:ha-witness";
+        proto = "tcp";
+        deny = ["legion5:22" "phone:22" "baumit-j3011:80"];
+      };
+      # (The mirror assertion - hp/akos01 dial a witness on 7790/7791 ONLY - is not
+      # expressible as a native test: the grammar rejects a `tag:...:port` destination
+      # (preflight 2026-12-20), and concrete witness IPs churn on re-enrolment. The
+      # server->witness grant's own port list is the boundary; widening it reddens the
+      # pins above via the SAME future grant.)
     };
     # Declared so the device can CARRY tag:baumit once this policy is live (the Cloud API
     # refuses tags no tagOwners entry permits - verified 2026-12-08: POST -> 400
     # "invalid or not permitted"). The whitelist itself keys on the alias, which works
     # today with no tagging at all; the tag is the durable identity if the IP moves.
     tagOwners."tag:baumit" = ["autogroup:admin"];
+    # tag:server + tag:ha-witness (2026-12-19): MARKER ONLY, admin-assigned (like tag:baumit) - no grant keys on them, never a full-mesh/*:* twin.
+    # Pi identity: single-use pre-tagged enrollment key sealed outside Nix; manual fallback `tailscale up --advertise-tags=tag:server,tag:ha-witness`.
+    # Already-enrolled hp/akos01: tags change only via the reviewed `tailscale-sync tags --apply` reconcile (a console identity change), never on rebuild.
+    tagOwners."tag:server" = ["autogroup:admin"];
+    tagOwners."tag:ha-witness" = ["autogroup:admin"];
     # Console sections adopted VERBATIM before the first apply (2026-12-08) - the policy
     # endpoint replaces the WHOLE file, so anything live-and-load-bearing must live here
     # or apply silently deletes it. `plan` had marked both "KEPT UNMANAGED" (a warning,
@@ -216,13 +303,41 @@
     # funnel nodeAttr is the console default that lets members run Funnel on their own
     # devices - Traefik's funnel entry point on hp rides it.
     autoApprovers.routes = {
-      "128.130.0.0/15" = ["autogroup:member"]; # TU Wien
-      "193.170.72.0/21" = ["autogroup:member"]; # TU lab net
+      # tag:route ADDED 2026-12-20 next to the preserved autogroup:member: a tagged
+      # hp (its declared role tag - MODULES.networking.tailscale.tags) re-advertising
+      # the TU prefixes must not land in needs-approval silence (tagged devices leave
+      # autogroup:member, per the module's test-pool note). Witnesses/data servers
+      # carry tag:server, NOT tag:route, so the Pi fleet gains no auto-approval.
+      "128.130.0.0/15" = ["autogroup:member" "tag:route"]; # TU Wien
+      "193.170.72.0/21" = ["autogroup:member" "tag:route"]; # TU lab net
     };
     nodeAttrs = [
       {
         target = ["autogroup:member"];
         attr = ["funnel"];
+      }
+      # Funnel safety for the tag transition (2026-12-20, owner-authorized): the
+      # public OmniRoute Funnel on hp rides the attr above, and autogroup:member
+      # does NOT cover a tagged device. The alias target below (the policy's OWN
+      # hosts.hp = stable tailnet IP alias, official acl/validate pass 2026-12-20)
+      # keeps hp permitted BEFORE/WHILE/AFTER any identity change, with zero reach
+      # widening - funnel is an outbound capability attr, not a grant. Deliberately
+      # NOT tag:server (that would extend funnel to the Pi witnesses) and NOT
+      # tag:management (hp does not carry it as a device tag today and a tag target
+      # follows whoever ever wears it; the alias names exactly one machine).
+      {
+        target = ["hp"];
+        attr = ["funnel"];
+      }
+      # Console-only section ADOPTED verbatim (2026-12-20): this entry exists live but
+      # nothing in the repo rendered it, and apply REPLACES the whole file - without
+      # this line the next apply would silently delete the console's default
+      # app-connector slot. Byte-for-byte the live shape.
+      {
+        app = {
+          "tailscale.com/app-connectors" = [];
+        };
+        target = ["*"];
       }
     ];
     # Adoption discipline (2026-12-08): DNS console sync stays OFF until the generated
@@ -1331,4 +1446,34 @@
   # Footprint cuts (owner ask 2026-12-17): 512M journal cap + daily store GC.
   MODULES.system.journal.enable = true;
   MODULES.nix.gc.enable = true;
+
+  # Service-HA DRBD storage prerequisites (plan step 2), GO 2026-12-21:
+  # hp is data node id 0 (preferred) via the hosts/ha-inventory.nix defaults -
+  # no per-host overrides. The fail-closed gate stays in the module: the
+  # mesh only renders when every ACTIVE member has its recorded tailnet IP.
+  MODULES.system.serviceHa.enable = true;
+
+  # ---- vaultwarden takeover readiness (step-3 symmetry, 2026-12-21) ----
+  # The takeover is only failover-able if BOTH data hosts can run the app:
+  # the promoter starts the ha-vaultwarden chain on whichever node holds
+  # Primary, so hp must carry the same app module, the same jail posture
+  # (jail.nix vaultwarden row: deny-all egress, clients IN), and the same
+  # manage flip as akos01 - otherwise hp's manage=true trips the module's
+  # "app enabled here" assertion and the placement is one-sided.
+  # DORMANT BY CONSTRUCTION while the volume is Secondary here: with
+  # manage.vaultwarden the app unit is NOT wanted by multi-user.target
+  # (verified in the unit set: WantedBy=ha-vaultwarden.target only), so hp
+  # never starts it at boot; the traefik route vaultwarden.hp (+ DNS +
+  # step-ca cert) answers 502 while dormant - an unroutable pointer, not
+  # an exposure. The sops admin token decrypts here too (hp is a secrets.yaml
+  # recipient). DOMAIN derives per-host (https://vaultwarden.hp here vs
+  # ...akos01 there): informational only (invites/links), the SQLite data
+  # is host-agnostic - the movable svc:vaultwarden name is plan step 4.
+  # SWITCHING TO A CLOSURE WITH manage=true IS ITSELF THE §10 GO ACTION:
+  # the activation stops vaultwarden.service on akos01 (boot-start removed);
+  # §10's bootstrap + `systemctl start ha-vaultwarden.target` bring it up
+  # on the DRBD view. Until §10 runs, the service stays DOWN there.
+  MODULES.services.vaultwarden.enable = true;
+  MODULES.security.jails.vaultwarden.enable = true;
+  MODULES.system.serviceHa.manage.vaultwarden = true;
 }

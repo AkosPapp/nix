@@ -13,6 +13,11 @@ in {
   };
 
   config.PORTS = {
+    # DRBD 9 replication links (service-HA witnesses; hosts/witnesses/pi.nix
+    # renders these). One port per resource; each minor binds its own.
+    drbdVaultwarden = 7790;
+    drbdOmniroute = 7791;
+
     # internal services (bound to localhost)
     fireflyIii = 8093;
     grafana = 8030;

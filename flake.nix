@@ -139,6 +139,12 @@
       inherit (self.meta.tailscale) authority;
       bundle = self.nixosConfigurations.${authority}.config.MODULES.networking.tailscalePolicy.policyBundle;
     in {
+      # Service-HA rehearsal (plan Verification item 3): the live 4-member
+      # DRBD mesh in isolated VMs - cutover, promoter chain, witness quorum.
+      # KVM-gated by the tester itself (requiredFeatures.kvm auto-true for
+      # VM nodes); deterministic and hermetic (synthetic WG mesh on the
+      # driver's private underlay, no host network).
+      service-ha = (import ./tests/service-ha.nix {inherit pkgs;}).test;
       # The REAL eval fixture (tests/tailscale-policy-eval.nix): its expectations THROW
       # at eval, so evaluating `all` IS the test run; `bundle` realises the built policy
       # of the synthetic fleet.
@@ -183,6 +189,80 @@
           grep -q "0 failed" "$out"
         '';
     };
+
+    # The x86 fleet. Modules' cross-host specialArgs see ONLY this set: every
+    # fleet-wide module (tailscale-policy, syncthing, immich, coroot*) iterates
+    # attrNames nixosConfigurations and reads MODULES.* off each entry, so a
+    # witness leaking in there would fail fleet eval on options it never
+    # imports. (Was spelled `self.nixosConfigurations`; the let-binding keeps
+    # that identity for the fleet while the flake output also carries the
+    # aarch64 witnesses below.)
+    fleetConfigurations =
+      builtins.mapAttrs (host: _: (nixpkgs.lib.nixosSystem {
+        specialArgs =
+          {
+            inherit
+              pkgs-unstable
+              system
+              nixos-version
+              inputs
+              ;
+            nixosConfigurations = fleetConfigurations;
+            # PLAN.md §6: microVM configs for modules/vm/microvm-host.nix (self-reference,
+            # lazy - hosts that disable the microvm host never force it).
+            microvmConfigurations = self.microvmConfigurations;
+            configName = host;
+          }
+          // inputs;
+        modules =
+          [
+            ./hosts/${host}
+            sops-nix.nixosModules.sops
+            disko.nixosModules.disko
+            nix_autobuild.nixosModules.nix_autobuild
+            inputs.hermes-agent.nixosModules.default
+            inputs.hermes-webui.nixosModules.default
+          ]
+          ++ module_files;
+      }))
+      hosts;
+
+    # Diskless DRBD witnesses (Pi 3B+, service-HA plan): separate nixosSystem
+    # loop - aarch64-linux, stock sd-image module, no sops/disko/nix_autobuild/
+    # fleet-module wiring. Their specialArgs see the x86 fleet one-way
+    # (hosts/witnesses/pi.nix reads hp/akos01 hostIP); the fleet never sees
+    # them, so the recursion stops here. Same isolation precedent as
+    # microvmConfigurations below.
+    witnessConfigurations =
+      builtins.mapAttrs
+      (
+        name: module:
+          nixpkgs.lib.nixosSystem {
+            system = "aarch64-linux";
+            specialArgs = {
+              pkgs-unstable = null; # witnesses never reference the unstable set
+              system = "aarch64-linux";
+              inherit nixos-version;
+              nixosConfigurations = fleetConfigurations;
+              microvmConfigurations = {};
+              configName = name;
+            };
+            modules = [
+              "${nixpkgs}/nixos/modules/installer/sd-card/sd-image-aarch64.nix"
+              module
+            ];
+          }
+      )
+      # One shared profile (pi.nix); the flake key IS the box's identity,
+      # passed to the module as configName (hostname, image name, DRBD `on`
+      # name). Per-name files only carry the card's per-box twist (DRBD
+      # enable, GO 2026-12-21: pi1/pi2 active members on, pi3 reserved off -
+      # enabling an inactive member trips the module's fail-closed assert).
+      {
+        pi1 = ./hosts/witnesses/pi1.nix;
+        pi2 = ./hosts/witnesses/pi2.nix;
+        pi3 = ./hosts/witnesses/pi3.nix;
+      };
   in {
     formatter.${system} = nixpkgs.legacyPackages.${system}.alejandra;
 
@@ -204,6 +284,12 @@
       tailscale-policy-bundle = bundle;
       tailscale-sync = nixpkgs.legacyPackages.${system}.callPackage ./packages/tailscale-sync.nix {};
       lathe = nixpkgs.legacyPackages.${system}.callPackage ./packages/lathe.nix {};
+      # Offline promoter placement for the hp/akos01 pair (hosts/ha-placement.nix);
+      # `nix build .#ha-placement` renders it without touching a live node.
+      ha-placement =
+        (import ./hosts/ha-placement.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+        }).farm;
     };
 
     apps.${system} = {
@@ -232,37 +318,37 @@
         type = "app";
         program = "${self.packages.${system}.tailscale-sync}/bin/tailscale-sync";
       };
+      # `nix run .#flash-pi -- piN /dev/sdX` - verify + flash one witness image
+      # onto a whole disk, full readback (RUNBOOK-pi-witnesses.md §2). Images live
+      # OUTSIDE the store ($PI_DELIVERY, default $HOME/Projects/pi-delivery); sudo
+      # is the host setuid wrapper, not nixpkgs. scripts/flash-pi.sh.
+      flash-pi = {
+        type = "app";
+        program = let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in "${pkgs.writeShellApplication {
+          name = "flash-pi";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.util-linux
+            pkgs.zstd
+            pkgs.pv
+            pkgs.gawk
+            pkgs.jq
+          ];
+          text = builtins.readFile ./scripts/flash-pi.sh;
+        }}/bin/flash-pi";
+      };
     };
 
-    nixosConfigurations =
-      builtins.mapAttrs (host: _: (nixpkgs.lib.nixosSystem {
-        specialArgs =
-          {
-            inherit
-              pkgs-unstable
-              system
-              nixos-version
-              inputs
-              ;
-            nixosConfigurations = self.nixosConfigurations;
-            # PLAN.md §6: microVM configs for modules/vm/microvm-host.nix (self-reference,
-            # lazy - hosts that disable the microvm host never force it).
-            microvmConfigurations = self.microvmConfigurations;
-            configName = host;
-          }
-          // inputs;
-        modules =
-          [
-            ./hosts/${host}
-            sops-nix.nixosModules.sops
-            disko.nixosModules.disko
-            nix_autobuild.nixosModules.nix_autobuild
-            inputs.hermes-agent.nixosModules.default
-            inputs.hermes-webui.nixosModules.default
-          ]
-          ++ module_files;
-      }))
-      hosts;
+    # Fleet (x86) + the three aarch64 witnesses. A bare `.name` flake attribute
+    # (nixosConfigurations = ...) cannot be used here because both loops live in
+    # the let already; this join is the one the fleet modules' self-reference
+    # history expects. deploy.nodes below iterates fleetConfigurations only, so
+    # no Pi is ever ssh-activated.
+    nixosConfigurations = fleetConfigurations // witnessConfigurations;
+
+    inherit witnessConfigurations;
 
     # PLAN.md §6: firecracker guests live here, NOT in nixosConfigurations - deploy-rs
     # iterates nixosConfigurations and must never try to ssh-activate a VM from the host
@@ -299,7 +385,10 @@
           remoteBuild = true;
         };
       })
-      (nixpkgs.lib.attrsets.filterAttrs (name: _: name != "iso") self.nixosConfigurations);
+      # fleetConfigurations, NOT the merged nixosConfigurations: the aarch64
+      # witnesses are never deploy-rs targets (x86 activate closure + root ssh
+      # against an SD-card node would be nonsense; rebuilds ship as images).
+      (nixpkgs.lib.attrsets.filterAttrs (name: _: name != "iso") fleetConfigurations);
 
     # deploy-rs' per-system deploy checks + extraChecks above; both run offline.
     # `nix flake check` runs everything, `nix build .#checks.x86_64-linux.<name>` runs one.

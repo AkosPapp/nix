@@ -24,6 +24,10 @@
     MODULES.networking.sshd.x11Forwarding = false;
     MODULES.networking.sshd.agentAuth = false;
     MODULES.networking.tailscale.hostIP = "100.83.255.5";
+    # tag:server (2026-12-19): the servers' grouping label (hp, akos01, pi1/pi2/pi3 once
+    # enrolled) - marker only (contract at tagOwners."tag:server" in hosts/hp/default.nix);
+    # this already-enrolled node re-tags via the reviewed reconcile there, never on rebuild.
+    MODULES.networking.tailscale.tags = ["tag:server"];
     # Public SSH host keys keyed by tailnet IP - pinned by every fleet hub catalog
     # (modules/services/herdr.nix). Identity verified 2026-11-10 (keyscan over tailscale0
     # == hp's /root/.ssh/known_hosts pins), not TOFU. The rsa line's comment predates the
@@ -475,5 +479,73 @@
     # measured ~10 GB / 18 days, so 7d ≈ 4-5 GB steady. hp/legion5 keep the 30d
     # default - their local Loki is only a reboot buffer, the hub is the store.
     MODULES.services.loki.retentionPeriod = "7d";
+
+    # Service-HA DRBD storage prerequisites (plan step 2), GO 2026-12-21:
+    # akos01 is data node id 1 (standby) via the hosts/ha-inventory.nix
+    # defaults - no per-host overrides; fail-closed gate lives in the module.
+    MODULES.system.serviceHa.enable = true;
+
+    # Step-3 takeover (RUNBOOK §10): the promoter owns vaultwarden.service
+    # start/stop from the switch that carries this line onward - boot-start
+    # is removed (service-ha.nix takeover block), hp carries the symmetric
+    # enable+jail+manage so failover to hp works. CAUTION: switching to a
+    # closure containing this line STOPS the running vaultwarden.service
+    # (activation drops its boot want); the §10 bootstrap + `systemctl
+    # start ha-vaultwarden.target` on this (future Primary) node bring it
+    # back on the DRBD view. Do not switch without §10 in the window.
+    MODULES.system.serviceHa.manage.vaultwarden = true;
+
+    # ---- omniroute dormant takeover partner (step-3 symmetry, 2026-12-21) ----
+    # Mirrors the vaultwarden shape (see the §10 block above + hp's
+    # "vaultwarden takeover readiness" block): the promoter can only start
+    # the ha-omniroute chain on a node that CAN run the gateway, so akos01
+    # carries the same app module + the same image + manage=true, and stays
+    # DORMANT BY CONSTRUCTION while the volume is Secondary here:
+    #   * omniroute.service WantedBy=ha-omniroute.target only (takeover
+    #     block) - never boot-started, never activation-started;
+    #   * the boot helpers that would otherwise defeat that are dormancy-
+    #     guarded in omniroute.nix itself (seed unit: wants + Condition
+    #     PathIsMounted under takeover; model-catalog: is-active skip;
+    #     watchdog: is-active skip; docker-images-update: no restart of a
+    #     stopped unit) - each carries its own dated comment;
+    #   * traefik gains omniroute.akos01 + the litellm.akos01 alias (+DNS
+    #     +cert), 502 while dormant - an unroutable pointer, not an
+    #     exposure; public.enable stays FALSE (the Funnel origin is hp's).
+    # Config values = module defaults only (catalog doctrine: no restated
+    # model facts). The seed machinery (openrouter/futurelab connections +
+    # the management token, sops omniroute_management_key - same file,
+    # akos01 is a recipient) mounts and runs HERE on the active role: on a
+    # failover switch the seed unit reconciles the nix-declared connections
+    # against the volume's live DB (token identical on both hosts, so the
+    # management auth is role-agnostic; the per-service keys.<name> rows
+    # are NOT declared here - hp owns them, the seed unit never deletes
+    # rows it doesn't declare, and the sk- values ride the shared DB).
+    # IMAGE: same reference hp's running container uses (verified on hosts
+    # 2026-12-21: hp .Image Id 40aac4c0 = akos01's preloaded
+    # diegosouzapw/omniroute:next Id 40aac4c0, tag loaded on BOTH - no
+    # retag needed, oci "missing" pull policy never reaches the registry
+    # while the tag exists locally). :next is a deliberate float (hp's
+    # 3.8.55 comment above owns that doctrine); failover version skew is
+    # bounded by both hosts running the same nightly puller.
+    MODULES.services.omniroute.enable = true;
+    MODULES.services.omniroute.image = "diegosouzapw/omniroute:next";
+    # open-webui.nix defaults enable to omniroute.enable (its docstring),
+    # so enabling the gateway here would ALSO boot a second, UNMANAGED chat
+    # container on akos01 (WantedBy=multi-user, its own /var/lib volume,
+    # outside the takeover) the moment this closure activates. hp set the
+    # same explicit false when it retired the UI (owner ask 2026-12-01);
+    # the takeover plan covers the gateway volume only - the chat UI stays
+    # a hp decision, not a failover side-effect.
+    MODULES.services.open-webui.enable = false;
+    # ASYMMETRY BY DESIGN until §10.2 runs: hp keeps manage.omniroute=false
+    # (its gateway is LIVE traffic - flipping it now would drop the boot
+    # want and strand the gateway on an unbootstrapped volume). The §10.2
+    # window flips hp's manage.omniroute=true TOGETHER with its bootstrap
+    # (force-primary seed, mkfs, rsync) so the stop and the chain start sit
+    # in the same window; akos01's flip here is inert because the volume is
+    # Secondary + blank here (promoter sees no promotable event; a manual
+    # chain start would die at srv-ha-omniroute.mount, exactly like the
+    # vaultwarden pre-bootstrap state).
+    MODULES.system.serviceHa.manage.omniroute = true;
   };
 }

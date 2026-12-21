@@ -1,0 +1,29 @@
+[Unit]
+Description=Promotion of DRBD resource %I
+Documentation=man:drbd-promote@.service
+PartOf=drbd-services@%i.target
+
+Requires=drbd@%i.target
+After=drbd@%i.target
+
+## If you want to "escalate" to self-fence
+## after a failed demote:
+# FailureAction=reboot
+## If your systemd does not know "ExecCondition",
+## and you have to change that to "ExecStart",
+## you will need to NOT use FailureAction here,
+## because that would also trigger for failed promote.
+## In that case, use OnFailure below (which has the FailureAction set)
+# OnFailure=drbd-demote-or-escalate@%i.service
+OnFailureJobMode=replace-irreversibly
+
+[Service]
+SyslogIdentifier=drbd-%I
+Type=oneshot
+RemainAfterExit=yes
+
+# (ab)using systemd features
+# if we cannot configure and promote, that's a condition, not a failure
+# See the comment above wrt. FailureAction vs OnFailure
+ExecCondition=@libdir@/scripts/drbd-service-shim.sh primary %I
+ExecStop=@libdir@/scripts/drbd-service-shim.sh secondary %I
