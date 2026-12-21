@@ -1334,6 +1334,16 @@ in {
             && catalog=$(request "$connection/models") \
             && jq -e '.source == "local_catalog" and .intentional == true and (.models | length > 0)' <<< "$catalog" >/dev/null; then
             echo "$provider ($id): using its configured local catalog"
+          elif jq -e '.source == "cache"' <<< "$result" >/dev/null; then
+            # Degraded, not broken (2026-12-21): accounts whose upstream OAuth
+            # tokens expired (grok-cli/antigravity/codex, HTTP 401 since
+            # 2026-12-19) get {"error":"HTTP 401","source":"cache",...} - the
+            # gateway deliberately keeps serving the LAST cached catalog, so
+            # routing is unaffected; only a human re-login in the OmniRoute
+            # UI can revive these. Failing the unit hourly for it parked a
+            # red unit against the fleet's zero-signal `systemctl --failed`
+            # contract, so this is a loud journal warning with exit 0.
+            echo "omniroute-model-catalog: WARNING $provider ($id): upstream refused refresh ($(jq -r '"\(.error): \(.warning // "no detail")"' <<< "$result" | tr -d '\n')) - serving cached catalog, account re-login needed" >&2
           else
             echo "$provider ($id): catalog refresh failed" >&2
             status=1
