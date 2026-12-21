@@ -824,22 +824,23 @@ in {
 
       extraPaths = mkOption {
         type = types.listOf types.str;
-        default = ["/litellm"];
+        # DEFAULT EMPTY since 2026-11-13's alias shipped for six weeks and the
+        # fleet retired it on 2026-12-21 (owner ask): every known off-tailnet
+        # consumer was repointed at phase 3 (2026-11-09) and has re-fetched its
+        # config since; the /litellm funnel router was the last public face
+        # naming the dead gateway. Re-add a spelling here ONLY while some
+        # client is actively migrating.
+        default = [];
         example = ["/litellm" "/gw"];
         description = ''
           Additional path prefixes that answer with the SAME OpenAI-compatible API as
           `path` (each claims `<extra>/v1`, strips `<extra>`, same backend). These are
           compatibility aliases, not separate faces: the gateway serves one API, and
-          this exists so the fleet's already-configured off-tailnet clients keep
-          working while a base URL is being moved. The default `/litellm` is the
-          retired gateway's endpoint - the Paseo installers and Amp were repointed to
-          /omniroute at phase 3 (2026-11-09), but an off-tailnet machine only
-          re-fetches its config when an installer is re-run, so old spellings would
-          otherwise 404 forever (owner ask 2026-11-13: expose the gateway under the
-          endpoints litellm used to answer on). Each alias gets the same key-gating as
-          the real path (the gateway 401s any /v1 request without a valid inference
-          key) and the same exposure limits - nothing outside `<extra>/v1` is routed.
-          Set [] to drop the aliases.
+          this exists so already-configured off-tailnet clients keep working while a
+          base URL is being moved. Each alias gets the same key-gating as the real
+          path (the gateway 401s any /v1 request without a valid inference key) and
+          the same exposure limits - nothing outside `<extra>/v1` is routed.
+          Set [] (the default) for no aliases.
         '';
       };
 
@@ -859,17 +860,17 @@ in {
 
     subdomainAliases = mkOption {
       type = types.listOf types.str;
-      default = ["litellm"];
+      # DEFAULT EMPTY - the `litellm` twin of public.extraPaths retired with it
+      # 2026-12-21 (owner ask): litellm.hp / litellm.akos01 deleted fleet-wide.
+      default = [];
       example = ["litellm" "gw"];
       description = ''
         Tailnet subdomains that serve this gateway beside `omniroute`: each name
         becomes `MODULES.networking.traefik.services.<name>` (so dns.nix resolves
         `https://<name>.<host>` and the step-ca cert covers it) pointing at the same
         backend - the whole app, dashboard included, exactly like the real `omniroute`
-        subdomain. The default `litellm` is the retired gateway's tailnet endpoint
-        (owner ask 2026-11-13, the tailnet twin of `public.extraPaths`: anything still
-        configured for https://litellm.hp answers from OmniRoute instead of dead).
-        Set [] for no aliases.
+        subdomain. Set [] (the default) for no aliases; name spellings only while
+        some client is actively being migrated off them.
       '';
     };
 
@@ -1487,8 +1488,9 @@ in {
     # Inference (including non-streaming POSTs) has its own LLM SLI. Keep
     # control-plane reads on the ordinary 500ms budget (owner policy 2026-12-17).
     MODULES.services.corootAlerts.latencySlis."_:Unknown:omniroute".histogramQuery = ''traefik_service_request_duration_seconds_bucket{service="omniroute@file",method=~"GET|HEAD|OPTIONS",protocol!="sse"}'';
-    # The gateway's own subdomain plus the aliases (see subdomainAliases: litellm.hp
-    # &co). dns.nix and the step-ca cert follow automatically, they key off
+    # The gateway's own subdomain plus the aliases (see subdomainAliases; empty
+    # by default since the 2026-12-21 litellm retirement). dns.nix and the step-ca
+    # cert follow automatically, they key off
     # traefik.services. ONE whole-attr definition (the dotted + whole mix for
     # overlapping leaves is this repo's "attribute already defined" trap).
     MODULES.networking.traefik.services =

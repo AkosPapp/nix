@@ -135,6 +135,12 @@
     };
     # 2026-11-12: no public door here (no cloudflare services, no funnel), so
     # MODULES.networking.traefik.accessLogs stays off - traefik.nix asserts it.
+    # UPDATED 2026-12-21: a Funnel face DID arrive (public.enable below - the
+    # assertion's precondition is now met, but accessLogs/suricata-edge stay
+    # deliberately OFF here: the hp door is the logged edge, this is the
+    # failover belt). The `ha`-tunnel connector + svc advertisement from that
+    # change ride the promoter chain, NOT this table's boot path - the units
+    # ship their own edges (tailscale-svc.nix adds the service-proxy ingress).
     MODULES.security.audit.enable = true;
     MODULES.security.audit.execUsers = ["postgres"];
     # PLAN §4: L1 on this box; the hp replica (L2) arrives pushed - no local schedule
@@ -529,6 +535,29 @@
     # bounded by both hosts running the same nightly puller.
     MODULES.services.omniroute.enable = true;
     MODULES.services.omniroute.image = "diegosouzapw/omniroute:next";
+    # akos01's OWN Funnel face (owner scope ask 2026-12-21):
+    # https://akos01.<tailnet>:8443/omniroute/v1 - the module wires the loopback
+    # funnel entry point, the tailscale serve(map) entry and the service-graph
+    # edge (tailscale-serve-traefik derives from it) from this one flag. The
+    # funnel ATTR on the tailnet side (nodeAttrs) is granted by the policy
+    # authority (hosts/hp/default.nix). HONEST CAVEAT, stated because it is
+    # load-bearing for anyone reading this as an HA story: like hp's funnel this
+    # is HOST-PINNED - it answers only while the DRBD volume and its gateway run
+    # HERE (dormant = Traefik 502). The movable URLs are omniroute.akosp.app
+    # (Cloudflare `ha` tunnel, chain-gated connector) and the tailnet service
+    # below; this face is the belt for "hp or the CF edge is down AND we failed
+    # over". Same path shape as hp's, so an off-tailnet client can hold both.
+    MODULES.services.omniroute.public.enable = true;
+    # The two movable HA faces, configured IDENTICALLY on both data hosts
+    # (design /tmp/ha-single-url.txt; values come from hosts/ha-faces.nix):
+    # the connector/advertisement units are chain-gated (WantedBy =
+    # ha-omniroute.target, ConditionPathIsMountPoint on the DRBD bind), so
+    # while the volume is Secondary here BOTH stay dormant-inactive - the
+    # failover switch (the promoter starting the chain) starts them, and
+    # nothing boot- or activation-wanted can put a second connector or a
+    # second service endpoint on the shared hostnames.
+    MODULES.networking.cloudflareHa.enable = true;
+    MODULES.networking.tailscaleSvc.enable = true;
     # open-webui.nix defaults enable to omniroute.enable (its docstring),
     # so enabling the gateway here would ALSO boot a second, UNMANAGED chat
     # container on akos01 (WantedBy=multi-user, its own /var/lib volume,

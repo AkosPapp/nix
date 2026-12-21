@@ -93,7 +93,6 @@ in {
         "hermes-desktop" = "AI & Agents";
         "hermes-webui" = "AI & Agents";
         omniroute = "AI & Agents";
-        litellm = "AI & Agents";
         open-webui = "AI & Agents";
         vault-search = "AI & Agents";
         install-omp = "AI & Agents";

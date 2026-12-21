@@ -138,6 +138,22 @@
         ip = ["tcp:${toString config.PORTS.drbdVaultwarden}" "tcp:${toString config.PORTS.drbdOmniroute}"];
         doc = "DRBD replication (2026-12-20): witness<->witness on the two replication ports (peer connections in the 5-node resource). tag-to-tag on one grant is still the replication ports ONLY - never a witness mesh on anything else.";
       }
+      # The gateway's movable tailnet face (2026-12-21): every member device
+      # reaches svc:omniroute on its declared 443 (the MagicDNS name
+      # https://omniroute.<tailnet>/ resolves to the service's TailVIP; control
+      # routes only to the host currently advertising it - which by
+      # modules/networking/tailscale-svc.nix construction is exactly the
+      # DRBD-Primary). autogroup:member = the untagged devices (legion5, phone,
+      # future laptops): tagged devices are deliberately NOT widened here -
+      # hp/akos01 run the gateway locally, witnesses and baumit keep zero
+      # service-plane reach (the ha-witness-* pins assert exactly that absence
+      # and stay green: the witness tag is not a member).
+      {
+        src = ["autogroup:member"];
+        dst = ["svc:omniroute"];
+        ip = ["tcp:443"];
+        doc = "Members reach the DRBD-gated gateway service svc:omniroute:443 (the tailnet-native HA URL; the advertisement itself is chain-gated, so reach follows the volume).";
+      }
     ];
     checks = {
       # The owner's own ask (2026-12-08): ssh from the phone into the laptop. The
@@ -242,6 +258,15 @@
         proto = "tcp";
         deny = ["legion5:8888"];
       };
+      # Positive half of the svc:omniroute grant above (2026-12-21). Native
+      # tests reject autogroup as src (module comment), so the concrete pin is
+      # the laptop - if the grant is ever dropped, THIS reddens validation.
+      "member-svc-omniroute" = {
+        doc = "The tailnet's gateway service answers on its declared port (the movable URL's ACL half; svc routing itself follows the chain-gated advertisement).";
+        src = "legion5";
+        proto = "tcp";
+        accept = ["svc:omniroute:443"];
+      };
       # ---- DRBD witness boundary pins (2026-12-20) ----
       # src tag:ha-witness resolves TODAY (pi1/pi2 enrolled carrying it), so the
       # validator evaluates these against the real grant set: each deny is the
@@ -311,6 +336,24 @@
       "128.130.0.0/15" = ["autogroup:member" "tag:route"]; # TU Wien
       "193.170.72.0/21" = ["autogroup:member" "tag:route"]; # TU lab net
     };
+    autoApprovers.services = let
+      faces = import ../ha-faces.nix;
+    in {
+      # The DRBD data hosts advertise svc:omniroute only while the promoter
+      # chain runs on them (modules/networking/tailscale-svc.nix); without
+      # auto-approval every failover would strand the tailnet URL on a
+      # pending-console-approval advertisement - the whole point of the service
+      # is zero-touch movement. tag:server is exactly the two data hosts' tag
+      # (hosts/*/default.nix tailscale.tags; the Pi witnesses carry it too as
+      # of their enrollment - they have NO chain and no gateway, so they can
+      # never advertise: the capability is bounded by who can start the unit,
+      # not by who may be approved). 2026-12-21.
+      # The literal name matches the grant + check above (and
+      # hosts/ha-faces.nix tailscaleSvc.serviceName) - keep the three in step;
+      # a faces-import here would make the GRANT's dst depend on a file the
+      # policy renders once per tailnet anyway.
+      "svc:${faces.tailscaleSvc.serviceName}" = ["tag:server"];
+    };
     nodeAttrs = [
       {
         target = ["autogroup:member"];
@@ -327,6 +370,17 @@
       # follows whoever ever wears it; the alias names exactly one machine).
       {
         target = ["hp"];
+        attr = ["funnel"];
+      }
+      # akos01's own Funnel face (2026-12-21, owner scope update): the belt-
+      # and-braces twin https://akos01.<tailnet>:8443/omniroute/v1. Same alias
+      # doctrine as the entry above - funnel is an OUTBOUND capability attr,
+      # zero reach widening, and the stable tailnet-IP alias `akos01` names
+      # exactly one machine (deliberately NOT tag:server: the Pi witnesses wear
+      # it and must never gain Funnel; NOT autogroup:member: akos01 is tagged
+      # and left that group, which is precisely why the hp twin exists).
+      {
+        target = ["akos01"];
         attr = ["funnel"];
       }
       # Console-only section ADOPTED verbatim (2026-12-20): this entry exists live but
@@ -640,6 +694,18 @@
     domain = "akosp.app";
     tunnel.uuid = "c5955163-d4b6-4f01-9d60-bb33a57910b8";
   };
+  # The DRBD-gated public face (2026-12-21, design /tmp/ha-single-url.txt):
+  # https://omniroute.akosp.app/v1 rides the dedicated `ha` tunnel whose ONLY
+  # connectors the promoter starts, so the URL follows the volume between hp
+  # and akos01 (<25s blip, drill-measured). The connector unit is chain-gated
+  # (WantedBy=ha-omniroute.target + the bind-mount condition), dormant-inactive
+  # on the non-Primary by construction; see modules/networking/dns/
+  # cloudflare-ha-tunnel.nix for the doc-validated why-a-separate-tunnel.
+  MODULES.networking.cloudflareHa.enable = true;
+  # The tailnet twin (2026-12-21): svc:omniroute -> https://omniroute.<tailnet>/
+  # advertised by the chain owner only (modules/networking/tailscale-svc.nix);
+  # the svc object + its grants/autoApprovers are in the policy below.
+  MODULES.networking.tailscaleSvc.enable = true;
   MODULES.services.homepage.enable = true;
   MODULES.services.firefly-iii.enable = true;
   MODULES.services.gymlog.enable = true;

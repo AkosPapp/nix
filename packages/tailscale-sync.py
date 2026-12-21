@@ -71,8 +71,12 @@ RE_SVC = re.compile(r"^svc:[A-Za-z0-9_-]+$")
 RE_USER = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$")
 RE_IPSET = re.compile(r"^ipset:[a-zA-Z0-9_-]+$")
 RE_ALIAS = re.compile(r"^[a-z][a-z0-9-]*$")
-RE_IPPORT = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[^:/\[\]]+):(\d{1,5}(-\d{1,5})?)$")
-RE_IPPORT_OR_STAR = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[^:/\[\]]+):(\d{1,5}(-\d{1,5})?|\*(/\d+)?)$")
+# The selector branch also takes a whole `svc:<name>` - Tailscale Services are
+# legal native-test destinations (kb/1552), and the Nix twin's testDestProblem
+# matches mSvc before the bare-IPv6 ambiguity rule (added 2026-12-21 with the
+# svc:omniroute acceptance test; the two validators must not disagree).
+RE_IPPORT = re.compile(r"^(\[[0-9A-Fa-f:]+\]|svc:[A-Za-z0-9_-]+|[^:/\[\]]+):(\d{1,5}(-\d{1,5})?)$")
+RE_IPPORT_OR_STAR = re.compile(r"^(\[[0-9A-Fa-f:]+\]|svc:[A-Za-z0-9_-]+|[^:/\[\]]+):(\d{1,5}(-\d{1,5})?|\*(/\d+)?)$")
 
 
 class Fail(Exception):

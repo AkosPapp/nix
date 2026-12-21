@@ -1297,6 +1297,21 @@ in {
           default = [];
           description = "Selectors whose exit-node advertisement is auto-approved.";
         };
+        services = mkOption {
+          type = types.attrsOf (types.listOf types.str);
+          default = {};
+          example = {"svc:omniroute" = ["tag:server"];};
+          description = ''
+            `svc:<name>` (or `tag:<service-tag>`) -> selectors whose Tailscale
+            Service HOST advertisement is auto-approved (kb/1552 "Set up
+            automatic approval"). The DRBD data hosts advertise the gateway
+            service only while the promoter chain runs (modules/networking/
+            tailscale-svc.nix); without auto-approval every failover would
+            strand the service on a pending-console-approval host, defeating
+            the point, so the hosts' tag owns approval for the services it
+            hosts. (Added 2026-12-21 with the svc:omniroute takeover work.)
+          '';
+        };
       };
 
       postures = mkOption {
@@ -1651,7 +1666,17 @@ in {
           then "invalid port in destination ${d}"
           else if !selOk
           then "dangling/invalid selector in destination ${d}"
-          else if parsed.kind == "plain" && lib.hasInfix ":" sel && !isIPv4 sel
+          # `svc:<name>` genuinely contains a colon and is NOT a bare IPv6 -
+          # exempt (the python twin's check_dest resolves it via RE_SVC before
+          # any colon arithmetic; the two validators must not disagree - and
+          # kb/1552 documents svc: as a legal native-test destination). Found
+          # 2026-12-21 when the first svc: acceptance test was added.
+          else if
+            parsed.kind
+            == "plain"
+            && lib.hasInfix ":" sel
+            && !isIPv4 sel
+            && builtins.match mSvc sel == null
           then "ambiguous selector (bare IPv6?) in destination ${d} - bracket it"
           else null;
 
@@ -1783,11 +1808,12 @@ in {
           // optionalAttrs (renderedSshTests != []) {sshTests = renderedSshTests;}
           // optionalAttrs (cfg.postures != {}) {postures = cfg.postures;}
           // optionalAttrs (cfg.nodeAttrs != []) {nodeAttrs = cfg.nodeAttrs;}
-          // optionalAttrs (cfg.autoApprovers.routes != {} || cfg.autoApprovers.exitNode != []) {
+          // optionalAttrs (cfg.autoApprovers.routes != {} || cfg.autoApprovers.exitNode != [] || cfg.autoApprovers.services != {}) {
             autoApprovers =
               {}
               // optionalAttrs (cfg.autoApprovers.routes != {}) {routes = cfg.autoApprovers.routes;}
-              // optionalAttrs (cfg.autoApprovers.exitNode != []) {exitNode = cfg.autoApprovers.exitNode;};
+              // optionalAttrs (cfg.autoApprovers.exitNode != []) {exitNode = cfg.autoApprovers.exitNode;}
+              // optionalAttrs (cfg.autoApprovers.services != {}) {services = cfg.autoApprovers.services;};
           };
 
         mapSections = ["attrConfig" "externalTailnets" "groups" "hosts" "ipsets" "postures" "tagOwners"];

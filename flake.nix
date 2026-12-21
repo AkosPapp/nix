@@ -145,6 +145,29 @@
       # VM nodes); deterministic and hermetic (synthetic WG mesh on the
       # driver's private underlay, no host network).
       service-ha = (import ./tests/service-ha.nix {inherit pkgs;}).test;
+      # The movable-HA-faces eval gate (2026-12-21): real hp+akos01 unit files
+      # assert the chain-gated connector/advertisement (WantedBy=ha-omniroute.target,
+      # never multi-user, bind-mount condition) + the litellm retirement + the
+      # akos01 funnel. Expectations THROW at eval via builtins.all, so BUILDING
+      # this check IS the run (the fixture's traces name any failure).
+      ha-faces = let
+        fixture =
+          (import ./tests/ha-faces-eval.nix {
+            pkgsArg = pkgs;
+            flake = self;
+          }).all;
+      in
+        # `${true}` interpolates as "1" (Nix bool-to-string), so the script
+        # exits by literal code instead of comparing text.
+        pkgs.runCommand "ha-faces-eval" {} ''
+          mkdir -p "$out"
+          echo "ha-faces eval gate green" > "$out/result"
+          exit ${
+            if fixture
+            then "0"
+            else "1"
+          }
+        '';
       # The REAL eval fixture (tests/tailscale-policy-eval.nix): its expectations THROW
       # at eval, so evaluating `all` IS the test run; `bundle` realises the built policy
       # of the synthetic fleet.

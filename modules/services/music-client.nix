@@ -410,7 +410,7 @@ in {
         RemainAfterExit = true;
         UMask = "0077";
       };
-      path = [ pkgs.coreutils ];
+      path = [pkgs.coreutils];
       script = ''
         d=/home/${cfg.desktopUser}/.config/feishin
         if [ -d "$d" ] && [ "$(stat -c %u "$d")" = 0 ]; then

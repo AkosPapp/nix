@@ -110,9 +110,11 @@
     };
   };
 
-  membersOverride = lib.mapAttrs (_: m: {
-    inherit (m) nodeId role active ip;
-  }) mesh;
+  membersOverride =
+    lib.mapAttrs (_: m: {
+      inherit (m) nodeId role active ip;
+    })
+    mesh;
 
   # Driver underlay: nodes are numbered alphabetically on 192.168.1.0/24 via
   # the auto-assigned eth1 of virtualisation.vlans = [1] (network.nix:
@@ -207,7 +209,12 @@
   # the first drill run: the real module's package unit collided and killed
   # drbd's start). Prod keeps the real tailscale module - its option-surface
   # identity is covered by the fleet's own eval checks.
-  tailscalePresentModule = {options, pkgs, lib, ...}: {
+  tailscalePresentModule = {
+    options,
+    pkgs,
+    lib,
+    ...
+  }: {
     options.services.tailscale.package = lib.mkOption {
       type = lib.types.raw;
       default = pkgs.tailscale;
@@ -327,8 +334,14 @@
       imports = lib.optionals isData [backingModule];
       virtualisation = {
         vlans = [1];
-        memorySize = if isData then 1024 else 512;
-        diskSize = if isData then 4096 else 2048;
+        memorySize =
+          if isData
+          then 1024
+          else 512;
+        diskSize =
+          if isData
+          then 4096
+          else 2048;
       };
       # the driver assigns static 192.168.1.x addresses on eth1; dhcpcd has
       # nothing to do and must not fight networkd (tailscale0 lives there)
@@ -354,7 +367,6 @@
       };
     }
   ];
-
 in
   pkgs.testers.runNixOSTest {
     name = "service-ha";

@@ -231,6 +231,11 @@ in {
     # `--metrics` default and nixpkgs' cloudflared module exposes no flag to move it, so the
     # scrape has to hit wherever it listens (modules/networking/dns/cloudflare.nix).
     cloudflaredMetrics = 35555;
+    # The DRBD-gated `ha` tunnel connector (modules/networking/dns/cloudflare-ha-tunnel.nix)
+    # is a SECOND cloudflared instance on the same host - both bind their own loopback
+    # metrics, so the HA connector gets its own pin (same doctrine: whatever PORTS says is
+    # what the generated config binds and what prometheus scrapes, 2026-12-21).
+    cloudflaredHaMetrics = 35556;
 
     # ports bound to tailscale IP
     i2pdHttpProxy = 4444;

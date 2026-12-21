@@ -500,7 +500,12 @@ in {
       ];
     })
 
-    (mkIf (cfg.enable && config.services.cloudflared.enable) {
+    # One job per connector KIND (2026-12-21): the gates read the MODULES flags,
+    # not services.cloudflared.enable - the HA-tunnel module also flips that
+    # umbrella flag, and a host carrying only the chain-gated `ha` connector
+    # (akos01) would otherwise scrape an always-on-tunnel port that answers
+    # there never.
+    (mkIf (cfg.enable && (config.MODULES.networking.dns.cloudflare.enable or false)) {
       # cloudflared serves its own metrics, no exporter binary; the listen address is
       # pinned to PORTS.cloudflaredMetrics by cloudflare.nix's `metrics` key (its built-in
       # default is 20241). The tunnel's own view of the public path - "is the Cloudflare
@@ -512,6 +517,23 @@ in {
           static_configs = [
             {
               targets = ["127.0.0.1:${toString config.PORTS.cloudflaredMetrics}"];
+            }
+          ];
+        }
+      ];
+    })
+
+    (mkIf (cfg.enable && (config.MODULES.networking.cloudflareHa.enable or false)) {
+      # The DRBD-gated connector's metrics (PORTS.cloudflaredHaMetrics, pinned by
+      # cloudflare-ha-tunnel.nix). up=0 on the dormant host is the HONEST series:
+      # "this node does not currently hold the public face" - exactly what the
+      # failover dashboards want to see flip.
+      MODULES.services.prometheus.scrapeJobs = [
+        {
+          job_name = "cloudflared-ha";
+          static_configs = [
+            {
+              targets = ["127.0.0.1:${toString config.PORTS.cloudflaredHaMetrics}"];
             }
           ];
         }
