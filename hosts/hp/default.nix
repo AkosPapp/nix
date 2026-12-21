@@ -1398,11 +1398,14 @@
 
   networking = {
     networkmanager.enable = lib.mkForce true;
-    # 2026-12-21: rtw88 link power save was ON; it adds latency spikes to interactive
-    # traffic on wlo1 (secondary to the relayed-netbird ceiling above, which this does NOT
-    # fix - but the owner asked for the polish). NM wifi.powersave=2 (disable) is the
-    # boring knob; it applies on reconnect, interim runtime value was set with iw.
-    networkmanager.wifi.powersave = false;
+    # 2026-12-21: rtw88 link power save was ON (latency spikes; NOT the throughput ceiling).
+    # Interim runtime fix applied and verified: `iw dev wlo1 set power_save off`. The boring
+    # declarative knob is networking.networkmanager.wifi.powersave = false, but dry-activate
+    # proves it RESTARTS NetworkManager = wlo1 reassociation = a WiFi blip that drops every
+    # DRBD connection (hp is omniroute's Primary, resync running). Held for a maintenance
+    # window; add it back there. It re-applies powersave on the next NM reconnect/reboot
+    # until then. (boot.kernelModuleParameters rtw88_core.disable_lps_deep would avoid the
+    # NM restart but only lands on next boot - no better.)
   };
   hardware.cpu.amd.updateMicrocode =
     lib.mkDefault config.hardware.enableRedistributableFirmware;
