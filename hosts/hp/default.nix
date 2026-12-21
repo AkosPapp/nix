@@ -1477,4 +1477,7 @@
   MODULES.services.vaultwarden.enable = true;
   MODULES.security.jails.vaultwarden.enable = true;
   MODULES.system.serviceHa.manage.vaultwarden = true;
+  # §10.2 window (plan step 5, GO 2026-12-21): hp takes omniroute - boot
+  # want drops, the promoter starts the container on the DRBD view only.
+  MODULES.system.serviceHa.manage.omniroute = true;
 }
