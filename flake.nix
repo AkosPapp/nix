@@ -188,6 +188,18 @@
           python3 ${./tests/tailscale-sync-test.py} > "$out"
           grep -q "0 failed" "$out"
         '';
+      # Recovery-coalescing suite for the coroot-alerts receiver (tests/
+      # coroot-alerts-batch-test.py): boots the real receiver in DRY-RUN mode on
+      # loopback with synthetic payloads - no homeserver, no real webhook.
+      coroot-alerts-batch =
+        pkgs.runCommand "coroot-alerts-batch" {
+          nativeBuildInputs = [pkgs.python3];
+        } ''
+          set -eu
+          export COROOT_ALERTS_RECEIVER=${./modules/services/coroot-alerts/receiver.py}
+          python3 ${./tests/coroot-alerts-batch-test.py} > "$out"
+          grep -q "0 failed" "$out"
+        '';
     };
 
     # The x86 fleet. Modules' cross-host specialArgs see ONLY this set: every

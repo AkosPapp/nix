@@ -321,6 +321,33 @@ in {
       '';
     };
 
+    recoveryHoldSeconds = mkOption {
+      type = types.ints.unsigned;
+      default = 90;
+      description = ''
+        Recovery coalescing window, in seconds: a resolved ("OK") alert or incident is
+        buffered instead of posted, and the buffer flushes as ONE summary Matrix message
+        this long after the LAST buffered recovery (so a flap's dozen "came back online"
+        notifications become one). A single isolated recovery is therefore delayed by this
+        much, not lost. 0 disables batching and restores one message per recovery.
+        (Added after the 2026-12-21 hp outage, where every resolved alert on the host
+        arrived as its own DM seconds apart.)
+      '';
+    };
+
+    recoveryMaxHoldSeconds = mkOption {
+      type = types.ints.unsigned;
+      default = 300;
+      description = ''
+        Upper bound on how long the recovery batch waits: the hold window extends while
+        recoveries keep arriving, but the flush happens this long after the FIRST buffered
+        one no matter what, so a continuous trickle can never stall the queue. Must be >=
+        recoveryHoldSeconds for the hold to ever be honored in full. Buffered recoveries
+        are spooled in the receiver's state dir, so a unit restart never drops them; a
+        spool left older than this flushes as a catch-up message on start.
+      '';
+    };
+
     prompt = mkOption {
       type = types.str;
       description = ''
@@ -358,6 +385,16 @@ in {
             MODULES.services.corootAlerts.quietCategories: the same category name is
             declared by two flake hosts with different patterns - the fleet merge would
             silently pick one. Rename or agree on one patterns string.
+          '';
+        }
+        {
+          assertion = cfg.recoveryMaxHoldSeconds >= cfg.recoveryHoldSeconds;
+          message = ''
+            MODULES.services.corootAlerts.recoveryMaxHoldSeconds
+            (${toString cfg.recoveryMaxHoldSeconds}) must be >= recoveryHoldSeconds
+            (${toString cfg.recoveryHoldSeconds}): the flush happens at
+            min(first + maxHold, last + hold), so a smaller cap would make the hold
+            window meaningless.
           '';
         }
       ];

@@ -19,6 +19,19 @@ room was destroyed) is transparently recreated on the next send.
 
 The token check is constant-time; everything else fails soft (502s Coroot logs and
 retries, never a crash of the receiver).
+
+Recovery coalescing (2026-12-21, hp outage): when a host flaps, Coroot delivers one
+webhook per alert that resolved, and every one of them became its own Matrix message -
+the 15:5x incident today was ~14 "came back online" DMs landing seconds apart. Resolved
+(status "OK") notifications are therefore buffered and flushed as ONE summary message:
+the flush fires `hold` seconds after the LAST buffered event (so a burst coalesces), or
+`max_hold` after the FIRST, whichever comes first - the cap means a continuous trickle
+can never stall the queue forever. A single isolated recovery still arrives, just after
+the hold window, as one message with its original full text. Brand-new FIRING alerts are
+delivered immediately and unchanged: those are the signal the user wants to SEE (and the
+agent-diagnosis trigger); only the recovery side is spam. The buffer is mirrored to a
+JSON spool in the state dir, so a unit restart mid-burst loses nothing; on boot a spool
+older than the cap flushes immediately (stale catch-up, one message).
 """
 
 import http.server
@@ -26,6 +39,7 @@ import json
 import os
 import pathlib
 import secrets
+import socket
 import threading
 import time
 import urllib.error
@@ -49,6 +63,12 @@ CONFIG = {
     # Comma-separated uppercased severities that wake the agent (resolved/OK alerts are
     # never diagnosed, only announced).
     "diagnose_on": {s.strip().upper() for s in os.environ.get("COROOT_ALERTS_DIAGNOSE_ON", "WARNING,CRITICAL").split(",") if s.strip()},
+    # Recovery coalescing window (seconds); hold=0 disables batching entirely.
+    "hold": float(os.environ.get("COROOT_ALERTS_RECOVERY_HOLD_SECONDS", "90")),
+    "max_hold": float(os.environ.get("COROOT_ALERTS_RECOVERY_MAX_HOLD_SECONDS", "300")),
+    # Test/inspection seam: print would-be Matrix messages to stdout as `DRYRUN {json}`
+    # lines instead of talking to the homeserver. Never enable in production.
+    "dry_run": os.environ.get("COROOT_ALERTS_DRY_RUN", "") not in ("", "0"),
 }
 
 TOKEN = pathlib.Path(CONFIG["token_file"]).read_text().strip()
@@ -218,6 +238,10 @@ def post(key, invite_list, name, topic, body, html, mention=None):
     key and orphan a room; the actual send happens outside the lock (it's the slow part
     and is idempotent per txn id).
     """
+    if CONFIG["dry_run"]:
+        # Test seam: no homeserver traffic at all, just the message record on stdout.
+        print("DRYRUN " + json.dumps({"key": key, "body": body, "html": html}), flush=True)
+        return
     with ROOM_LOCK:
         if not CLIENT._token:
             CLIENT.login()
@@ -294,6 +318,136 @@ def _render(payload):
     return status, pretty, f"<pre>{esc(pretty)}</pre>"
 
 
+# --------------------------------------------------------- recovery coalescing ------------
+# Rationale in the module docstring (2026-12-21). One queue, in-process, mirrored to a
+# JSON spool in the state dir so a unit restart mid-burst loses nothing. Events are
+# {"ts", "text", "html", "line_html"} for admin-DM delivery; resolved notifications never
+# take the agent-diagnosis leg (sev OK is not in diagnose_on), so batching one room here
+# is the whole recovery path.
+BATCH_LOCK = threading.Lock()
+BATCH: dict = {"events": [], "first": None, "timer": None}
+SPOOL = CONFIG["state_dir"] / "pending-recoveries.json"
+
+
+def _spool_save():
+    tmp = SPOOL.with_name(SPOOL.name + ".tmp")
+    tmp.write_text(json.dumps(BATCH["events"]))
+    tmp.replace(SPOOL)
+
+
+def _spool_drop():
+    try:
+        SPOOL.unlink()
+    except OSError:
+        pass
+
+
+def _schedule_locked():
+    """(Re)arm the flush timer; caller holds BATCH_LOCK.
+
+    Flush at min(first + max_hold, last + hold): the window extends while events keep
+    arriving, but the cap guarantees the queue can never stall forever.
+    """
+    if BATCH["timer"] is not None:
+        BATCH["timer"].cancel()
+        BATCH["timer"] = None
+    last = BATCH["events"][-1]["ts"]
+    deadline = min(BATCH["first"] + CONFIG["max_hold"], last + CONFIG["hold"])
+    BATCH["timer"] = threading.Timer(max(0.0, deadline - time.time()), flush_batch)
+    BATCH["timer"].daemon = True
+    BATCH["timer"].start()
+
+
+def add_recovery(entry):
+    with BATCH_LOCK:
+        if not BATCH["events"]:
+            BATCH["first"] = entry["ts"]
+        BATCH["events"].append(entry)
+        try:
+            _spool_save()
+        except OSError as e:  # never drop the event over a spool hiccup
+            print(f"recovery spool write failed: {e}", flush=True)
+        _schedule_locked()
+
+
+def _render_batch(events):
+    """(text, html) for a flush: one event keeps its original full render (isolated
+    recoveries behave as before, just after the window); a burst collapses to a header
+    plus one compact line per alert."""
+    if len(events) == 1:
+        return events[0]["text"], events[0]["html"]
+    secs = max(1, int(round(events[-1]["ts"] - events[0]["ts"])))
+    head = f"✅ {len(events)} Coroot alerts resolved in the last {secs}s"
+    lines = [head] + ["• " + e["text"].splitlines()[0].removeprefix("OK ") for e in events]
+    html = f"✅ <b>{len(events)} alerts resolved</b> (last {secs}s)" + "".join(
+        f"<br>• {e['line_html']}" for e in events
+    )
+    return "\n".join(lines), html
+
+
+def flush_batch():
+    global BATCH
+    with BATCH_LOCK:
+        if BATCH["timer"] is not None:
+            BATCH["timer"].cancel()
+            BATCH["timer"] = None
+        events, BATCH["events"], BATCH["first"] = BATCH["events"], [], None
+    if not events:
+        _spool_drop()
+        return
+    text, html = _render_batch(events)
+    try:
+        post(
+            "admin-alert",
+            [CONFIG["admin"]],
+            "Coroot alerts",
+            "Coroot alert notifications (from the @coroot bot).",
+            text,
+            html,
+        )
+    except MatrixError as e:
+        print(f"recovery batch delivery failed ({e}); re-queueing", flush=True)
+        with BATCH_LOCK:  # retry after another window; the spool already covers a crash
+            now = time.time()
+            BATCH["events"] = events + BATCH["events"]
+            BATCH["first"] = min([e["ts"] for e in BATCH["events"]], default=now)
+            _spool_save()
+            _schedule_locked()
+        return
+    _spool_drop()
+    print(f"flushed recovery batch: {len(events)} event(s)", flush=True)
+
+
+def load_spool():
+    """Boot recovery: a spool surviving a restart flushes on its original schedule - a
+    burst older than the cap is stale catch-up and goes out immediately."""
+    try:
+        events = json.loads(SPOOL.read_text())
+        assert isinstance(events, list) and events
+    except (OSError, ValueError, AssertionError):
+        if SPOOL.exists():
+            _spool_drop()
+        return
+    with BATCH_LOCK:
+        BATCH["events"] = events
+        BATCH["first"] = min(e["ts"] for e in events)
+        print(f"recovered {len(events)} spooled recovery event(s)", flush=True)
+        _schedule_locked()
+
+
+def _recovery_entry(payload, text, html):
+    esc = lambda s: (  # noqa: E731
+        str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    )
+    app = _app_of(payload)
+    rule = str(payload.get("rule_name") or f"incident on {app}")
+    line_html = f"<b>{esc(rule)}</b> — <code>{esc(app)}</code>"
+    url = str(payload.get("url", ""))
+    if url:
+        line_html += f' <a href="{esc(url)}">link</a>'
+    return {"ts": time.time(), "text": text, "html": html, "line_html": line_html}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -331,6 +485,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             sev, text, html = _render(payload)
         except Exception as e:  # never parse-crash the receiver
             self._reply(422, f"unrenderable: {e}")
+            return
+
+        # 0. Recoveries (resolved alerts/incidents - Coroot stamps them "OK") join the
+        #    coalescing queue instead of posting now; see the module docstring. Firing
+        #    notifications fall through and are delivered exactly as before.
+        if sev == "OK" and CONFIG["hold"] > 0:
+            add_recovery(_recovery_entry(payload, text, html))
+            self._reply(202, "queued for the recovery batch")
             return
 
         # 1. The notification, straight to the admin.
@@ -374,7 +536,10 @@ if __name__ == "__main__":
     print(
         f"coroot-alerts receiver on {CONFIG['host']}:{CONFIG['port']} "
         f"(bot={CONFIG['bot']} admin={CONFIG['admin']} agent={CONFIG['hermes'] or '-'} "
-        f"diagnose_on={sorted(CONFIG['diagnose_on'])})",
+        f"diagnose_on={sorted(CONFIG['diagnose_on'])} "
+        f"recovery_hold={CONFIG['hold']:g}s cap={CONFIG['max_hold']:g}s"
+        + (" DRY-RUN" if CONFIG["dry_run"] else "") + ")",
         flush=True,
     )
+    load_spool()
     http.server.ThreadingHTTPServer((CONFIG["host"], CONFIG["port"]), Handler).serve_forever()
