@@ -293,6 +293,19 @@ in {
       # wants= ref fails any later start; measured 2026-10-24, cloudflare.nix).
       startLimitIntervalSec = 0;
       unitConfig = lib.filterAttrs (_: v: v != null) {
+        # Stop PROPAGATION (measured live drill 2026-12-21 18:44, defect D2):
+        # WantedBy only pulls the start direction - the demoted hp's
+        # connector stayed registered on the SAME tunnel all window (its
+        # ActiveEnter was 17:25, never stopped), pointing at a dead origin,
+        # and CF round-robined => ~50% 502s on the shared hostname. PartOf=
+        # on the promoter's target is the documented reverse edge: stop of
+        # the target stops us. The reactor generates
+        # `ha-<res>.target PartOf= drbd-services@<res>.target`, so both stop
+        # paths (plain `stop ha-<res>.target` and the evict/demote stop of
+        # `drbd-services@<res>.target`) reach the connector; `after =
+        # [chainTarget appUnit]` reverses on stop, so the connector
+        # deregisters BEFORE the origin dies.
+        PartOf = cfg.chainTarget;
         # Dormant-side stray-start guard (see the header for the measured
         # START-on-restart semantics). systemd.unit(5) spells the key
         # ConditionPathIsMountPoint - a typo ("...IsMounted") is silently

@@ -11,7 +11,8 @@
 # Mechanics (tailscale v1.106 CLI, `tailscale serve --help` + kb/1552 verified
 # 2026-12-21): `tailscale serve --service=svc:<name> --https=443 <target>`
 # configures AND advertises the node as a service host in one call;
-# the `off` spelling of the same command removes the endpoint mapping, and a
+# withdrawal is `serve --yes drain svc:<name>` then `serve --yes clear
+# svc:<name>` (the svc-scoped positional subcommands - see ExecStop), and a
 # node that simply stops advertising (config cleared, or the device going
 # offline - a hard host death closes its WireGuard session and control marks
 # it gone) drops out of the endpoint set. Traffic goes ONLY to hosts that are
@@ -126,9 +127,21 @@ in {
       # NOT before= appUnit: `after = [appUnit]` already orders stop in the
       # REVERSE direction (this unit stops BEFORE the app dies on chain stop),
       # which is the drain order we want. unitConfig keys do NOT reverse
-      # (systemd.service(5)) - so ExecStop's `off` call always runs while the
-      # app still exists (it must: control-plane work, not a local dial).
+      # (systemd.service(5)) - so ExecStop's drain/clear calls always run while
+      # the app still exists (they must: control-plane work, not a local dial).
       unitConfig = lib.filterAttrs (_: v: v != null) {
+        # Stop PROPAGATION (measured live drill 2026-12-21 18:44, defect D2):
+        # WantedBy only pulls the start direction - a chain stop left this
+        # unit (and the CF twin) happily running on the demoted node.
+        # PartOf= on the promoter's target is the documented reverse edge:
+        # stop/restart of the target stops us with it. The chain of
+        # propagation is complete: the reactor generates
+        # `ha-<res>.target PartOf= drbd-services@<res>.target`, so BOTH stop
+        # paths (`systemctl stop ha-<res>.target` and the evict/demote stop
+        # of `drbd-services@<res>.target`) reach the faces, and the
+        # `after = [chainTarget appUnit]` order reverses on stop, so
+        # withdrawal runs while the app still lives.
+        PartOf = cfg.chainTarget;
         ConditionPathIsMountPoint = cfg.conditionPath;
       };
       # Block on the tailnet like the serve module does (tailscaled reports
@@ -170,13 +183,25 @@ in {
           echo "${unitName}: ${svc} endpoint config did not converge" >&2
           exit 1
         '';
-        # Graceful removal: clear THIS service's endpoint mapping (never
-        # `reset`/`clear`-everything - the node's other serve/funnel entries
-        # are not ours). Best-effort: if the tailnet is unreachable the device
-        # dying with the host removes the endpoint by itself anyway.
+        # Graceful removal, svc-scoped: drain (stop accepting new conns, existing
+        # ones ride out) THEN clear this service's handler set. NOT bare
+        # `serve clear` without the svc arg and never `reset`: those wipe the
+        # device's WHOLE serve config including the funnels, which are not
+        # ours. Best-effort (|| true): if the tailnet is unreachable the
+        # device dying with the host removes the endpoint by itself anyway.
+        # Measured live-drill defect D1 2026-12-21 18:44: the previous form
+        # `serve --service=svc:X --https=443 off` is INVALID on tailscale
+        # 1.106.5 (rc=1, "invalid argument format"), so the advertisement
+        # never left a gracefully-stopped node and the svc VIP kept
+        # round-robining to the dead origin — svc lane 502 for ~10 min after
+        # an otherwise-clean restore, until a manual drain+clear. Both
+        # subcommands take the `svc:<name>` as a POSITIONAL (trailing
+        # `--yes` errors "invalid number of arguments"; flag-first is the
+        # proven-working form, re-verified rc=0 on akos01 2026-12-21).
         ExecStop = pkgs.writeShellScript "${unitName}-stop" ''
           set -x
-          timeout 30 ${ts} serve ${ep} off --yes || true
+          timeout 30 ${ts} serve --yes drain ${svc} || true
+          timeout 30 ${ts} serve --yes clear ${svc} || true
         '';
       };
       startLimitIntervalSec = 0;
