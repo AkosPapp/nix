@@ -65,6 +65,28 @@
   # bootstrap page already makes; no eval cycle).
   ompInstallerPublicPath = config.MODULES.services.bootstrapInstallers.scripts.omp.publicPath or null;
 
+  windowsInstallerPath = "/install-omp.ps1";
+  windowsFunnelFilename = "omp-windows.ps1";
+  windowsBootstrapScript = let
+    data = {
+      inherit (cfg.bootstrap) version mintUrl mcpUrl;
+      models = {providers = bootstrapProvidersYaml;};
+      settings = bootstrapConfigYaml;
+      files =
+        {
+          "extensions/codex-quota-gate.ts" = codexQuotaGateSource;
+          "extensions/cooldown-watch.ts" = cooldownWatchSource;
+        }
+        // lib.mapAttrs' (name: _: lib.nameValuePair "skills/${name}/SKILL.md" (fleetSkillText name)) cfg.effectiveFleetSkills;
+    };
+  in
+    builtins.replaceStrings ["@@FLEET_DATA@@" "@@MINT_TOKEN@@" "@@SEARCH_TOKEN@@"] [
+      (builtins.toJSON data)
+      mintTokenDefault
+      (lib.optionalString (cfg.bootstrap.mcpUrl != null) "$MCP_PERPLEXITY_TOKEN")
+    ]
+    (builtins.readFile ./omp-bootstrap-windows.ps1);
+
   bootstrapPage = let
     installers = config.MODULES.services.bootstrapInstallers;
     inherit (config.MODULES.networking) traefik;
@@ -103,7 +125,7 @@
     OmniRoute dashboard), and wires <strong>live web search</strong> (a self-hosted,
     free search MCP server behind the same funnel). Refuses NixOS hosts (declare
     <code>MODULES.services.omp</code> there instead).</p>
-    ${lib.optionalString (installers.headerTokens ? omp) ''
+    ${lib.optionalString (installers.headerTokens ? "omp.sh") ''
       <p>Copy-paste, works anywhere (the token rides a HEADER, never a URL anyone logs):</p>
       ${command ''          curl -fsSL -H "X-Install-Token: $BOOTSTRAP_INSTALL_TOKEN" \
                 ${traefik.funnel.urlOf "/install/omp.sh"} | sh''}
@@ -111,6 +133,15 @@
     ${lib.optionalString (publicPath != null) ''
       <p>On the tailnet, the same install without the header:</p>
       ${command "curl https://${traefik.domain}${publicPath} | sh"}
+    ''}
+    ${lib.optionalString cfg.bootstrap.windows.enable ''
+      <h2>Windows</h2>
+      <p>Run in PowerShell on Windows 10/11 x64 or Windows 11 ARM64. The command
+      uses the public Tailscale Funnel; Windows needs neither Tailscale nor the fleet CA.
+      No administrator rights needed. Launch <code>omp</code> from your signed-in,
+      unlocked desktop to use Windows-MCP. It can see the screen and drive apps
+      through mouse and keyboard input, but does not open a network listener.</p>
+      ${command "& ([scriptblock]::Create((irm -UseBasicParsing -ErrorAction Stop -Headers @{'X-Install-Token' = '$BOOTSTRAP_INSTALL_TOKEN'} '${traefik.funnel.urlOf "/install/${windowsFunnelFilename}"}')))"}
     ''}
     <p>From a fleet box that can ssh the target (installs it there, same per-device key mint):</p>
     ${command "omp-deploy [-J root@${traefik.domain}] user@host"}
@@ -1666,6 +1697,8 @@ in {
         consumer still gets the endpoint.
       '';
 
+      windows.enable = mkEnableOption "the native Windows omp installer with local Windows desktop MCP";
+
       pagePath = mkOption {
         type = types.nullOr types.str;
         default = null;
@@ -2030,6 +2063,10 @@ in {
           message = "MODULES.services.omp.bootstrap.providers must name at least one provider - an installer with no gateway is not an installer.";
         }
         {
+          assertion = !cfg.bootstrap.windows.enable || (cfg.bootstrap.providers == ["omniroute"] && cfg.bootstrap.mintUrl != null);
+          message = "The Windows omp installer requires the minted OmniRoute provider only; it does not distribute shared provider keys.";
+        }
+        {
           assertion =
             cfg.bootstrap.providers
             == []
@@ -2063,8 +2100,18 @@ in {
       ];
 
       MODULES.services.bootstrapInstallers.enable = true;
-      MODULES.services.bootstrapInstallers.scripts.omp.script =
-        pkgs.writeText "omp.tmpl" ompBootstrapScript;
+      MODULES.services.bootstrapInstallers.scripts =
+        {omp.script = pkgs.writeText "omp.tmpl" ompBootstrapScript;}
+        // lib.optionalAttrs cfg.bootstrap.windows.enable {
+          omp-windows = {
+            extension = "ps1";
+            publicPath = windowsInstallerPath;
+            script = pkgs.writeText "omp-windows.ps1" windowsBootstrapScript;
+          };
+        };
+      MODULES.services.bootstrapInstallers.headerTokens = lib.optionalAttrs cfg.bootstrap.windows.enable {
+        ${windowsFunnelFilename} = windowsInstallerPath;
+      };
       MODULES.services.bootstrapInstallers.pages.omp = mkIf (cfg.bootstrap.pagePath != null) {
         path = cfg.bootstrap.pagePath;
         source = pkgs.writeText "omp-page.html" bootstrapPage;

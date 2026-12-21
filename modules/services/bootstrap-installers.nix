@@ -53,8 +53,8 @@
       (n:
         ''
           ${pkgs.gettext}/bin/envsubst '${installerVarsStr}' <${cfg.scripts.${n}.script} \
-            >"$rel/install/$BOOTSTRAP_INSTALL_TOKEN/${n}.sh"
-          chmod 0644 "$rel/install/$BOOTSTRAP_INSTALL_TOKEN/${n}.sh"
+            >"$rel/install/$BOOTSTRAP_INSTALL_TOKEN/${n}.${cfg.scripts.${n}.extension}"
+          chmod 0644 "$rel/install/$BOOTSTRAP_INSTALL_TOKEN/${n}.${cfg.scripts.${n}.extension}"
         ''
         # Fixed-path copy (publicPath): same bytes, same key - a tokenless convenience
         # URL for scripts whose embedded key is revocable per the option docs. Files
@@ -191,7 +191,13 @@ in {
         options = {
           script = mkOption {
             type = types.package;
-            description = "Installer script template (a pkgs.writeText'd shell script), served as <attr-name>.sh under the token path.";
+            description = "Installer script template served as <attr-name>.<extension> under the token path.";
+          };
+
+          extension = mkOption {
+            type = types.enum ["sh" "ps1"];
+            default = "sh";
+            description = "Filename extension for the token-gated installer.";
           };
 
           publicPath = mkOption {
@@ -237,10 +243,10 @@ in {
     headerTokens = mkOption {
       type = types.attrsOf types.str;
       default = {};
-      example = {omp = "/install-omp.sh";};
+      example = {"omp.sh" = "/install-omp.sh";};
       description = ''
-        attr name -> file under public/ served at the FIXED funnel path
-        /install/<attr-name>.sh, gated by a REQUEST HEADER instead of a URL segment:
+        Filename (including extension) -> file under public/ served at the FIXED funnel path
+        /install/<filename>, gated by a REQUEST HEADER instead of a URL segment:
         `curl -H "X-Install-Token: <token>" https://<funnel>/install/omp.sh | sh`.
         Why: the URL is what every proxy LOGS (tailscaled, Traefik access logs, any
         intermediate) - a token in the path leaks into all of them; a header does not
@@ -520,7 +526,7 @@ in {
                 alias = "${webDir}/public${s.publicPath}";
                 # served for curl|sh: hand it out as plain text, no MIME sniffing
                 # (nixpkgs' location schema has no default_type option).
-                extraConfig = "default_type text/plain;";
+                extraConfig = "default_type text/plain; charset utf-8;";
               };
             })
             publicScriptNames)
@@ -542,12 +548,13 @@ in {
           # ACL is tmpfiles-stubbed deny-all before the first render, and the
           # render rewrites + nginx-reloads on rotation.
           ++ (lib.mapAttrsToList (n: p: {
-              name = "= /install/${n}.sh";
+              name = "= /install/${n}";
               value = {
                 alias = "${webDir}/public${p}";
                 extraConfig = ''
                   include ${webDir}/acl/${n}.conf;
                   default_type text/plain;
+                  charset utf-8;
                 '';
               };
             })

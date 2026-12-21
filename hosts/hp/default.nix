@@ -722,6 +722,7 @@
   # modules/services/omp.nix's bootstrap block for what the script writes and what it
   # deliberately deviates from.
   MODULES.services.omp.bootstrap.enable = true;
+  MODULES.services.omp.bootstrap.windows.enable = true;
   # The owner's short URL (2026-11-14): `curl https://hp/install-omp.sh | sh` on the
   # tailnet (the step-ca cert covers the apex, the bootstrap-installers apex router
   # answers Host(hp)), and the homepage tile points at the /omp page below, which
@@ -734,7 +735,7 @@
   # (owner ask 2026-11-15): `curl -H "X-Install-Token: <token>"
   # https://hp.tail546fb.ts.net:8443/install/omp.sh | sh`. The token never rides a
   # URL anyone logs; the ACL is the rendered nginx include the render unit maintains.
-  MODULES.services.bootstrapInstallers.headerTokens.omp = "/install-omp.sh";
+  MODULES.services.bootstrapInstallers.headerTokens."omp.sh" = "/install-omp.sh";
   # Per-DEVICE keys for the copied one-liner (owner design 2026-11-15): the script,
   # run on ANY device (no Tailscale needed), mints its own gateway key named after
   # the box (`omp-<hostname>`, dashboard-revocable per device) through the loopback
@@ -771,7 +772,7 @@
   MODULES.services.homepage.services.install-omp = {
     href = "https://${config.MODULES.networking.traefik.domain}${config.MODULES.services.omp.bootstrap.pagePath}";
     icon = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/assets/icon.svg";
-    description = "curl|sh installer for omp";
+    description = "Install omp on Linux, macOS or Windows";
   };
   MODULES.services.omp.bootstrap.pagePath = "/omp";
   MODULES.services.prometheus.enable = true;
