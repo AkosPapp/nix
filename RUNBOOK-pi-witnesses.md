@@ -242,6 +242,23 @@ NOT a rollback trigger — check it is *only* drbd.service that failed
 Pi cards never hit step 1: their shipped images already boot with
 `updates/drbd.ko` 9.3.4 (verified on pi1/pi2 2026-12-21).
 
+### 9.0 Witness quorum math (window GO 2026-12-21, 3-witnesses-dead exposure)
+
+DRBD counts diskful voters and diskless tiebreakers SEPARATELY
+(`quorum majority` in the rendered mesh): two diskful peers up = quorate on
+their own; with ONE diskful peer down, the survivor keeps quorum only while
+it holds the MAJORITY of tiebreakers - and pi3 is NOT enrolled, so the whole
+tiebreaker pool is pi1+pi2, and MAJORITY OF TWO IS TWO: a single witness
+offline already costs a lone surviving data host its quorum -> `on-no-quorum io-error` freezes
+its app writes (deliberate: never ack into a dead mesh) until the window's
+`on-suspended-primary-outdated force-secondary` hands authority over. So
+failover REQUIRES BOTH pi1 and pi2 up next to the survivor, and any single
+witness reboot is an availability event for the degraded pair. pi3's
+enrollment (owner's later step) widens the pool to 3 -> majority 2 -> the
+survivor tolerates losing one witness. Until then: check `drbdadm status
+<res>` shows pi1+pi2 Connected/Diskless BEFORE relying on failover, and
+never schedule either Pi card's reboot without the other verified up.
+
 ### 9.1 Witness nftables backend switch: post-switch checklist (2026-12-21)
 
 Enabling DRBD on a witness flips `networking.nftables.enable`, which moves

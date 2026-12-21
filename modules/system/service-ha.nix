@@ -200,6 +200,9 @@
   renderResource = name: {
     minor,
     port,
+    ... # volsize (zvol sizing) is a storage-side fact, not mesh text:
+    # the renderer MUST stay byte-identical across a volsize bump or the
+    # two data hosts would diverge their /etc/drbd.conf during a resize.
   }: let
     peerBlock = hostName: m: ''
       on ${hostName} {
@@ -218,6 +221,15 @@
         quorum majority;
         on-no-quorum io-error;
         on-no-data-accessible io-error;
+        # on-suspended-primary-outdated force-secondary (window GO
+        # 2026-12-21): with on-no-quorum io-error a quorum-lost Primary
+        # whose peer outran it (it becomes "outdated") would otherwise sit
+        # SUSPENDED holding io-error forever - drbd-reactor logged the
+        # matching WARN and LINBIT's quorum doctrine pairs force-secondary
+        # with the promoter's on-quorum-loss=shutdown: demotion proceeds
+        # (the promote ExecStop runs drbdadm secondary anyway), so the
+        # node hands authority over instead of wedging the resource.
+        on-suspended-primary-outdated force-secondary;
         auto-promote no;
       }
 
@@ -447,13 +459,15 @@ in {
         vaultwarden = {
           minor = 0;
           port = config.PORTS.drbdVaultwarden;
+          volsize = "4G";
         };
         omniroute = {
           minor = 1;
           port = config.PORTS.drbdOmniroute;
+          volsize = "16G";
         };
       };
-      description = "Per resource: minor + replication port, both from the PORTS registry.";
+      description = "Per resource: minor + replication port (both PORTS) + zvol size.";
     };
 
     # Internal cluster facts, so consumers (witness firewall, promoter
@@ -632,6 +646,21 @@ in {
         # (Stock services.drbd renders this unit; this override is
         # additive - everything else from the module stays.)
         serviceConfig.StateDirectory = "drbd";
+        # Mesh-text changes must reach the kernel WITHOUT a restart: the
+        # window GO 2026-12-21 added on-suspended-primary-outdated to the
+        # renderer, and a bare /etc rewrite would leave the kernel running
+        # stale options until reboot (the window had to `drbdadm adjust` by
+        # hand). ExecReload=adjust + reloadTriggers on the rendered conf
+        # derivation: a drbd.conf change activates as a RELOAD (drbdadm
+        # adjust all - live resources absorb the new options), never a
+        # stop/start - a restart would run ExecStop=`drbdadm down all`,
+        # which REFUSES on the open Primary and parks the unit failed
+        # (the defect #9 stranding class again). switch-to-config-ng
+        # prefers X-ReloadIfChanged over restart; an inactive unit is
+        # simply started (adjust on boot is a no-op-safe reconcile).
+        reloadIfChanged = true;
+        reloadTriggers = [config.environment.etc."drbd.conf".source];
+        serviceConfig.ExecReload = "${pkgs.drbd}/bin/drbdadm adjust all";
         serviceConfig.ExecStartPre = pkgs.writeShellScript "drbd-await-tailnet" ''
           set -eu
           own="${activeMembers.${configName}.ip}"
@@ -651,6 +680,46 @@ in {
       # by this module).
       networking.firewall.interfaces.tailscale0.allowedTCPPorts =
         lib.attrValues (lib.mapAttrs (_: r: r.port) cfg.resources);
+
+      # DRBD backing zvols, declared (window GO 2026-12-21): the seed hit
+      # ENOSPC mid-rsync (the omniroute payload densified past the 4G
+      # volume); the fix was applied at runtime only, which is exactly the
+      # drift this unit removes. create-if-absent + property-check: the
+      # unit NEVER shrinks or recreates an existing volume (a volsize
+      # mismatch logs loudly instead of touching the data - growing is a
+      # deliberate `zfs set`, see the comment at the resource defaults).
+      # Ordered before drbd.service (create-md in the enable path needs the
+      # devices); host-side-guarded so non-ZFS nodes (the VM drill uses
+      # loop-backed stand-ins) skip cleanly.
+      systemd.services.ha-zvols = lib.mkIf ((activeMembers.${configName} or {}).role == "data") {
+        description = "Ensure the DRBD backing zvols exist at declared sizes (never shrinks)";
+        requiredBy = ["drbd.service"];
+        before = ["drbd.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = pkgs.writeShellScript "ha-zvols" ''
+            set -eu
+            # host-side guard: no ZFS on this node (drill VMs, retracted
+            # pools) -> nothing to declare.
+            command -v zfs >/dev/null 2>&1 || { echo "ha-zvols: no zfs tooling - skipping"; exit 0; }
+            zfs list zroot/ha >/dev/null 2>&1 || { echo "ha-zvols: zroot/ha absent - skipping (pool not staged)"; exit 0; }
+            ${lib.concatMapStringsSep "\n" (r: let
+              res = cfg.resources.${r};
+            in ''
+              if ! zfs list zroot/ha/${r} >/dev/null 2>&1; then
+                echo "ha-zvols: creating zroot/ha/${r} at ${res.volsize}"
+                zfs create -V ${res.volsize} -o volmode=dev zroot/ha/${r}
+              else
+                cur=$(zfs get -H -o value volsize zroot/ha/${r})
+                if [ "$cur" != "${res.volsize}" ]; then
+                  echo "ha-zvols: zroot/ha/${r} is ''${cur}, declared ${res.volsize} - NOT resizing (grow deliberately: zfs set volsize=${res.volsize} zroot/ha/${r})" >&2
+                fi
+              fi
+            '') (builtins.attrNames cfg.resources)}
+          '';
+        };
+      };
     })
 
     # ---- workload takeover (plan step 3): DATA hosts with manage.<res> ----

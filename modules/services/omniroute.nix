@@ -1571,7 +1571,16 @@ in {
     # reconcilers behind the one fetch/auth/health preamble.
     systemd.services.omniroute-seed-providers = mkIf (cfg.seed.enable && (managedSeedConns != [] || managedKeys != [] || grantSpecs != [])) {
       description = "Reconcile nix-declared OmniRoute provider connections and per-service API keys";
-      after = ["omniroute.service"];
+      # After= (not Requires/Requisite) for the bind mount under takeover
+      # (window GO 2026-12-21: the seed's activation start raced the mount -
+      # its condition read the PRE-mount state): ordering makes the seed wait
+      # for an in-flight var-lib-omniroute.mount job, while a hard dep would
+      # PULL the mount at boot on the dormant node (a bind needs no DRBD - it
+      # would start over the empty dir, the condition would then PASS, and
+      # the seed would curl the dead app to its 120s timeout - the exact
+      # failed-unit regression the gate exists to avoid). After= orders,
+      # never starts: dormant nodes keep skipping silently.
+      after = ["omniroute.service"] ++ lib.optionals takeover ["var-lib-omniroute.mount"];
       # Step-3 dormancy (2026-12-21): while the gateway is under drbd-reactor
       # takeover (MODULES.system.serviceHa.manage.omniroute), this unit's
       # wants=["omniroute.service"] would START the container at every boot -
