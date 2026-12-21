@@ -204,15 +204,33 @@
     # the renderer MUST stay byte-identical across a volsize bump or the
     # two data hosts would diverge their /etc/drbd.conf during a resize.
   }: let
+    # Resync throughput for initial/online recovery (window GO 2026-12-21).
+    # The DRBD 9.2+ default resync-rate is 250 KiB/s per volume; the omniroute
+    # initial resync crawled at 111 KiB/s for ~40 h (measured hp<->akos01
+    # 2026-12-21: out-of-sync 15.85 GiB, done: 0.33->3.74->0.33 % churn). The
+    # 9.2 resync-speed option the task brief names does not exist in this
+    # drbd-utils 9.34.0 grammar (probed live on akos01: `after { resync-speed; }`
+    # and `net { resync-rate; }` are BOTH parse errors); the accepted, byte-
+    # identical-across-members location is the per-data-host `disk { ... }`
+    # block under the volume (see the volume-scoped form below, which
+    # `drbdadm dump` round-trips clean). 100M KiB/s is well past anything the
+    # tailnet + zvol disks can saturate (measured link floor is the limiter,
+    # not this number) - c-plan-ahead 10 keeps the dynamic rate limiter
+    # responsive, c-min-rate 5M stops it throttling to 250k when the source
+    # sees app load. Witness (diskless) hosts render NO disk block, so they
+    # never gain this option and the mesh text stays byte-identical.
+    resyncOptions = "resync-rate 100M; c-plan-ahead 10; c-max-rate 100M; c-min-rate 5M;";
     peerBlock = hostName: m: ''
       on ${hostName} {
         node-id ${toString m.nodeId};
-        device /dev/drbd${toString minor};
-        disk ${
+        volume 0 {
+          device /dev/drbd${toString minor};
+          disk ${
         if m.role == "data"
         then "/dev/zvol/zroot/ha/${name}"
         else "none"
-      };${lib.optionalString (m.role == "data") "\n  meta-disk internal;"}
+      };${lib.optionalString (m.role == "data") "\n    meta-disk internal;\n    disk {\n      ${resyncOptions}\n    }"}
+        }
         address ${m.ip}:${toString port};
       }'';
   in ''
