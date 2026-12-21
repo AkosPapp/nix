@@ -446,6 +446,8 @@ in {
           COROOT_ALERTS_DIAGNOSE_ON = concatStringsSep "," cfg.diagnoseOn;
           COROOT_ALERTS_PROMPT = cfg.prompt;
           COROOT_ALERTS_STATE_DIR = "/var/lib/coroot-alerts";
+          COROOT_ALERTS_RECOVERY_HOLD_SECONDS = toString cfg.recoveryHoldSeconds;
+          COROOT_ALERTS_RECOVERY_MAX_HOLD_SECONDS = toString cfg.recoveryMaxHoldSeconds;
         };
         serviceConfig =
           sandbox
