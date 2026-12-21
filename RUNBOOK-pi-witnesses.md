@@ -386,3 +386,26 @@ drbd-reactor` on hp shows it). Return: `preferred-nodes-policy =
 header) or an explicit `systemctl stop ha-vaultwarden.target` on hp during
 a planned window, then start akos01's target - the promoter will not
 preempt (start-only).
+
+### 10.4 Live-drill procedure notes (omniroute drill 2026-12-21 18:39-19:05,
+evidence /tmp/ha-failover-drill.txt; both points are MEASURED, not theory)
+
+1. **A planned takeover is `drbd-reactorctl evict [--keep-masked] <res>` on
+   the serving node — nothing else.** A plain `systemctl stop ha-<res>.target`
+   on the PREFERRED node is NOT a takeover: the local promoter ("may promote
+   after 0ms") re-grabs the chain ~13-25s later and wins the race against the
+   standby's delayed promote (which then fails closed with "Multiple primaries
+   not allowed" — correct fail-safe, but you have achieved a self-inflicted
+   blip at home and zero failover; measured 18:40:02 attempt-1: ~24s hp blip,
+   akos01 never took over). Use `--keep-masked` when you want the resource to
+   STAY off the evicted node (failback then needs the explicit unmask below);
+   without it the evicted node's promoter can immediately re-grab.
+2. **The runtime mask `evict` leaves clears ONLY via
+   `drbd-reactorctl evict --unmask <res>`.** A bare `systemctl unmask
+   drbd-services@<res>.target` left the unit masked in practice (measured
+   18:48:44: start failed "Unit ... is masked" even after unmask). The evict
+   tool prints "Re-enabling <res>" + "Removed
+   /run/systemd/system/drbd-services@<res>.target" and then a plain
+   `systemctl start drbd-services@<res>.target` brings the chain home
+   (~15-20s when you go straight to the right command; the 113s restore in
+   the drill was mostly flailing at exactly this).
