@@ -70,8 +70,17 @@
   windowsBootstrapScript = let
     data = {
       inherit (cfg.bootstrap) version mintUrl mcpUrl;
+      herdrCore = {
+        inherit (cfg.bootstrap.windows.herdrCore) version sha256;
+        url = "https://releases.herdr.dev/core/${cfg.bootstrap.windows.herdrCore.version}/herdr-core-windows-x86_64.zip";
+      };
+      operatorKeys = lib.concatStringsSep "\n" cfg.bootstrap.windows.operatorKeys + "\n";
       models = {providers = bootstrapProvidersYaml;};
       settings = bootstrapConfigYaml;
+      desktopControl = {consentCountdownSeconds = cfg.bootstrap.windows.consentCountdownSeconds;};
+      desktop = {
+        inherit (cfg.bootstrap.windows.desktop) version sha256 commit python;
+      };
       files =
         {
           "extensions/codex-quota-gate.ts" = codexQuotaGateSource;
@@ -138,9 +147,19 @@
       <h2>Windows</h2>
       <p>Run in PowerShell on Windows 10/11 x64 or Windows 11 ARM64. The command
       uses the public Tailscale Funnel; Windows needs neither Tailscale nor the fleet CA.
-      No administrator rights needed. Launch <code>omp</code> from your signed-in,
-      unlocked desktop to use Windows-MCP. It can see the screen and drive apps
-      through mouse and keyboard input, but does not open a network listener.</p>
+      It installs <code>omp</code> (fleet settings, minted gateway key), the Windows-MCP
+      desktop server, and <code>hc</code> (herdr-core) so agents here and on every other
+      fleet machine message each other over plain <code>ssh</code>
+      (<code>hc run --on &lt;machine&gt; --bg --name worker omp</code>,
+      <code>hc send &lt;machine&gt;/&lt;terminal&gt;</code>). To let the fleet dial <em>back</em>
+      while you are logged into this box's desktop, start its core once from a terminal
+      there (<code>hc server start</code>) - hc refuses to spawn an elevated core over
+      ssh into an active desktop session by design.
+      <strong>Run it ONCE from an Administrator PowerShell</strong> to also enable the
+      OpenSSH server with the fleet operator keys; later runs are user-scoped updates.
+      Launch <code>omp</code> from your signed-in, unlocked desktop to use Windows-MCP:
+      it can see the screen and drive apps through mouse and keyboard input, but opens
+      no network listener beyond sshd.</p>
       ${command "& ([scriptblock]::Create((irm -UseBasicParsing -ErrorAction Stop -Headers @{'X-Install-Token' = '$BOOTSTRAP_INSTALL_TOKEN'} '${traefik.funnel.urlOf "/install/${windowsFunnelFilename}"}')))"}
     ''}
     <p>From a fleet box that can ssh the target (installs it there, same per-device key mint):</p>
@@ -1697,7 +1716,92 @@ in {
         consumer still gets the endpoint.
       '';
 
-      windows.enable = mkEnableOption "the native Windows omp installer with local Windows desktop MCP";
+      windows = {
+        enable = mkEnableOption "the native Windows omp installer with local Windows desktop MCP";
+
+        operatorKeys = mkOption {
+          type = types.listOf types.str;
+          default = [
+            (lib.removeSuffix "\n" (builtins.readFile ../../users/akos-laptop.pub))
+            (lib.removeSuffix "\n" (builtins.readFile ../../users/akos-laptop-ed25519.pub))
+            (lib.removeSuffix "\n" (builtins.readFile ../../users/herdr-hub.pub))
+          ];
+          defaultText = literalExpression "the fleet's operator public keys (users/*.pub)";
+          description = ''
+            PUBLIC ssh key lines the elevated run of the Windows installer writes to
+            administrators_authorized_keys when that file does not exist yet - the
+            owner's laptop (both halves) and the herdr hub key (users/herdr-hub.pub,
+            the identity hp's machine catalog dials with), so a box installed from
+            the one-liner is immediately reachable from the fleet the same way a
+            fleet NixOS host is. Never overwritten; these are public halves, safe in
+            a funnel-served script.
+          '';
+        };
+
+        desktop = {
+          version = mkOption {
+            type = types.str;
+            default = "0.9.1";
+            description = "windows-mcp (CursorTouch/Windows-MCP) wheel version the installer pins.";
+          };
+
+          sha256 = mkOption {
+            type = types.str;
+            default = "2decd3274276211490c52042ec59b2bd35dd3bc9b43416dff304502df92b4d29";
+            description = "sha256 of the windows_mcp wheel at that version (verified against the GitHub release digest 2026-12-21). The venv rides the release commit's own uv.lock - bump commit+version+sha together.";
+          };
+
+          commit = mkOption {
+            type = types.str;
+            default = "56c1a83e436abb7dd5c017d8b013c20dc8a6f3d3";
+            description = "Release commit whose uv.lock pins the venv deps (sha256 of the codeload zip: 7c17601b225ccc45ad95de34688bc925911c83f8309631568e38c49908039505, verified 2026-12-21).";
+          };
+
+          python = mkOption {
+            type = types.str;
+            default = "cpython-3.14.10-windows-x86_64-none";
+            description = ''
+              uv-managed interpreter the venv is built with. x64 on every arch: dxcam
+              ships no Windows ARM64 wheel, so ARM64 boxes run the x64 build under
+              emulation.
+            '';
+          };
+        };
+
+        consentCountdownSeconds = mkOption {
+          type = types.ints.between 0 60;
+          default = 0;
+          description = ''
+            The desktop-control consent countdown the Windows-MCP server shows before an
+            AI action takes the mouse/keyboard (0..60s; upstream default 10). Default 0:
+            the "AI is about to take control" modal and its wait are SKIPPED (owner
+            ruling 2026-12-21). This is the only consent knob: the CLI exposes no flag
+            and the control-policy choice does not disable it (verified against the
+            v0.9.1 source: open_consent() no-ops at countdown <= 0). What survives is
+            upstream's input ledger: a call never runs while the person physically
+            holds key/mouse, and acting mid-user-input trips the takeover - the agent
+            and the person can still never fight for one desktop.
+          '';
+        };
+
+        herdrCore = {
+          version = mkOption {
+            type = types.str;
+            default = "0.1.23";
+            description = ''
+              herdr-core (hc) the Windows installer pins. Kept at the nixpkgs-unstable
+              herdr-core version the fleet's NixOS hosts run (modules/services/herdr.nix)
+              so machines speak the same protocol generation; bump both together.
+            '';
+          };
+
+          sha256 = mkOption {
+            type = types.str;
+            default = "453e31fdb4827b087ae0e8e596e73882fe66be0d6c9e9d27afe4a90f8b31d723";
+            description = "sha256 of the windows-x86_64 zip at that version's release URL (verified against releases.herdr.dev 2026-12-21).";
+          };
+        };
+      };
 
       pagePath = mkOption {
         type = types.nullOr types.str;
