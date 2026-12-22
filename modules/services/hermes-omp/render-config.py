@@ -3,29 +3,32 @@
 
 Written by MODULES.services.hermesOmp (the hermes-omp-refresh unit). Reads
 /etc/omp/models.yml + /etc/omp/config.yml (the catalogue + settings overlay
-omp.nix publishes) and writes HERMES-SPECIFIC copies, for two reasons the
-shared files cannot be plain symlinks (both measured on hp 2026-12-12, in the
-first day of this module):
+omp.nix publishes) and writes HERMES-SPECIFIC copies. The gateway URL passed
+in is the fleet's canonical public clientBaseUrl (omniroute.nix) - stamped
+over whatever the shared file spells, so a stale host-pinned catalogue still
+lands hermes on the failover-following endpoint. Why the stamp remains (and
+why plain symlinks still don't work):
 
-  1. Egress jail. The hermes uid rides hermes-egress, which REJECTs every
-     100.64.0.0/10 destination except pinned ip:port holes. models.yml spells
-     the gateway as https://omniroute.hp/v1, and on the gateway host that name
-     resolves to the machine's OWN tailnet IP:443 - no hole, connection dead
-     (verified: `sudo -u hermes curl https://omniroute.hp/v1/models` -> 000).
-     The jail DOES RETURN 127.0.0.1:PORTS.omniroute, and it is literally the
-     same gateway process Traefik fronts there - so the hermes copy of the
-     catalogue dials loopback instead of the tailnet name. Same route, same
-     key, no firewall widening. (futurelab's public direct URL is untouched:
-     the jail falls through to ACCEPT for public internet.)
+  1. Egress jail (historical driver, retired 2026-12-22). The hermes uid rides
+     hermes-egress, which REJECTs every 100.64.0.0/10 destination except
+     pinned ip:port holes. While models.yml spelled the gateway as
+     https://omniroute.hp/v1 that name resolved on the gateway host to the
+     machine's OWN tailnet IP:443 - no hole, connection dead (verified
+     2026-12-12: `sudo -u hermes curl https://omniroute.hp/v1/models` -> 000),
+     so the renderer rewrote it to 127.0.0.1:PORTS.omniroute. The canonical
+     akosp.app URL resolves to Cloudflare's edge instead: public internet,
+     which the publicDefault=allow jail falls through to ACCEPT exactly like
+     futurelab's direct URL always has. No firewall widening either way.
 
-  2. Memory. mnemopi (omp's session memory) is enabled per-host by
-     MODULES.services.omp.omnirouteMemory, and on hp that means root's own
-     config.yml does NOT carry the block. The hermes account gets it injected
-     here so its parity promise holds without flipping root's behavior: same
-     embedding model + instruct prefix as the laptop profile's block (omp.nix
-     is the literal source), loopback embedding endpoint, per-account memory
-     store (the DB lives under each HOME - this is the same BRAIN-SHAPED
-     memory, not the same memories; nothing shared or synced).
+  2. Memory (still the reason a symlink is impossible). mnemopi (omp's session
+     memory) is enabled per-host by MODULES.services.omp.omnirouteMemory, and
+     on hp that means root's own config.yml does NOT carry the block. The
+     hermes account gets it injected here so its parity promise holds without
+     flipping root's behavior: same embedding model + instruct prefix as the
+     laptop profile's block (omp.nix is the literal source), the same gateway
+     URL as embeddingApiUrl, per-account memory store (the DB lives under each
+     HOME - this is the same BRAIN-SHAPED memory, not the same memories;
+     nothing shared or synced).
 """
 
 import os

@@ -248,7 +248,7 @@ in {
     keyModels = mkOption {
       type = types.nullOr (types.listOf types.str);
       default = null;
-      example = ["futurelab/qwen3.8-flash-next"];
+      example = ["futurelab/main"];
       description = ''
         Model ACL for minted device keys: null = the gateway default "all" (the same
         catalogue every harness sees - the owner's "my exact config" ask), a list =

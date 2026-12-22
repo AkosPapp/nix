@@ -49,29 +49,27 @@
     })
     piThinkingLevelKeys);
 
-  # The gateway takes thinking as vLLM-style chat_template_kwargs (same shape users/akos.nix
-  # hand-writes for the interactive opencode): pi needs compat.thinkingFormat = "chat-template"
-  # to put them on the wire at all, opencode just sends them as model options.
-  thinkingKwargs = e: {
-    chat_template_kwargs = {
-      thinking = true;
-      reasoning_effort = e;
-    };
-  };
-  opencodeVariants =
-    {
-      # Variants merge over the model's base options, so "off" has to switch the base thinking flag
-      # off too.
-      off = {
-        enable_thinking = false;
-        chat_template_kwargs.thinking = false;
+  templateThinking = (modelCatalogEntry.thinkingWire or "openai-reasoning-effort") == "qwen-chat-template";
+  thinkingKwargs = effort:
+    if templateThinking
+    then {
+      chat_template_kwargs = {
+        thinking = true;
+        reasoning_effort = effort;
       };
     }
-    // builtins.listToAttrs (map (e: {
-        name = e;
-        value = thinkingKwargs e;
-      })
-      cfg.modelThinkingLevels);
+    else {reasoning_effort = effort;};
+  opencodeVariants =
+    {
+      off =
+        if templateThinking
+        then {
+          enable_thinking = false;
+          chat_template_kwargs.thinking = false;
+        }
+        else {reasoning_effort = null;};
+    }
+    // lib.genAttrs cfg.modelThinkingLevels thinkingKwargs;
   hasModelThinking = cfg.modelThinkingLevels != [];
   # A startup level only makes sense among the levels the model lists: defaulting a low/medium-only
   # model to xhigh would make every session open with a request the gateway rejects.
@@ -107,22 +105,23 @@
     }
   ));
 
-  # Where model discovery is enabled, the discovered gateway inventory replaces the static
-  # entries by id - including cfg.modelId, whose advertised metadata carries no thinking info.
-  # The override re-asserts exactly what the hand-curated entry says for this model, so the
-  # discovered "futurelab/qwen3.8-flash-next" still thinks the way the gateway's Aqueduct
-  # wants: vLLM-style chat-template kwargs, with the level map in compat (pi lifts compat
-  # reasoning/thinkingLevelMap to the model's top level, the other keys through as-is).
-  qwenDiscoveryOverride = lib.optionalAttrs (hasModelThinking && cfg.modelDiscoverModels) {
-    compat = {
-      reasoning = true;
+  piThinkingCompat =
+    if templateThinking
+    then {
       thinkingFormat = "chat-template";
       chatTemplateKwargs = {
         thinking = {"$var" = "thinking.enabled";};
         reasoning_effort = {"$var" = "thinking.effort";};
       };
-      thinkingLevelMap = piThinkingLevelMap;
-    };
+    }
+    else {supportsReasoningEffort = true;};
+  discoveryOverride = lib.optionalAttrs hasModelThinking {
+    compat =
+      piThinkingCompat
+      // {
+        reasoning = true;
+        thinkingLevelMap = piThinkingLevelMap;
+      };
   };
 
   # The model's own body, spelled per harness but shared between the primary model and the
@@ -148,15 +147,7 @@
     // lib.optionalAttrs hasModelThinking {
       reasoning = true;
       thinkingLevelMap = piThinkingLevelMap;
-      compat = {
-        thinkingFormat = "chat-template";
-        chatTemplateKwargs = {
-          thinking = {"$var" = "thinking.enabled";};
-          # Resolved through thinkingLevelMap, hence the map above is not decoration:
-          # it is what turns pi's level into the gateway's reasoning_effort string.
-          reasoning_effort = {"$var" = "thinking.effort";};
-        };
-      };
+      compat = piThinkingCompat;
     };
   ocModelAttrs =
     lib.optionalAttrs hasModelLimits {
@@ -250,7 +241,7 @@
               }
               // lib.optionalAttrs cfg.modelDiscoverModels {
                 discoverModels = true;
-                modelOverrides."${cfg.modelId}" = qwenDiscoveryOverride;
+                modelOverrides."${cfg.modelId}" = discoveryOverride;
               };
           }
           // backupPiProviders;
@@ -532,9 +523,10 @@ in {
         the public path enabled or every agent fails its first request. (Was /litellm/v1 until
         phase 3, 2026-11-09.)
 
-        A machine that is itself on the tailnet can skip the trip through the Funnel and use the
-        hub's own subdomain instead - modelBaseUrl = "https://omniroute.hp/v1", which is what the
-        interactive configs on a tailnet host speak.
+        A machine that is itself on the tailnet can skip the trip through the Funnel and use a
+        host-pinned subdomain instead - modelBaseUrl = "https://omniroute.hp/v1" (or the tailnet
+        svc URL on a MagicDNS member). Note the fleet's own interactive configs no longer pin a
+        host: since 2026-12-22 they speak the canonical clientBaseUrl (omniroute.nix).
       '';
     };
 
@@ -576,7 +568,7 @@ in {
 
     modelId = mkOption {
       type = types.str;
-      default = "futurelab/qwen3.8-flash-next";
+      default = "futurelab/main";
       description = ''
         Model offered to the harnesses, spelled the way the gateway spells it: the model id its
         /v1/models answers with, vendor prefix included ("futurelab/..." is the Aqueduct
@@ -710,7 +702,7 @@ in {
 
           modelId = mkOption {
             type = types.str;
-            default = "qwen3.8-flash-next";
+            default = "main";
             description = ''
               Model id on the backup gateway, spelled the way THAT gateway wants it (the futurelab
               Aqueduct one takes the bare name - "futurelab/..." is only the fleet gateway's
@@ -735,7 +727,7 @@ in {
         The backup's model entry reuses the primary's settings (modelContextLength,
         modelOutputLength, modelThinkingLevels, modelThinkingDefault, zero cost), which is only
         correct when the backup serves the same model the primary does - the intended shape: the
-        same qwen3.8-flash-next that the gateway's futurelab connection proxies on hp, dialled
+        same main alias that the gateway's FutureLab connection proxies, dialled
         straight to the Aqueduct gateway instead while hp is unreachable.
       '';
     };

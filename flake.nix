@@ -151,19 +151,23 @@
       # akos01 funnel. Expectations THROW at eval via builtins.all, so BUILDING
       # this check IS the run (the fixture's traces name any failure).
       ha-faces = let
-        fixture =
-          (import ./tests/ha-faces-eval.nix {
-            pkgsArg = pkgs;
-            flake = self;
-          }).all;
+        fixture = import ./tests/ha-faces-eval.nix {
+          pkgsArg = pkgs;
+          flake = self;
+        };
+        evalGate = fixture.all;
       in
         # `${true}` interpolates as "1" (Nix bool-to-string), so the script
-        # exits by literal code instead of comparing text.
+        # exits by literal code instead of comparing text. The interpolated
+        # ingressValidate store path is an input derivation, so BUILDING this
+        # check also runs cloudflared's own `tunnel ingress validate` over
+        # the rendered HA ingress (2026-12-22 path-policy fix).
         pkgs.runCommand "ha-faces-eval" {} ''
           mkdir -p "$out"
-          echo "ha-faces eval gate green" > "$out/result"
+          test -e ${fixture.ingressValidate}
+          echo "ha-faces eval gate green (incl. cloudflared ingress validate)" > "$out/result"
           exit ${
-            if fixture
+            if evalGate
             then "0"
             else "1"
           }

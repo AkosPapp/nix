@@ -91,7 +91,7 @@ in {
 
       models = mkOption {
         type = types.listOf types.str;
-        default = ["futurelab/qwen3.8-flash-next"];
+        default = ["futurelab/main"];
         description = ''
           Gateway model ids (connection-prefixed, the spelling /v1/models answers with)
           to preselect as the provider's chat models; the first is marked default. They

@@ -4,7 +4,7 @@
 Two modes, one file, one env (modules/services/vault-search.nix):
 
   index   walk the syncthing vault share, chunk changed .md files, embed each chunk
-          through this host's OmniRoute gateway (futurelab/qwen3-embedding-4b), store
+          through this host's OmniRoute gateway (futurelab/embed), store
           float32 vectors + text + line offsets in a local sqlite db. Incremental:
           a file is re-embedded only when mtime/size/hash changed; a deleted file's
           chunks go with it.
@@ -51,7 +51,7 @@ ZOTERO_ROOT = Path(os.environ["VS_ZOTERO_ROOT"]) if os.environ.get("VS_ZOTERO_RO
 ZOTERO_ATTACHMENT_ROOT = Path(os.environ.get("VS_ZOTERO_ATTACHMENT_ROOT", str(ZOTERO_ROOT)))
 UPSTREAM = os.environ.get("VS_UPSTREAM", "http://127.0.0.1:8102/v1").rstrip("/")
 KEY_FILE = os.environ.get("VS_KEY_FILE", "")
-MODEL = os.environ.get("VS_MODEL", "futurelab/qwen3-embedding-4b")
+MODEL = os.environ.get("VS_MODEL", "futurelab/embed")
 # Qwen3-Embedding query dialect: bare task text in, composed prefix out.
 _TASK = os.environ.get("VS_QUERY_TASK", "")
 QUERY_PREFIX = ("Instruct: " + _TASK + "\nQuery: ") if _TASK else ""

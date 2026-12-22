@@ -22,6 +22,11 @@ in {
     fireflyIii = 8093;
     grafana = 8030;
     homepage = 8082;
+    # The HA/external homepage board (modules/services/homepage.nix
+    # `instances.ha`, design local://faces-abstraction.md §1b) is a SECOND
+    # node process on the same host - its own loopback listener, its own pin
+    # (the duplicate-port assertion below is the guard that 8083 was free).
+    homepageHa = 8083;
     i2pdWebui = 8070;
     immich = 2283;
     loki = 8031;
@@ -231,7 +236,7 @@ in {
     # `--metrics` default and nixpkgs' cloudflared module exposes no flag to move it, so the
     # scrape has to hit wherever it listens (modules/networking/dns/cloudflare.nix).
     cloudflaredMetrics = 35555;
-    # The DRBD-gated `ha` tunnel connector (modules/networking/dns/cloudflare-ha-tunnel.nix)
+    # The DRBD-gated `ha` tunnel connector (modules/networking/ha-faces.nix)
     # is a SECOND cloudflared instance on the same host - both bind their own loopback
     # metrics, so the HA connector gets its own pin (same doctrine: whatever PORTS says is
     # what the generated config binds and what prometheus scrapes, 2026-12-21).

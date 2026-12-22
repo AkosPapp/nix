@@ -523,9 +523,10 @@ in {
       ];
     })
 
-    (mkIf (cfg.enable && (config.MODULES.networking.cloudflareHa.enable or false)) {
+    (mkIf (cfg.enable && (config.MODULES.networking.haFaceTunnels or []) != []) {
       # The DRBD-gated connector's metrics (PORTS.cloudflaredHaMetrics, pinned by
-      # cloudflare-ha-tunnel.nix). up=0 on the dormant host is the HONEST series:
+      # modules/networking/ha-faces.nix; the gate is "any HA tunnel connector is
+      # enabled here"). up=0 on the dormant host is the HONEST series:
       # "this node does not currently hold the public face" - exactly what the
       # failover dashboards want to see flip.
       MODULES.services.prometheus.scrapeJobs = [

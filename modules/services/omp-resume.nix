@@ -155,13 +155,18 @@
     # re-running this unit and for a failed-start retry).
     [ "$("$JQ" -r .boot "$snap")" = "$boot" ] && exit 0
     # A replayed session's first act is a gateway round trip (embedding recall, model
-    # calls), but after boot split-DNS only lands the *.hp zone once tailscale is up
-    # (measured boot 2026-12-10: replay 08:06:46, include 08:06:55 - first recall died
-    # with getaddrinfo ENOTFOUND). Hold until a gateway name resolves, up to a minute,
-    # then replay anyway: tailscale may genuinely be down and the sessions are worth
-    # starting regardless of how degraded.
+    # calls), but the gate name must MATCH the provider URL the session dials: the
+    # fleet default moved to the canonical clientBaseUrl omniroute.akosp.app on
+    # 2026-12-22, so this waits on that name (was omniroute.hp, whose whole story was
+    # split-DNS landing the *.hp zone after boot - measured boot 2026-12-10: replay
+    # 08:06:46, include 08:06:55, first recall died with getaddrinfo ENOTFOUND).
+    # akosp.app resolves through ordinary upstream DNS, so on a host with the internet
+    # up this passes in one loop; the wait still earns its keep on boot, when the
+    # resolver may genuinely not have a path out yet. Hold up to a minute, then replay
+    # anyway: connectivity may be truly down and the sessions are worth starting
+    # regardless of how degraded.
     for _ in $(seq 1 30); do
-      getent hosts omniroute.hp >/dev/null 2>&1 && break
+      getent hosts omniroute.akosp.app >/dev/null 2>&1 && break
       sleep 2
     done
     ${lib.optionalString cfg.waitForDisplay ''

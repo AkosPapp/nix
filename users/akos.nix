@@ -132,9 +132,8 @@
       # Herdr-resumed sessions keep working), and the
       # default model is pinned through a PI_CONFIG_FILES settings overlay so
       # omp does not boot on "first model with a valid key" (pi.nix doctrine).
-      # The default is the module's gateway-route pin (omniroute/futurelab/
-      # qwen3.8-flash-next) on EVERY host (owner call 2026-12-10): sessions pay
-      # the gateway hop to ride its cap, keys and call logs uniformly. The
+      # The default is the gateway route (omniroute/futurelab/main) on every
+      # host, so sessions share its cap, keys and call logs. The
       # direct futurelab provider stays configured and reachable for whatever
       # is not a chat session; mnemopi's embeddings go through the gateway too,
       # via omnirouteMemory.
@@ -153,11 +152,11 @@
         # listed. The `web` role stays on the module's webSearchModel
         # default (SearXNG).
         extraModelRoles = {
-          default = "omniroute/futurelab/qwen3.8-flash-next:medium";
-          smol = "omniroute/futurelab/qwen3.8-flash-next:low";
-          tiny = "omniroute/futurelab/qwen3.8-flash-next:minimal";
-          commit = "omniroute/futurelab/qwen3.8-flash-next:minimal";
-          task = "omniroute/futurelab/qwen3.8-flash-next:medium";
+          default = "omniroute/futurelab/main:high";
+          smol = "omniroute/futurelab/main:low";
+          tiny = "omniroute/futurelab/main:low";
+          commit = "omniroute/futurelab/main:low";
+          task = "omniroute/futurelab/main:high";
           vision = "omniroute/codex/gpt-6.2-sol:medium";
           slow = "omniroute/codex/gpt-6.2-sol:high";
           plan = "omniroute/codex/gpt-6.3-astra:high";

@@ -468,6 +468,11 @@
         note = "the launcher, not the workload; jobs are scoped in slurm.slice (see modules/services/slurm.nix)";
       };
       homepage = boring "homepage-dashboard" (c: (c.services.homepage-dashboard.enable or false));
+      # The HA/external board (modules/services/homepage.nix `instances.ha`,
+      # design local://faces-abstraction.md §1b): the same node-process
+      # runtime as the main board, so the same boring-tier row, predicate
+      # derived from the instance attr it renders for.
+      homepageHa = boring "homepage-dashboard-ha" (c: (c.MODULES.services.homepage.instances.ha.enable or false));
       searx = boring "searx" (c: (c.services.searx.enable or false));
       sftpgo = {
         when = c: (c.services.sftpgo.enable or false);

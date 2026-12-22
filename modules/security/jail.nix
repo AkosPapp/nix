@@ -274,6 +274,20 @@
         ];
         note = "widget backends on loopback; external widgets (weather/stocks) need public 443.";
       };
+      # The HA/external homepage board (modules/services/homepage.nix
+      # `instances.ha`, design local://faces-abstraction.md §1b) is its OWN row,
+      # not a units-widening of the homepage row: jail.nix's hardening fold
+      # reads the TABLE row's units while extracting the module's config keys,
+      # where reading any `config.*` option is a module-system cycle (measured
+      # 2026-12-22 while wiring the board - a derived units list poisons the
+      # whole eval). Own row = own uid-matched egress chain too (stricter than
+      # the design's shared-row sketch). The board ships ZERO secret reads and
+      # ZERO loopback dials (links + one public-443 customapi probe), so it
+      # keeps the default full /run/secrets mask and no loopback allows.
+      homepageHa = {
+        units = ["homepage-dashboard-ha"];
+        note = "HA board: links only; the gateway-count widget dials the PUBLIC face over 443; no secret reads.";
+      };
       searx = {
         units = ["searx"];
         note = "engines are the public internet by definition; redis is a unix socket; tailnet/LAN blocked.";

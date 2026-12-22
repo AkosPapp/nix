@@ -51,13 +51,14 @@
 #                      hermes-egress jail: loopback 53/8102/8096/8112/8153/8155 +
 #                      the pinned coroot peer are RETURNed by their owning
 #                      modules, public internet falls through. NO tailnet
-#                      widening anywhere - which is precisely why models.yml +
-#                      config.yml are RENDERED onto loopback spellings (the
-#                      gateway + searxng tailnet names resolve to this box's own
-#                      100.64/10 address, which the jail correctly refuses; the
-#                      same processes listen on loopback ports the jail DOES
-#                      allow, PORTS.omniroute / PORTS.searx - the searx port is
-#                      this feed's only egress addition, a loopback RETURN).
+#                      widening anywhere - and none needed: since 2026-12-22 the
+#                      gateway is dialed as the canonical PUBLIC clientBaseUrl
+#                      (Cloudflare edge, jail fall-through). SearXNG stays
+#                      rendered onto loopback - its tailnet name resolves to
+#                      this box's own 100.64/10 address, which the jail
+#                      correctly refuses; the same process listens on
+#                      PORTS.searx on loopback, the RETURN the jail DOES allow
+#                      (this feed's only egress addition, a loopback RETURN).
 #                      omp-as-hermes dials what hermes dials: loopback + public,
 #                      nothing on the tailnet except coroot.
 #
@@ -225,17 +226,21 @@
     mv -f ${ompHome}/mcp.json.tmp ${ompHome}/mcp.json
 
     # --- models.yml + config.yml: RENDERED, not symlinked --------------------
-    # The shared files cannot be symlinks: the hermes uid's egress jail REJECTs
-    # the tailnet IP omniroute.hp resolves to on this host, and the shared
-    # config.yml carries no mnemopi block on hp (omnirouteMemory is enabled
-    # per-profile). The renderer rewrites the gateway to the loopback port the
-    # jail DOES RETURN (same process Traefik fronts) and injects the memory
-    # block; see the script's header for both proofs.
+    # The shared files cannot be symlinks: the shared config.yml carries no
+    # mnemopi block on hp (omnirouteMemory is enabled per-profile), so the
+    # renderer injects it. The gateway URL no longer needs a jail rewrite -
+    # since 2026-12-22 the catalogue spells it as the canonical public
+    # clientBaseUrl (Cloudflare edge; the publicDefault=allow jail falls
+    # through to ACCEPT, same as futurelab always did), and the renderer just
+    # stamps the same canonical URL so a stale pre-2026-12-22 shared file
+    # still lands on the failover-following endpoint. (The old loopback
+    # rewrite existed only because omniroute.hp resolved to this box's own
+    # tailnet IP, which the jail REJECTs; see the script's header.)
     # Store inputs make fleet settings changes trigger this renderer on switch.
     ${hermes.package.passthru.hermesVenv}/bin/python3 ${./hermes-omp/render-config.py} \
       ${config.environment.etc."omp/models.yml".source} ${config.environment.etc."omp/config.yml".source} \
       ${ompHome}/models.yml.tmp ${ompHome}/config.yml.tmp \
-      "http://127.0.0.1:${toString config.PORTS.omniroute}/v1" "${cfg.embeddingModel}" \
+      "${config.MODULES.services.omniroute.clientBaseUrl}" "${cfg.embeddingModel}" \
       ${lib.escapeShellArg (
       if config.MODULES.services.searx.enable or false
       then "http://127.0.0.1:${toString config.PORTS.searx}"
@@ -289,7 +294,7 @@ in {
 
     embeddingModel = mkOption {
       type = types.str;
-      default = "futurelab/qwen3-embedding-4b";
+      default = "futurelab/embed";
       description = ''
         The gateway embedding model the injected mnemopi block names - the fleet
         embedding model (its facts live in MODULES.services.modelCatalog; the

@@ -1,9 +1,8 @@
 # PLAN §1.5 / the agent spine: ONE entry per fleet agent model, consumed by every module that
 # has to describe that model to a harness - omp.nix (its provider catalogue), paseo.nix
 # (the installer scripts), paseo-machine.nix (declared harness machines) and
-# hermes-agent.nix (Hermes' own LiteLLM provider block). Before this lived here
-# the qwen3.8-flash-next numbers were restated five times (hp, akos, paseo install defaults, paseo-machine on legion5, hermes)
-# and drift between them means one harness compacts early or one gateway rejects a request.
+# hermes-agent.nix. Keep these limits aligned so clients don't compact early
+# or send requests the provider rejects.
 #
 # Entries carry the FACTS (window sizes, thinking levels, modalities, price); the dialect each
 # consumer renders them in (omp's thinkingLevelMap, Hermes'
@@ -33,7 +32,7 @@
       directName = mkOption {
         type = types.nullOr types.str;
         default = null;
-        example = "qwen3.8-flash-next";
+        example = "main";
         description = ''
           Name this model answers to at its upstream directly (the bare id, where
           the gateway's spelling adds the vendor prefix). Null for models that are
@@ -121,19 +120,17 @@ in {
     models = mkOption {
       type = types.attrsOf (types.submodule modelSubmodule);
       default = {
-        # The fleet's interactive model: FutureLab's Aqueduct gateway (self-hosted at
-        # https://futurelab.robo4you.at), reached either through the fleet gateway
-        # ("futurelab/..." on OmniRoute) or at Aqueduct directly (the bare id - the
-        # prefix only exists in the gateway's spelling). vLLM-served, so thinking
-        # rides the chat_template_kwargs dialect both fronts pass through unchanged.
-        "futurelab/qwen3.8-flash-next" = {
-          directName = "qwen3.8-flash-next";
+        # FutureLab's main alias currently serves nemochonk-nano. Aqueduct accepts
+        # top-level low/high/max, but rejects medium and custom chat templates.
+        "futurelab/main" = {
+          directName = "main";
           contextLength = 524288;
           outputLength = 32768;
-          thinkingLevels = ["low" "medium" "xhigh"];
-          thinkingDefault = "xhigh";
+          thinkingWire = "openai-reasoning-effort";
+          thinkingLevels = ["low" "high" "max"];
+          thinkingDefault = "low";
           modalities = {
-            input = ["text" "image" "video"];
+            input = ["text" "image"];
             output = ["text"];
           };
           cost = {
@@ -350,17 +347,11 @@ in {
             cache_write = 0.25;
           };
         };
-        # The fleet's embedding model (omp/mnemopi's memory vectors, the vault
-        # search index): vLLM-served behind Aqueduct, reached ONLY through the
-        # gateway. directName is deliberately null even though the same Aqueduct
-        # front answers the bare id: every harness renders the static futurelab
-        # provider's model list from `directName != null` rows, and an embedding
-        # model in that list is a chat picker that dies on the first message.
-        # Consumers that embed (omp.nix's mnemopi block,
-        # MODULES.services.vaultSearch) name the gateway spelling directly.
-        "futurelab/qwen3-embedding-4b" = {
-          directName = null;
-          contextLength = 32768;
+        # The embed alias serves the same vectors as the backing model, so existing
+        # memory and vault-search indexes remain compatible. No generated tokens.
+        "futurelab/embed" = {
+          directName = "embed";
+          contextLength = 8192;
           modalities = {
             input = ["text"];
             output = [];

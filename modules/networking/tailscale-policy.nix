@@ -1306,7 +1306,7 @@ in {
             Service HOST advertisement is auto-approved (kb/1552 "Set up
             automatic approval"). The DRBD data hosts advertise the gateway
             service only while the promoter chain runs (modules/networking/
-            tailscale-svc.nix); without auto-approval every failover would
+            ha-faces.nix); without auto-approval every failover would
             strand the service on a pending-console-approval host, defeating
             the point, so the hosts' tag owns approval for the services it
             hosts. (Added 2026-12-21 with the svc:omniroute takeover work.)

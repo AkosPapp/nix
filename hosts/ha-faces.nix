@@ -18,18 +18,38 @@
 # - svc:omniroute: created via the Tailscale API (PUT
 #   /api/v2/tailnet/<tailnet>/services/svc:omniroute, ports ["tcp:443"]; see
 #   RUNBOOK-tailscale-policy.md "Services"); advertised chain-gated by
-#   modules/networking/tailscale-svc.nix on whichever data host is Primary.
+#   modules/networking/ha-faces.nix on whichever data host is Primary.
+# - 2026-12-22 (design local://faces-abstraction.md §1/§7): every NEW tailscale
+#   face needs the SAME one-time API create for its svc object
+#   (`svc:<name>`, ports ["tcp:443"]) - tailscale-sync validates svc:
+#   destinations but NEVER creates them; every NEW cloudflare face needs
+#   `cloudflared tunnel create ha-<res>` + its credentials JSON in sops + a
+#   `tunnels.<name>` line below. This file stays facts-only (values that are
+#   NOT derivable: uuids, sops keys, the omniroute /v1 path pin).
 {
   cloudflareHa = {
+    # The zone fact only: tunnel identity moved under `tunnels` (one tunnel PER
+    # RESOURCE - see modules/networking/ha-faces.nix header for why), keyed by
+    # tunnel name, consumed by the registry's cloudflare sub-face defaults.
     domain = "akosp.app";
-    tunnelName = "ha";
-    uuid = "f711c867-1f88-476b-8ff4-d7d7417423e9";
-    credentialsSecret = "cloudflare/ha_tunnel_credentials";
   };
 
-  tailscaleSvc = {
-    serviceName = "omniroute";
-    # The svc:<name> MagicDNS + TailVIP belongs to this tailnet only; clients
-    # resolve https://omniroute.tail546fb.ts.net (tailnet-internal, not public).
+  tunnels = {
+    # omniroute's live tunnel, UNCHANGED (uuid/credentials as created
+    # 2026-12-21); a ha-vaultwarden-style entry appears only when a CF face is
+    # ever enabled for another resource.
+    ha = {
+      uuid = "f711c867-1f88-476b-8ff4-d7d7417423e9";
+      credentialsSecret = "cloudflare/ha_tunnel_credentials";
+    };
+  };
+
+  faces = {
+    omniroute = {
+      tailscale.svcName = "omniroute";
+      # The svc:<name> MagicDNS + TailVIP belongs to this tailnet only; clients
+      # resolve https://omniroute.tail546fb.ts.net (tailnet-internal, not public).
+      cloudflare.paths = ["^/v1(/|$)"];
+    };
   };
 }

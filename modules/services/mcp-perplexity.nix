@@ -407,7 +407,7 @@ in {
     answerModel = mkOption {
       type = types.str;
       default = "";
-      example = "futurelab/qwen3.8-flash-next";
+      example = "futurelab/main";
       description = ''
         Optional gateway model that turns the SearXNG snippets into a cited
         answer. Empty (default) = no LLM call at all; the agent gets raw ranked

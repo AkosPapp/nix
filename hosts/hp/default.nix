@@ -142,7 +142,7 @@
       # reaches svc:omniroute on its declared 443 (the MagicDNS name
       # https://omniroute.<tailnet>/ resolves to the service's TailVIP; control
       # routes only to the host currently advertising it - which by
-      # modules/networking/tailscale-svc.nix construction is exactly the
+      # modules/networking/ha-faces.nix construction is exactly the
       # DRBD-Primary). autogroup:member = the untagged devices (legion5, phone,
       # future laptops): tagged devices are deliberately NOT widened here -
       # hp/akos01 run the gateway locally, witnesses and baumit keep zero
@@ -153,6 +153,26 @@
         dst = ["svc:omniroute"];
         ip = ["tcp:443"];
         doc = "Members reach the DRBD-gated gateway service svc:omniroute:443 (the tailnet-native HA URL; the advertisement itself is chain-gated, so reach follows the volume).";
+      }
+      # The two faces the haFaces registry added 2026-12-22 (design
+      # local://faces-abstraction.md §7): same shape as the omniroute grant
+      # above - members to the svc VIP on its declared 443, reach follows the
+      # chain-gated advertisement. The vault is tailnet-ONLY by owner call (no
+      # CF face ever); the homepage board's face rides the omniroute volume.
+      # One-time server-side half (NOT this file's job): the svc objects must
+      # exist via the API create (RUNBOOK-tailscale-policy.md "Services") -
+      # tailscale-sync validates svc: destinations, never creates them.
+      {
+        src = ["autogroup:member"];
+        dst = ["svc:vaultwarden"];
+        ip = ["tcp:443"];
+        doc = "Members reach the DRBD-gated vault service svc:vaultwarden:443 (2026-12-22 faces registry: tailnet-only face, advertisement chain-gated on ha-vaultwarden.target).";
+      }
+      {
+        src = ["autogroup:member"];
+        dst = ["svc:homepage"];
+        ip = ["tcp:443"];
+        doc = "Members reach the HA board's tailnet face svc:homepage:443 (2026-12-22 faces registry: https://homepage.<tailnet>/, advertisement chain-gated on ha-omniroute.target - the board follows the gateway volume).";
       }
     ];
     checks = {
@@ -267,6 +287,22 @@
         proto = "tcp";
         accept = ["svc:omniroute:443"];
       };
+      # The twins for the faces added 2026-12-22 (haFaces registry): a console
+      # edit dropping either grant reddens these (svc: destinations are legal
+      # native-test destinations - tailscale-policy.nix's preflight note, found
+      # 2026-12-21 when the first svc: test went in).
+      "member-svc-vaultwarden" = {
+        doc = "The tailnet's vault service answers on its declared port (the tailnet-only face's ACL half).";
+        src = "legion5";
+        proto = "tcp";
+        accept = ["svc:vaultwarden:443"];
+      };
+      "member-svc-homepage" = {
+        doc = "The tailnet's HA-board face answers on its declared port (the board follows the gateway volume; svc routing follows the chain-gated advertisement).";
+        src = "legion5";
+        proto = "tcp";
+        accept = ["svc:homepage:443"];
+      };
       # ---- DRBD witness boundary pins (2026-12-20) ----
       # src tag:ha-witness resolves TODAY (pi1/pi2 enrolled carrying it), so the
       # validator evaluates these against the real grant set: each deny is the
@@ -336,23 +372,23 @@
       "128.130.0.0/15" = ["autogroup:member" "tag:route"]; # TU Wien
       "193.170.72.0/21" = ["autogroup:member" "tag:route"]; # TU lab net
     };
-    autoApprovers.services = let
-      faces = import ../ha-faces.nix;
-    in {
-      # The DRBD data hosts advertise svc:omniroute only while the promoter
-      # chain runs on them (modules/networking/tailscale-svc.nix); without
+    autoApprovers.services = {
+      # The DRBD data hosts advertise the svc faces only while the promoter
+      # chain runs on them (modules/networking/ha-faces.nix); without
       # auto-approval every failover would strand the tailnet URL on a
       # pending-console-approval advertisement - the whole point of the service
       # is zero-touch movement. tag:server is exactly the two data hosts' tag
       # (hosts/*/default.nix tailscale.tags; the Pi witnesses carry it too as
       # of their enrollment - they have NO chain and no gateway, so they can
       # never advertise: the capability is bounded by who can start the unit,
-      # not by who may be approved). 2026-12-21.
-      # The literal name matches the grant + check above (and
-      # hosts/ha-faces.nix tailscaleSvc.serviceName) - keep the three in step;
-      # a faces-import here would make the GRANT's dst depend on a file the
-      # policy renders once per tailnet anyway.
-      "svc:${faces.tailscaleSvc.serviceName}" = ["tag:server"];
+      # not by who may be approved). 2026-12-21; vaultwarden + homepage added
+      # 2026-12-22 with the haFaces registry (one entry per svc: face -
+      # WITHOUT the line, a failover's new endpoint waits for MANUAL approval).
+      # The literal names match the grants + checks above (and the face defs'
+      # tailscale.svcName) - keep them in step.
+      "svc:omniroute" = ["tag:server"];
+      "svc:vaultwarden" = ["tag:server"];
+      "svc:homepage" = ["tag:server"];
     };
     nodeAttrs = [
       {
@@ -708,19 +744,42 @@
     domain = "akosp.app";
     tunnel.uuid = "c5955163-d4b6-4f01-9d60-bb33a57910b8";
   };
-  # The DRBD-gated public face (2026-12-21, design /tmp/ha-single-url.txt):
-  # https://omniroute.akosp.app/v1 rides the dedicated `ha` tunnel whose ONLY
-  # connectors the promoter starts, so the URL follows the volume between hp
-  # and akos01 (<25s blip, drill-measured). The connector unit is chain-gated
-  # (WantedBy=ha-omniroute.target + the bind-mount condition), dormant-inactive
-  # on the non-Primary by construction; see modules/networking/dns/
-  # cloudflare-ha-tunnel.nix for the doc-validated why-a-separate-tunnel.
-  MODULES.networking.cloudflareHa.enable = true;
-  # The tailnet twin (2026-12-21): svc:omniroute -> https://omniroute.<tailnet>/
-  # advertised by the chain owner only (modules/networking/tailscale-svc.nix);
-  # the svc object + its grants/autoApprovers are in the policy below.
-  MODULES.networking.tailscaleSvc.enable = true;
+  # The movable HA faces of the takeover volumes (2026-12-22, design
+  # local://faces-abstraction.md): one `enable` per face, hostname/origin/
+  # chain-coupling/edges all derived from the attr name + PORTS + serviceHa
+  # (modules/networking/ha-faces.nix). IDENTICAL block on both data hosts -
+  # the cross-host parity is pinned by the ha-faces eval fixture.
+  # omniroute keeps BOTH faces exactly as they were live before the registry
+  # absorbed the two singleton modules: same units (cloudflared-tunnel-ha +
+  # tailscale-svc-omniroute), same ingress bytes, same svc VIP - the fixture's
+  # byte-identity pins are the gate.
+  MODULES.networking.haFaces.omniroute = {
+    tailscale.enable = true;
+    cloudflare.enable = true;
+  };
+  # The vault rides the tailnet face ONLY (owner call 2026-12-22): no public
+  # hostname for it, so no CF tunnel for ha-vaultwarden is ever created.
+  MODULES.networking.haFaces.vaultwarden.tailscale.enable = true;
+  # The HA/external board's face (design §1b): three VALUES, no logic - the
+  # face attr (homepageHa) differs from the svc VIP name (homepage) and from
+  # the resource whose volume it follows (the board reports on the gateway,
+  # so it rides ha-omniroute.target). Origin derives from PORTS.homepageHa.
+  MODULES.networking.haFaces.homepageHa = {
+    resource = "omniroute";
+    appUnit = "homepage-dashboard-ha.service";
+    tailscale = {
+      enable = true;
+      svcName = "homepage";
+    };
+  };
+  # Both data hosts run the board (homepage.enable below/akos01:77), so the
+  # HA board instance is declared identically on both - the face is
+  # chain-gated, the board itself always answers (host-local config).
   MODULES.services.homepage.enable = true;
+  MODULES.services.homepage.instances.ha = {
+    enable = true;
+    port = config.PORTS.homepageHa;
+  };
   MODULES.services.firefly-iii.enable = true;
   MODULES.services.gymlog.enable = true;
   # Grafana RETIRED here 2026-11-26 (owner ask): akos01 is the fleet's observability hub -
@@ -738,8 +797,9 @@
   # remove it in the UI when convenient. legion5 keeps its own ollama.
   MODULES.services.ollama.enable = false;
 
-  # hp is the always-on node, so the gateway lives here rather than on the laptop, and it is
-  # https://omniroute.hp that goes in a client config. Providers, combos and API keys are
+  # hp is the always-on node, so the gateway lives here rather than on the laptop. Client
+  # configs speak the canonical https://omniroute.akosp.app/v1 (omniroute.nix clientBaseUrl,
+  # 2026-12-22); https://omniroute.hp stays as the host-pinned tailnet face. Providers, combos and API keys are
   # dashboard state; the nix-seeded connections (openrouter, futurelab) and the first-login
   # password in /var/lib/omniroute/secrets.env (INITIAL_PASSWORD) are omniroute.nix's - see
   # that file's header for the full seed list and the phase-3 history (litellm.nix deleted
@@ -912,6 +972,9 @@
   MODULES.security.jails.mautrix-discord.enable = true;
   MODULES.security.jails.mautrix-jabber.enable = true;
   MODULES.security.jails.homepage.enable = true;
+  # The HA board's own jail row (2026-12-22, design §1b; why not a units-widening
+  # of `homepage`: jail.nix:689 comment).
+  MODULES.security.jails.homepageHa.enable = true;
   MODULES.security.jails.searx.enable = true;
   MODULES.security.jails.prometheus.enable = true;
   MODULES.security.jails.loki.enable = true;
@@ -1202,10 +1265,8 @@
 
   MODULES.services.hermes-agent = {
     enable = true;
-    # Default model = the module's futurelab/qwen3.8-flash-next (owner ask
-    # 2026-12-16, superseding the 2026-12-12 codex/gpt-6.2-sol pin: the codex
-    # pool's quota wall made Hermes idle for hours at a time; flash-next rides
-    # the API-key connection instead). Every gateway model - codex/gpt-6.2-sol
+    # The default futurelab/main uses the API-key connection rather than the
+    # quota-limited Codex pool. Every gateway model - codex/gpt-6.2-sol
     # included - stays switchable per chat via /model (discover_models) with its
     # catalogue window pinned.
     # The agent's dev-loop (owner handoff 2026-12-12): it builds Flask/web apps
@@ -1255,7 +1316,7 @@
 
   # Semantic search over the notes vault (modules/services/vault-search.nix,
   # owner ask 2026-12-12): the indexer embeds changed notes through hp's own
-  # OmniRoute (futurelab/qwen3-embedding-4b, the mnemopi model) into a local
+  # OmniRoute (futurelab/embed, the mnemopi model) into a local
   # sqlite index; the loopback MCP+REST daemon feeds root's omp + Hermes here,
   # and the tailnet reaches it at https://vault-search.hp with the sops gate
   # token (vault-search/token - seed before switch or the daemon fails closed

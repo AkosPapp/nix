@@ -56,7 +56,7 @@
 #                    the unit adopts-or-creates the "futurelab" node, connects to it, and
 #                    seeds the model's manual row (limits/modalities/vision) plus its
 #                    reasoning_efforts capability override from the model catalog - that is
-#                    how /v1/models advertises futurelab/qwen3.8-flash-next with real
+#                    how /v1/models advertises futurelab/main with real
 #                    limits to every harness (upstream reports none). Measured 2026-11-05:
 #                    a compatible-node connection comes up isActive:false on create no
 #                    matter the POST body - the unit always re-PATCHes after create,
@@ -246,11 +246,11 @@
       seedModels = mkOption {
         type = types.nullOr (types.listOf types.str);
         default = null;
-        example = ["futurelab/qwen3.8-flash-next"];
+        example = ["futurelab/main"];
         description = ''
           Names in MODULES.services.modelCatalog to (re)write as this provider's manual
-          model rows via /api/provider-models (an upsert), carrying the catalog's context,
-          output, modalities and vision - plus a reasoning_efforts capability override
+          model rows via /api/provider-models, carrying the catalog's endpoint type,
+          context, output, modalities and vision - plus a reasoning_efforts capability override
           (/api/model-capability-overrides) from thinkingLevels, which is what makes
           /v1/models advertise capabilities.effort_tiers for omp's thinking ladder and
           kilo's variants. Custom endpoints report no limits of their own, so this is
@@ -327,14 +327,13 @@
       # virtual keys ride one connection: OmniRoute rotates them per request
       # (extraApiKeySecrets above) instead of pinning all traffic to a single quota.
       extraApiKeySecrets = ["futurelab_api_key2" "futurelab_api_key3"];
-      seedModels = ["futurelab/qwen3.8-flash-next"];
+      seedModels = ["futurelab/main" "futurelab/embed"];
       # Owner ask 2026-11-13, RE-AFFIRMED 2026-11-30 after a brief raise to 16:
       # never more than FOUR outbound requests to futurelab at once - the upstream
       # admin's hard allowance ("im not allowed to use more"), not a tuning knob.
       # RAISED TO 6 on 2026-12-20 by direct owner instruction (the allowance
-      # grew). The cap is per-CONNECTION and this connection carries exactly
-      # one model (seedModels above), so "maxConcurrent = 6" IS the per-model
-      # limit for futurelab/qwen3.8-flash-next.
+      # grew). Keep this connection's concurrency allowance unchanged when
+      # seeding another model ID.
       # The fleet-side cost of the cap is queueing, and it is real: omp sessions
       # stream 100k+ token contexts for 45-112s (genuine futurelab decode time),
       # so a fifth concurrent request waits (up to the 120s budget below) and can
@@ -387,15 +386,17 @@
       if m.modalities == null
       then ["text"]
       else m.modalities.input or ["text"];
+    embedding = (m.modalities.output or ["text"]) == [];
   in
-    if m.contextLength == null || m.outputLength == null
-    then throw "omniroute.seed: ${nm} needs contextLength and outputLength to seed a model row"
+    if m.contextLength == null || (!embedding && m.outputLength == null)
+    then throw "omniroute.seed: ${nm} needs a context length and, for chat, an output length"
     else {
       modelId =
         if m.directName == null
         then m.gatewayName
         else m.directName;
       inherit (m) contextLength outputLength;
+      inherit embedding;
       vision = builtins.elem "image" inputs;
       inputsCsv = lib.concatStringsSep "," inputs;
       effortsCsv = lib.concatStringsSep "," m.thinkingLevels;
@@ -491,7 +492,7 @@
       models = mkOption {
         type = types.nullOr (types.listOf types.str);
         default = null;
-        example = ["futurelab/qwen3.8-flash-next"];
+        example = ["futurelab/main"];
         description = ''
           Per-key model scoping. null = the unit never touches the key's model ACL (create
           with the gateway default "all", dashboard free to scope it by hand). A list = the
@@ -853,9 +854,51 @@ in {
           What goes in an off-tailnet client's `base_url`: `<funnel origin>/omniroute/v1`.
           Answers only when `enable` is set here and MODULES.networking.traefik.funnel is
           on; callers on the tailnet should use the subdomain (https://omniroute.hp)
-          instead - shorter, no port, never leaves the tailnet.
+          instead - shorter, no port, never leaves the tailnet. Host-pinned like every
+          Funnel face: it answers only while the volume is on THIS host. Consumers that
+          must survive a takeover use `clientBaseUrl` (below) instead.
         '';
       };
+    };
+
+    # The fleet's canonical CLIENT-facing gateway URL (owner ask 2026-12-22): the one
+    # base URL consumer configs default to. The host-pinned faces (omniroute.hp,
+    # omniroute.akos01, the per-host Funnel twins) all stay up for backwards compat,
+    # but new/updated config rides the failover-following URL, so a DRBD takeover
+    # moves the gateway under every client at once with zero repointing. Served by
+    # the `ha` Cloudflare tunnel (modules/networking/ha-faces.nix,
+    # promoter-gated connector) and by the svc:omniroute tailscale service.
+    #
+    # WHY the public akosp.app URL and NOT the Tailscale svc VIP
+    # (https://omniroute.tail546fb.ts.net/v1) as the fleet default - two measured
+    # reasons (2026-12-22 probes):
+    #   1. Hairpin: a node cannot reach a svc VIP it advertises itself, and hp and
+    #      akos01 run omp consumers WHILE advertising the svc via the takeover
+    #      chain (drbd-promote@omniroute + tailscale-svc-omniroute active on hp) -
+    #      so the svc URL breaks exactly on whichever host is Primary.
+    #   2. Resolution: hp/akos01 run dnsmasq split-DNS and deliberately do NOT
+    #      accept Tailscale MagicDNS (split-dns.nix design - do not "fix" it), so
+    #      *.ts.net never resolves there at all. That is a second, deeper cut of
+    #      the same wound: the two hosts with the most omp/hermes consumers cannot
+    #      even look the svc name up.
+    # The akosp.app face reaches ALL vantages - measured 2026-12-22 HTTP 401 (key-
+    # gated, i.e. healthy) from hp 76ms, akos01 505ms, legion5 170ms, laptop 387ms;
+    # its cert is Let's Encrypt (publicly trusted, so Bun's bundled roots accept it
+    # without the NODE_EXTRA_CA_CERTS pin).
+    clientBaseUrl = mkOption {
+      type = types.str;
+      default = "https://omniroute.${(import ../../hosts/ha-faces.nix).cloudflareHa.domain}/v1";
+      defaultText = lib.literalExpression ''"https://omniroute.<ha-faces domain>/v1"'';
+      description = ''
+        The host-independent client-facing gateway URL that follows DRBD failover,
+        served by the haFaces cloudflare face (plus the tailscale svc on
+        MagicDNS-accepting members). Consumers (omp defaultProviders, the bootstrap
+        installer override, paseo model.baseUrl) default to it. The `/v1` suffix is
+        included because every consumer spells base URLs that way (discovery appends
+        only /models). Reachability caveat: akosp.app answers via Cloudflare's edge,
+        so a lab host with the internet down dials the host-pinned tailnet faces
+        instead - that is the deliberate belt-and-suspenders of keeping those.
+      '';
     };
 
     subdomainAliases = mkOption {
@@ -942,7 +985,7 @@ in {
       default = {};
       example = {
         hermes = {};
-        trilium = {models = ["futurelab/qwen3.8-flash-next"];};
+        trilium = {models = ["futurelab/main"];};
       };
       description = ''
         Per-service inference keys the seed unit mints on THIS gateway and writes under
@@ -1694,7 +1737,9 @@ in {
             while IFS= read -r row; do
               mid=$(jq -r .modelId <<<"$row")
               body=$(jq -c --arg p "$provider" \
-                '{provider:$p, modelId:.modelId, max_input_tokens:.contextLength, max_output_tokens:.outputLength, supportsVision:.vision, supportedInputTypes:(.inputsCsv|split(","))}' \
+                '{provider:$p, modelId:.modelId, max_input_tokens:.contextLength, supportsVision:.vision, supportedInputTypes:(.inputsCsv|split(","))}
+                 + (if .embedding then {modelType:"embedding", supportedEndpoints:["embeddings"]}
+                    else {max_output_tokens:.outputLength, supportedEndpoints:["chat"]} end)' \
                 <<<"$row")
               code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$API/api/provider-models" \
                 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$body")

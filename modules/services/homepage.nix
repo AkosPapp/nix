@@ -9,37 +9,105 @@
   cfg = config.MODULES.services.homepage;
   traefik = config.MODULES.networking.traefik;
 
-  # The tile catalogue minus the `enabled = false` hides (omniroute.nix's
-  # subdomainAliases precedent): every group below draws from this set.
-  visibleTiles =
-    lib.filterAttrs (
-      _: s:
-        (
-          if lib.isAttrs s
-          then s.enabled or true
-          else true
-        )
-        != false
-    )
-    cfg.services;
+  # ONE board renderer, N callers (design local://faces-abstraction.md §1c,
+  # extracted verbatim from this module's own grouping pipeline so the default
+  # board's services.yaml render is byte-identical before/after - the ha-faces
+  # eval fixture pins it): takes a {services, categories, category,
+  # fallbackCategory} board and emits the grouped services.yaml value plus the
+  # matching settings.layout. The extra `instances.<n>.board` boards are the
+  # second caller (the homepage HA/external board); the default board keeps
+  # the global `services` map, all ~20 contribution blocks and the Traefik
+  # catch-all UNTOUCHED (the catch-all keys on traefik.services = exactly the
+  # host-pinned fact, so it is default-board-only BY CONSTRUCTION - an HA board
+  # shows only redundant endpoints, an explicit list).
+  renderBoard = board: let
+    # The tile catalogue minus the `enabled = false` hides (omniroute.nix's
+    # subdomainAliases precedent): every group below draws from this set.
+    visibleTiles =
+      lib.filterAttrs (
+        _: s:
+          (
+            if lib.isAttrs s
+            then s.enabled or true
+            else true
+          )
+          != false
+      )
+      board.services;
 
-  # tile -> group name (unmapped tiles must never vanish: they fall into
-  # fallbackCategory, just unsorted).
-  groupOf = name: cfg.category.${name} or cfg.fallbackCategory;
+    # tile -> group name (unmapped tiles must never vanish: they fall into
+    # fallbackCategory, just unsorted).
+    groupOf = name: board.category.${name} or board.fallbackCategory;
 
-  # group -> [tile names] for every NAMED category plus the fallback bucket,
-  # so "which groups does this host actually show" is one lookup.
-  grouped = lib.listToAttrs (
-    map (c: {
-      name = c;
-      value = lib.filter (n: groupOf n == c) (builtins.attrNames visibleTiles);
-    }) (cfg.categories ++ [cfg.fallbackCategory])
-  );
+    # group -> [tile names] for every NAMED category plus the fallback bucket,
+    # so "which groups does this host actually show" is one lookup.
+    grouped = lib.listToAttrs (
+      map (c: {
+        name = c;
+        value = lib.filter (n: groupOf n == c) (builtins.attrNames visibleTiles);
+      })
+      (board.categories ++ [board.fallbackCategory])
+    );
 
-  # categories order first, the fallback group last, empties dropped.
-  usedCategories =
-    lib.filter (c: grouped.${c} != []) cfg.categories
-    ++ lib.optionals (grouped.${cfg.fallbackCategory} != []) [cfg.fallbackCategory];
+    # categories order first, the fallback group last, empties dropped.
+    usedCategories =
+      lib.filter (c: grouped.${c} != []) board.categories
+      ++ lib.optionals (grouped.${board.fallbackCategory} != []) [board.fallbackCategory];
+  in {
+    # services.yaml: one document per group (homepage renders the list order
+    # top-to-bottom; `enabled = false` tiles were already dropped by
+    # visibleTiles - the hide flag stays a module-side control key only).
+    services =
+      map (cat: {
+        ${cat} =
+          map (name: {
+            ${name} =
+              if lib.isAttrs visibleTiles.${name}
+              then builtins.removeAttrs visibleTiles.${name} ["enabled"]
+              else visibleTiles.${name};
+          })
+          grouped.${cat};
+      })
+      usedCategories;
+    # One layout row per populated group (header on: the whole point of the
+    # grouping, owner ask 2026-12-20).
+    layout = lib.genAttrs usedCategories (_: {
+      useEqualHeights = true;
+      header = true;
+      columns = 3;
+      style = "row";
+    });
+  };
+
+  mainBoard = renderBoard cfg;
+
+  yamlFormat = pkgs.formats.yaml {};
+
+  # The resources+clock widget pair, shared by the default board and every
+  # extra board (Rule 2: one definition; the instance mirror below re-renders
+  # the exact same list into its own widgets.yaml).
+  defaultWidgets = [
+    {
+      resources = {
+        cpu = true;
+        memory = true;
+        disk = "/";
+      };
+    }
+    {
+      datetime = {
+        text_size = "xl";
+        format = {
+          timeStyle = "short";
+        };
+      };
+    }
+  ];
+
+  # SYSTEM config under a name the instance submodule can still see: inside a
+  # submodule function `config` is the INSTANCE's own config, so PORTS, the
+  # nixpkgs package and the host name must ride this closure binding.
+  topConfig = config;
 in {
   options.MODULES.services.homepage = {
     enable = mkEnableOption "Homepage dashboard";
@@ -148,6 +216,133 @@ in {
         is a view, the services set stays complete.
       '';
     };
+
+    instances = mkOption {
+      type = types.attrsOf (types.submodule (
+        {
+          name,
+          config,
+          ...
+        }: {
+          options = {
+            enable = mkOption {
+              type = types.bool;
+              default = false;
+              description = "Run this extra homepage board as a second, independent instance (own user, state, config dir, port, unit).";
+            };
+
+            port = mkOption {
+              type = types.nullOr types.port;
+              default = null;
+              example = lib.literalExpression "config.PORTS.homepageHa";
+              description = ''
+                Loopback listener of this board (asserted set when enabled).
+                PORTS is a FLAT registry, not a name generator (ports.nix
+                header doctrine), so the host names the registry entry
+                explicitly (`port = config.PORTS.homepageHa`) instead of the
+                module inventing a keyed lookup - design §1b's one honest
+                value line.
+              '';
+            };
+
+            user = mkOption {
+              type = types.str;
+              default = "homepage-dashboard-${name}";
+              defaultText = lib.literalExpression "\"homepage-dashboard-<instance name>\"";
+              description = ''
+                Static service user (NOT DynamicUser): same audit-#5 doctrine
+                as the main board - a 0400 sops secret needs a nameable owner,
+                and a random per-boot uid cannot be one. PrivateUsers maps it
+                to root inside the namespace, so owner bits still apply.
+              '';
+            };
+
+            allowedExtraHosts = mkOption {
+              type = types.listOf types.str;
+              default = [];
+              example = lib.literalExpression ''[ (lib.removePrefix "https://" config.MODULES.networking.haFaces.homepageHa.tailscale.url) ]'';
+              description = ''
+                Extra Host: values this board answers (besides localhost +
+                127.0.0.1, which are always in). A board reached through its
+                tailnet face receives `Host: <svc>.<tailnet>` and homepage 403s
+                unknown hosts (design §7) - the board-content block feeds this
+                from the DERIVED face URL option, so no board restates a
+                hostname.
+              '';
+            };
+
+            package = mkOption {
+              type = types.raw;
+              default = topConfig.services.homepage-dashboard.package;
+              defaultText = lib.literalExpression "config.services.homepage-dashboard.package";
+              description = "The SAME pinned binary as the main board (the nixpkgs module is always evaluated for it).";
+            };
+
+            environmentFiles = mkOption {
+              type = types.listOf types.path;
+              default = [];
+              description = "systemd EnvironmentFile= paths for this board's widgets (e.g. the minted omniroute key dotenv); parsed root-side at start.";
+            };
+
+            title = mkOption {
+              type = types.nullOr types.str;
+              default = "HA";
+              defaultText = lib.literalExpression "\"HA\"";
+              description = "settings.title of this board (what the header says); the board is meant to read host-independent once viewed through its face URL.";
+            };
+
+            board = {
+              services = mkOption {
+                type = types.attrsOf types.anything;
+                default = {};
+                description = "Tile catalogue of THIS board (same value shape as the global `services`; contribution blocks for the instance write here, and unlike the default board there is no Traefik catch-all - an HA board is an explicit list by definition).";
+              };
+
+              categories = mkOption {
+                type = types.listOf types.str;
+                default = ["HA & Public" "Access"];
+                description = "Group order of this board; a group renders only when the board has a tile in it.";
+              };
+
+              category = mkOption {
+                type = types.attrsOf types.str;
+                default = {};
+                description = "tile name -> group for THIS board (same role as the global `category`, no fleet-wide default map - the extra boards are small explicit lists).";
+              };
+
+              fallbackCategory = mkOption {
+                type = types.str;
+                default = "Apps";
+                description = "Group for tiles this board does not name in `category`.";
+              };
+            };
+
+            widgetUnits = mkOption {
+              type = types.listOf types.str;
+              default = [];
+              internal = true;
+              description = "Internal owner hook: contribution blocks that mount a HOMEPAGE_FILE_ secret for this board declare their sops owner as `homepage-dashboard-<instance>`; the list itself exists so the intent is greppable (the ha board ships zero such mounts).";
+            };
+          };
+        }
+      ));
+      default = {};
+      example = lib.literalExpression ''
+        { ha = { enable = true; port = config.PORTS.homepageHa; }; }
+      '';
+      description = ''
+        Extra homepage boards besides the default one (design
+        local://faces-abstraction.md §1b): each renders its own unit
+        `homepage-dashboard-<name>` on its own port with its own state/config
+        dirs. The RUNTIME lives here once (the nixpkgs module is singleton by
+        path - one unit name, one /etc/homepage-dashboard tree - so a second
+        board CANNOT reuse it; see the disclosure comment at the unit mirror
+        below); the tile CONTENT comes from contribution blocks writing to
+        `<instance>.board.services`, exactly like the per-service blocks write
+        the global map. attrsOf-trap doctrine: default {} with every field
+        default a function of the instance name.
+      '';
+    };
   };
 
   config = lib.mkMerge [
@@ -185,14 +380,7 @@ in {
           headerStyle = "clean";
           hideVersion = true;
           theme = "dark";
-          # One layout row per populated group (header on: the whole point of
-          # the grouping, owner ask 2026-12-20).
-          layout = lib.genAttrs usedCategories (_: {
-            useEqualHeights = true;
-            header = true;
-            columns = 3;
-            style = "row";
-          });
+          layout = mainBoard.layout;
           quicklaunch = {
             searchDescriptions = true;
             hideInternetSearch = false;
@@ -205,39 +393,8 @@ in {
           };
         };
 
-        # services.yaml: one document per group (homepage renders the list order
-        # top-to-bottom; `enabled = false` tiles were already dropped by
-        # visibleTiles - the hide flag stays a module-side control key only).
-        services =
-          map (cat: {
-            ${cat} =
-              map (name: {
-                ${name} =
-                  if lib.isAttrs visibleTiles.${name}
-                  then builtins.removeAttrs visibleTiles.${name} ["enabled"]
-                  else visibleTiles.${name};
-              })
-              grouped.${cat};
-          })
-          usedCategories;
-
-        widgets = [
-          {
-            resources = {
-              cpu = true;
-              memory = true;
-              disk = "/";
-            };
-          }
-          {
-            datetime = {
-              text_size = "xl";
-              format = {
-                timeStyle = "short";
-              };
-            };
-          }
-        ];
+        services = mainBoard.services;
+        widgets = defaultWidgets;
       };
 
       systemd.services.homepage-dashboard.environment = {
@@ -251,6 +408,307 @@ in {
 
       MODULES.services.homepage.services.homepage.icon = "${traefik.urlOf "homepage"}/homepage.ico";
     })
+    # ---- extra boards (design local://faces-abstraction.md §1b/§1c) --------
+    # One mkMerge element per enabled instance: users/groups + the unit + the
+    # rendered config tree. GATE TRIO NOTE: the BOARD is boot-wanted
+    # (multi-user) on every host that enables it - its config is host-local
+    # pure-rendered yaml and it must answer the moment the box is up; only its
+    # FACE (haFaces.<instance>) is chain-gated. That asymmetry is the point:
+    # the board follows the gateway volume it reports on through the face, and
+    # the dormant side's board just sits there serving its own tiles.
+    # ---- extra boards (design local://faces-abstraction.md §1b) -----------
+    # One render per enabled instance: users/groups + the unit + the rendered
+    # config tree. STRUCTURAL NOTE (measured 2026-12-22 while wiring the
+    # board): the iterations over `cfg.instances` may only live in OPTION
+    # VALUE positions (the RHS attrs below), never as an attrset whose KEYS
+    # the module system enumerates on the way to the `instances` prefix -
+    # `lib.mkMerge (mapAttrsToList ... cfg.instances)` as a config element is
+    # a hard module-system cycle (key-extraction of this module's own config
+    # forces the instances option whose definitions key-extraction feeds).
+    # GATE: the BOARD is boot-wanted (multi-user) on every host that enables
+    # it - its config is host-local pure-rendered yaml and it must answer the
+    # moment the box is up; only its FACE (haFaces.<instance>) is chain-gated.
+    # That asymmetry is the point: the board follows the gateway volume it
+    # reports on through the face, and the dormant side's board just sits
+    # there serving its own tiles.
+    {
+      assertions =
+        # Port unset = fail at eval, not at start with `PORT=null`.
+        lib.mapAttrsToList (name: inst: {
+          assertion = !cfg.enable || !inst.enable || inst.port != null;
+          message = "MODULES.services.homepage.instances.${name}: `port` must name the config.PORTS entry (PORTS is a flat registry, the module cannot derive it - design §1b).";
+        })
+        cfg.instances;
+
+      users.users = lib.pipe cfg.instances [
+        (lib.filterAttrs (_: inst: cfg.enable && inst.enable))
+        (lib.mapAttrs' (name: inst: {
+          name = inst.user;
+          value = {
+            isSystemUser = true;
+            group = inst.user;
+          };
+        }))
+      ];
+      users.groups = lib.pipe cfg.instances [
+        (lib.filterAttrs (_: inst: cfg.enable && inst.enable))
+        (lib.mapAttrs' (name: inst: {
+          name = inst.user;
+          value = {};
+        }))
+      ];
+
+      # RULE-2 DISCLOSURE (design §1b): the unit below is a hand-rolled MIRROR
+      # of the nixpkgs homepage-dashboard unit, not a reuse. The nixpkgs module
+      # is singleton BY PATH - its config lives at the fixed
+      # environment.etc."homepage-dashboard/*.yaml" tree and ONE unit name
+      # (nixpkgs nixos/modules/services/misc/homepage-dashboard.nix:226-240
+      # for the etc tree, :241-310 for the unit) - so a second instance on the
+      # same host CANNOT be rendered through it. The shape is that module's,
+      # verbatim, with the two names swapped and the DynamicUser trio replaced
+      # by a static uid (audit #5 doctrine as in the main board's mkForce
+      # above: a 0400 secret needs a nameable owner; PrivateUsers maps it to
+      # root inside the namespace, so owner bits still apply). If nixpkgs'
+      # unit changes, this mirror is the place to notice (the shared package
+      # pin means behavior drift, not version drift).
+      systemd.services = lib.pipe cfg.instances [
+        (lib.filterAttrs (_: inst: cfg.enable && inst.enable))
+        (lib.mapAttrs' (
+          name: inst: let
+            unitName = "homepage-dashboard-${name}";
+            configDir = "/etc/homepage-dashboard-${name}";
+            stateDir = "homepage-dashboard-${name}";
+            board = renderBoard inst.board;
+            allowedHostsStr = lib.concatStringsSep "," (["localhost" "127.0.0.1"] ++ inst.allowedExtraHosts);
+          in {
+            name = unitName;
+            value = {
+              description = "Homepage Dashboard (${name} board)";
+              after = ["network.target"];
+              wantedBy = ["multi-user.target"];
+
+              environment = {
+                HOMEPAGE_CONFIG_DIR = configDir;
+                NIXPKGS_HOMEPAGE_CACHE_DIR = "/var/cache/${stateDir}";
+                PORT = toString inst.port;
+                LOG_TARGETS = "stdout";
+                HOMEPAGE_ALLOWED_HOSTS = allowedHostsStr;
+                HOSTNAME = "127.0.0.1";
+              };
+
+              serviceConfig = {
+                Type = "simple";
+                EnvironmentFile = inst.environmentFiles;
+                StateDirectory = stateDir;
+                CacheDirectory = stateDir;
+                ExecStart = lib.getExe inst.package;
+                Restart = "on-failure";
+                User = inst.user;
+                Group = inst.user;
+                # Same hardening keys as nixpkgs' unit (its :259-296), verbatim.
+                DevicePolicy = "closed";
+                CapabilityBoundingSet = "";
+                RestrictAddressFamilies = [
+                  "AF_INET"
+                  "AF_INET6"
+                  "AF_UNIX"
+                  "AF_NETLINK"
+                ];
+                DeviceAllow = "";
+                NoNewPrivileges = true;
+                PrivateDevices = true;
+                PrivateMounts = true;
+                PrivateTmp = true;
+                PrivateUsers = true;
+                ProtectClock = true;
+                ProtectControlGroups = true;
+                ProtectHome = true;
+                ProtectKernelLogs = true;
+                ProtectKernelModules = true;
+                ProtectKernelTunables = true;
+                ProtectSystem = "strict";
+                LockPersonality = true;
+                RemoveIPC = true;
+                RestrictNamespaces = true;
+                RestrictRealtime = true;
+                RestrictSUIDSGID = true;
+                SystemCallArchitectures = "native";
+                SystemCallFilter = [
+                  "@system-service"
+                  "~@resources"
+                ];
+                ProtectProc = "invisible";
+                ProtectHostname = true;
+                UMask = "0077";
+                # cpu widget requires access to /proc (nixpkgs' own rule, mirrored)
+                ProcSubset =
+                  if lib.any (w: w.resources.cpu or false) defaultWidgets
+                  then "all"
+                  else "pid";
+              };
+
+              # The nixpkgs upgrade-cache-clear preStart, mirrored (its
+              # :303-310 + the issue links there: a stale cache dir after a
+              # version bump breaks the board until wiped).
+              preStart = ''
+                rm -rf "''${NIXPKGS_HOMEPAGE_CACHE_DIR:?}"/*
+              '';
+            };
+          }
+        ))
+      ];
+
+      # The instance's config tree, same files the nixpkgs module renders
+      # (settings/services/widgets/bookmarks), grouped yaml from the SHARED
+      # renderBoard, per-instance state dir = no state bleed.
+      environment.etc = lib.pipe cfg.instances [
+        (lib.filterAttrs (_: inst: cfg.enable && inst.enable))
+        (lib.mapAttrsToList (
+          name: inst: let
+            board = renderBoard inst.board;
+            pre = "homepage-dashboard-${name}";
+          in [
+            {
+              name = "${pre}/settings.yaml";
+              value.source = yamlFormat.generate "settings-${name}.yaml" {
+                title = inst.title;
+                headerStyle = "clean";
+                hideVersion = true;
+                theme = "dark";
+                layout = board.layout;
+                # No quicklaunch here: its search provider is a host-pinned
+                # Traefik URL (the main board's), which an HA board by
+                # definition must not carry.
+              };
+            }
+            {
+              name = "${pre}/services.yaml";
+              value.source = yamlFormat.generate "services-${name}.yaml" board.services;
+            }
+            {
+              name = "${pre}/widgets.yaml";
+              value.source = yamlFormat.generate "widgets-${name}.yaml" defaultWidgets;
+            }
+            {
+              name = "${pre}/bookmarks.yaml";
+              value.source = yamlFormat.generate "bookmarks-${name}.yaml" [];
+            }
+            # The nixpkgs etc tree ALSO ships docker/kubernetes/proxmox yaml +
+            # custom.css/js (nixpkgs homepage-dashboard.nix:227-238) -
+            # homepage COPIES ITS OWN SKELETON into HOMEPAGE_CONFIG_DIR for
+            # every required file that is missing, and /etc is read-only: the
+            # first boot of the ha board crash-looped on
+            # `EROFS ... kubernetes.yaml` (measured akos01 2026-12-22).
+            # Mirroring the complete file set makes the skeleton copy a no-op,
+            # exactly like the main board's (the nixpkgs module renders it).
+            {
+              name = "${pre}/docker.yaml";
+              value.source = yamlFormat.generate "docker-${name}.yaml" {};
+            }
+            {
+              name = "${pre}/kubernetes.yaml";
+              value.source = yamlFormat.generate "kubernetes-${name}.yaml" {};
+            }
+            {
+              name = "${pre}/proxmox.yaml";
+              value.source = yamlFormat.generate "proxmox-${name}.yaml" {};
+            }
+            {
+              name = "${pre}/custom.css";
+              value.text = "";
+            }
+            {
+              name = "${pre}/custom.js";
+              value.text = "";
+            }
+          ]
+        ))
+        (lib.concatLists)
+        lib.listToAttrs
+      ];
+    }
+
+    # The HA/external board's CONTENT (design §1c): links ONLY to the
+    # movable/tailnet-ANSWERING surfaces - face URL options + Funnel funnels,
+    # never traefik.urlOf (host-pinned). An HA board shows redundant
+    # endpoints; a host-pinned tile here would be the exact lie this board
+    # exists to avoid. Lives here (not a twin module): one module owns all
+    # homepage renderers, and every value below is an option read, so even
+    # this block restates no fact.
+    # GATE NOTE: gated on cfg.enable only, NOT on instances.ha.enable - an
+    # mkIf keyed on the same option subtree it contributes to (instances.ha.*)
+    # is a module-system cycle (collecting the definitions of instances.ha.*
+    # would force the condition that reads instances.ha.*). The tiles land in
+    # the (lazy) instance map regardless; a disabled instance renders nothing,
+    # the runtime block below gates on inst.enable where the value is READ.
+    (mkIf cfg.enable (let
+      hf = config.MODULES.networking.haFaces;
+    in {
+      MODULES.services.homepage.instances.ha.allowedExtraHosts = [
+        (lib.removePrefix "https://" hf.homepageHa.tailscale.url)
+      ];
+      MODULES.services.homepage.instances.ha.board.category = {
+        "gateway public" = "HA & Public";
+        gateway = "Access";
+        vault = "Access";
+        board = "Access";
+        "install-omp" = "Access";
+      };
+      MODULES.services.homepage.instances.ha.board.services = {
+        # The gateway's public API face: href = the CF face URL, probe = the
+        # same public path the tile advertises (clientBaseUrl), key = the
+        # gateway host's minted dotenv (hosts set omnirouteKeyFile; the
+        # instance's environmentFiles ride the same value - a non-gateway
+        # host renders the widget without a key and homepage shows the tile
+        # greyed, the honest dormant picture).
+        "gateway public" = {
+          href = hf.omniroute.cloudflare.url;
+          description = "Gateway API (public face, /v1 only)";
+          # Backend-served favicons are out of reach here on purpose: the CF
+          # face only routes ^/v1, the tailnet face's root sits behind the
+          # gateway sign-in - an <img> fetch hits neither usefully (the
+          # mdbook/hermes-app icon-gating lesson, 2026-12-19), so the tile
+          # rides the bundled simple-icons mark like si-mdbook does.
+          icon = "si-openaiproxy";
+        };
+        gateway = {
+          href = hf.omniroute.tailscale.url;
+          description = "Gateway (tailnet svc face)";
+          icon = "si-openaiproxy";
+        };
+        vault = {
+          href = hf.vaultwarden.tailscale.url;
+          description = "Password vault (tailnet only)";
+          icon = "si-vaultwarden";
+        };
+        board = {
+          href = hf.homepageHa.tailscale.url;
+          description = "This board via its tailnet face";
+        };
+        "install-omp" = {
+          href = config.MODULES.networking.traefik.funnel.urlOf "/omp";
+          description = "Install omp (public funnel)";
+          icon = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/assets/icon.svg";
+        };
+      };
+      MODULES.services.homepage.instances.ha.environmentFiles =
+        lib.optionals (config.MODULES.services.omniroute.enable && cfg.omnirouteKeyFile != null) [cfg.omnirouteKeyFile];
+      MODULES.services.homepage.instances.ha.board.services."gateway public".widget = {
+        type = "customapi";
+        url = "${config.MODULES.services.omniroute.clientBaseUrl}/models";
+        headers = {
+          Authorization = "Bearer {{HOMEPAGE_VAR_OMNIROUTE_API_KEY}}";
+        };
+        mappings = [
+          {
+            field = "data";
+            label = "Models";
+            format = "size";
+          }
+        ];
+      };
+    }))
+
     (mkIf (cfg.enable && config.MODULES.services.grafana.enable) {
       # A second sops.secrets declaration pointing at the *same* underlying value (via `key`)
       # as grafana.nix's own, because that one is owned by the grafana uid. Readable by the

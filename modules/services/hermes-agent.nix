@@ -262,7 +262,7 @@ in {
 
     model = mkOption {
       type = types.str;
-      default = "futurelab/qwen3.8-flash-next";
+      default = "futurelab/main";
       description = ''
         Default model, spelled the way the OmniRoute gateway lists it (the same
         connection-prefixed id every harness uses). Any other model the API key
@@ -662,7 +662,19 @@ in {
         providers = {
           omniroute = {
             name = "OmniRoute";
-            api = "http://127.0.0.1:${toString config.PORTS.omniroute}/v1";
+            # Canonical clientBaseUrl (omniroute.nix) since 2026-12-22 - was the
+            # loopback port. The jail permits this by design: akosp.app resolves to
+            # Cloudflare's edge (public internet), and the hermes-egress chain is
+            # publicDefault=allow, so public flows fall through to ACCEPT exactly
+            # like the futurelab direct URL always has. No widening: the loopback
+            # spelling only existed because omniroute.hp resolved to this box's own
+            # tailnet IP, which the jail rejects; the failover-following public URL
+            # never touches the reject ranges. Trade, stated: with the lab internet
+            # down hermes loses the gateway even while the gateway runs beside it
+            # (the old loopback survived that); accepted for DRBD-takeover survival,
+            # which loopback could not give in the split-placement case (gateway on
+            # akos01, hp up).
+            api = config.MODULES.services.omniroute.clientBaseUrl;
             key_env = "OMNIROUTE_API_KEY";
             transport = "chat_completions";
             default_model = cfg.model;

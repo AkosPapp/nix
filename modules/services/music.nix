@@ -274,7 +274,7 @@ in {
 
     llmModel = mkOption {
       type = types.str;
-      default = "futurelab/qwen3.8-flash-next";
+      default = "futurelab/main";
       description = ''
         The gateway chat model the glue's recommender filtering uses
         (LLM_MODEL). Named here, priced/windowed from
@@ -285,7 +285,7 @@ in {
 
     embeddingModel = mkOption {
       type = types.str;
-      default = "futurelab/qwen3-embedding-4b";
+      default = "futurelab/embed";
       description = "The gateway embedding model for the glue's lyrics-embedding search (EMBEDDING_MODEL; the vault-search twin - the fleet's single embedding row).";
     };
 

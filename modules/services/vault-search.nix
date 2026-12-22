@@ -147,7 +147,7 @@ in {
 
     model = mkOption {
       type = types.str;
-      default = "futurelab/qwen3-embedding-4b";
+      default = "futurelab/embed";
       description = ''
         The gateway embedding model. Its facts (window, cost) live in
         MODULES.services.modelCatalog (AGENTS.md Rule 2); the value doubles as

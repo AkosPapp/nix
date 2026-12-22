@@ -65,31 +65,31 @@
       if l != "off" && lib.elem l cfg.model.thinkingLevels
       then l
       else null));
-  # The gateway takes thinking as vLLM-style chat_template_kwargs. pi only puts them on the wire
-  # when compat.thinkingFormat says which dialect, and the $var forms are resolved through
-  # thinkingLevelMap - which is why that map is not decoration. The backslashes are for the shell
-  # heredoc this lands in: the file must end up saying "$var".
-  piCompatJson = ''{"thinkingFormat": "chat-template", "chatTemplateKwargs": {"thinking": {"\$var": "thinking.enabled"}, "reasoning_effort": {"\$var": "thinking.effort"}}}'';
-  # opencode's base options are what a session sends until a variant is chosen: thinking on, at the
-  # default level. Variants merge over them, so "off" has to clear the base flag too.
-  ocOptionsJson = builtins.toJSON {
-    chat_template_kwargs = {
-      thinking = true;
-      reasoning_effort = cfg.model.thinkingDefault;
-    };
-  };
-  ocVariantsJson = builtins.toJSON ({
-      off = {
-        enable_thinking = false;
-        chat_template_kwargs.thinking = false;
-      };
-    }
-    // lib.genAttrs cfg.model.thinkingLevels (e: {
+  templateThinking = (modelCatalogEntry.thinkingWire or "openai-reasoning-effort") == "qwen-chat-template";
+  piCompatJson =
+    if templateThinking
+    then ''{"thinkingFormat": "chat-template", "chatTemplateKwargs": {"thinking": {"\$var": "thinking.enabled"}, "reasoning_effort": {"\$var": "thinking.effort"}}}''
+    else builtins.toJSON {supportsReasoningEffort = true;};
+  thinkingOptions = effort:
+    if templateThinking
+    then {
       chat_template_kwargs = {
         thinking = true;
-        reasoning_effort = e;
+        reasoning_effort = effort;
       };
-    }));
+    }
+    else {reasoning_effort = effort;};
+  ocOptionsJson = builtins.toJSON (thinkingOptions cfg.model.thinkingDefault);
+  ocVariantsJson = builtins.toJSON ({
+      off =
+        if templateThinking
+        then {
+          enable_thinking = false;
+          chat_template_kwargs.thinking = false;
+        }
+        else {reasoning_effort = null;};
+    }
+    // lib.genAttrs cfg.model.thinkingLevels thinkingOptions);
 
   # One-line model entries. $MODEL_ID stays a shell placeholder: the installer
   # learns the model from the hub, it does not hard-code it.
@@ -147,9 +147,10 @@
     set -uo pipefail
 
     PASEO_RELAY_ENDPOINT="${relayPublicHost}"
-    # Model traffic goes to the hub's own OmniRoute gateway, on the same Funnel origin this
-    # script was downloaded from: an installed machine has no Tailscale, so https://omniroute.hp
-    # would not even resolve for it. The key below is a gateway key, which is what authorizes
+    # Model traffic goes to the fleet's canonical OmniRoute gateway URL (public since the
+    # 2026-12-22 clientBaseUrl default; it follows the DRBD failover chain): an installed
+    # machine has no Tailscale, so a tailnet-only name would not even resolve for it.
+    # The key below is a gateway key, which is what authorizes
     # and meters every request - and $MODEL_ID names a model *on the gateway*, so pointing
     # these machines at a different model is a gateway change, not a re-install.
     MODEL_BASE_URL="${cfg.model.baseUrl}"
@@ -1408,16 +1409,17 @@ in {
     model = {
       baseUrl = mkOption {
         type = types.str;
-        default = config.MODULES.services.omniroute.public.baseUrl;
-        defaultText = lib.literalExpression "MODULES.services.omniroute.public.baseUrl";
+        default = config.MODULES.services.omniroute.clientBaseUrl;
+        defaultText = lib.literalExpression "MODULES.services.omniroute.clientBaseUrl";
         description = ''
-          OpenAI-compatible endpoint the installed harnesses talk to: this host's OmniRoute
-          gateway on its public Funnel path. Public because the scripts advertise "no Tailscale
-          needed" - and it has to be that origin rather than https://omniroute.hp, which neither
-          resolves nor has a certificate these machines trust. Needs
-          MODULES.services.omniroute.public.enable: with the route missing the scripts install
-          fine and then fail their first request. (Was litellm.public.baseUrl until that
-          gateway's phase-3 deletion, 2026-11-09.)
+          OpenAI-compatible endpoint the installed harnesses talk to: the canonical
+          failover-following gateway URL (https://omniroute.akosp.app/v1) since
+          2026-12-22, so installed machines survive a DRBD takeover with no reinstall.
+          Public because the scripts advertise "no Tailscale needed" - and it has to be a
+          public origin rather than a tailnet name, which neither resolves nor has a
+          certificate these machines trust. (Was litellm.public.baseUrl until that
+          gateway's phase-3 deletion, 2026-11-09, then this host's Funnel twin until the
+          HA tunnel made a host-independent URL live.)
         '';
       };
 
@@ -1442,7 +1444,7 @@ in {
 
       id = mkOption {
         type = types.str;
-        default = "futurelab/qwen3.8-flash-next";
+        default = "futurelab/main";
         description = ''
           Model the harnesses start on, spelled the way the gateway wants: a model id
           `/v1/models` answers with, which is why it still carries a vendor prefix -
@@ -1581,15 +1583,19 @@ in {
         message = "MODULES.services.paseo needs MODULES.networking.tailscale for the relay's Funnel.";
       }
       {
-        # The installers are advertised as needing no Tailscale, so their default model endpoint is
-        # the public one - which only exists if omniroute.nix registers its route on this host.
+        # Funnel-specific guard: an explicit baseUrl naming THIS HOST's Funnel route only answers
+        # if omniroute.nix registers that route here. The module default moved to the host-
+        # independent clientBaseUrl on 2026-12-22 (the public akosp.app face needs no local
+        # public.enable), so this only fires for a host that pins the old funnel spelling while
+        # having turned the funnel path off.
         assertion = cfg.model.baseUrl != config.MODULES.services.omniroute.public.baseUrl || config.MODULES.services.omniroute.public.enable;
         message = ''
           MODULES.services.paseo installs harnesses that point at
-          "${cfg.model.baseUrl}" (the default, MODULES.services.omniroute.public.baseUrl), but
+          "${cfg.model.baseUrl}" (this host's Funnel URL), but
           MODULES.services.omniroute.public.enable is off, so no route answers there: every agent on
           an installed machine would fail its first request. Enable the gateway's public path, or
-          set MODULES.services.paseo.model.baseUrl to an endpoint off-tailnet machines can reach.
+          leave MODULES.services.paseo.model.baseUrl at its clientBaseUrl default / point it at an
+          endpoint off-tailnet machines can reach.
         '';
       }
       {

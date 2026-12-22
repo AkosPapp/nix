@@ -62,8 +62,9 @@
     MODULES.services.syncthing.deviceID = "ZNMNOF4-NH6MXMO-VCFTEPL-4CUQ2DC-Y7VR6WI-NHFOUKS-OK2GXAR-A7SVWQ2";
     MODULES.networking.traefik.enable = true;
     # omp for root (owner ask 2026-11-27; akos has no uid here, same shape as hp's root
-    # block). The omniroute provider's https://omniroute.hp/v1 default reaches hp's
-    # gateway over tailnet DNS + the step-ca root trust; futurelab keeps the direct path.
+    # block). The omniroute provider's default is the canonical clientBaseUrl
+    # (https://omniroute.akosp.app/v1 since 2026-12-22) - it follows the DRBD volume,
+    # so this config works whichever host is Primary; futurelab keeps the direct path.
     MODULES.services.omp = {
       enable = true;
       users = ["root"];
@@ -112,6 +113,9 @@
     # chain only stops NEW outbound flows, replies ride conntrack.
     MODULES.security.jails.postgresql.enable = true;
     MODULES.security.jails.homepage.enable = true;
+    # The HA board's own jail row (2026-12-22, design §1b; why not a units-widening
+    # of `homepage`: jail.nix:689 comment).
+    MODULES.security.jails.homepageHa.enable = true;
     MODULES.security.jails.searx.enable = true;
     MODULES.security.jails.prometheus.enable = true;
     MODULES.security.jails.loki.enable = true;
@@ -140,7 +144,7 @@
     # deliberately OFF here: the hp door is the logged edge, this is the
     # failover belt). The `ha`-tunnel connector + svc advertisement from that
     # change ride the promoter chain, NOT this table's boot path - the units
-    # ship their own edges (tailscale-svc.nix adds the service-proxy ingress).
+    # ship their own edges (ha-faces.nix adds the service-proxy ingress).
     MODULES.security.audit.enable = true;
     MODULES.security.audit.execUsers = ["postgres"];
     # PLAN §4: L1 on this box; the hp replica (L2) arrives pushed - no local schedule
@@ -548,16 +552,34 @@
     # below; this face is the belt for "hp or the CF edge is down AND we failed
     # over". Same path shape as hp's, so an off-tailnet client can hold both.
     MODULES.services.omniroute.public.enable = true;
-    # The two movable HA faces, configured IDENTICALLY on both data hosts
-    # (design /tmp/ha-single-url.txt; values come from hosts/ha-faces.nix):
-    # the connector/advertisement units are chain-gated (WantedBy =
-    # ha-omniroute.target, ConditionPathIsMountPoint on the DRBD bind), so
-    # while the volume is Secondary here BOTH stay dormant-inactive - the
-    # failover switch (the promoter starting the chain) starts them, and
-    # nothing boot- or activation-wanted can put a second connector or a
-    # second service endpoint on the shared hostnames.
-    MODULES.networking.cloudflareHa.enable = true;
-    MODULES.networking.tailscaleSvc.enable = true;
+    # The movable HA faces, configured IDENTICALLY on both data hosts (design
+    # local://faces-abstraction.md; the non-derivable values come from
+    # hosts/ha-faces.nix): the connector/advertisement units are chain-gated
+    # (WantedBy = ha-<res>.target, ConditionPathIsMountPoint on the DRBD
+    # bind), so while a volume is Secondary here its faces stay
+    # dormant-inactive - the failover switch (the promoter starting the
+    # chain) starts them, and nothing boot- or activation-wanted can put a
+    # second connector or a second service endpoint on the shared names.
+    MODULES.networking.haFaces.omniroute = {
+      tailscale.enable = true;
+      cloudflare.enable = true;
+    };
+    MODULES.networking.haFaces.vaultwarden.tailscale.enable = true;
+    MODULES.networking.haFaces.homepageHa = {
+      resource = "omniroute";
+      appUnit = "homepage-dashboard-ha.service";
+      tailscale = {
+        enable = true;
+        svcName = "homepage";
+      };
+    };
+    # The board itself runs on BOTH hosts (this host has homepage.enable =
+    # true above): host-local config, boot-wanted; only its FACE follows the
+    # volume. Same two lines as hp - the parity is fixture-pinned.
+    MODULES.services.homepage.instances.ha = {
+      enable = true;
+      port = config.PORTS.homepageHa;
+    };
     # open-webui.nix defaults enable to omniroute.enable (its docstring),
     # so enabling the gateway here would ALSO boot a second, UNMANAGED chat
     # container on akos01 (WantedBy=multi-user, its own /var/lib volume,
