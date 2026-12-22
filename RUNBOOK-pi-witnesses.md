@@ -113,18 +113,20 @@ networks' Wi-Fi passwords and re-sealing every card.
 4. Record each assigned 100.x address in the cluster inventory
    `hosts/ha-inventory.nix` (`members.piN.ip`) **as it enrolls** — only real
    enrolled addresses, never invented placeholders (pi1 = 100.77.244.21 and
-   pi2 = 100.107.55.82 are recorded enrolled 2026-12-20). The per-card
+   pi2 = 100.107.55.82 recorded enrolled 2026-12-20; pi3 = 100.108.178.69
+   recorded enrolled + activated 2026-12-21, §11). The per-card
    `WITNESS.witnessIPs` option (`hosts/witnesses/pi.nix`) is now only an
    optional per-card override; the inventory feeds the single DRBD renderer
    plus its fail-closed gate.
 
-   **Active quorum set: two diskful voters (hp, akos01) + two diskless
-   tiebreakers (pi1, pi2).** Quorum semantics with these roles are not
-   "four equal voters":
+   **Active quorum set: two diskful voters (hp, akos01) + three diskless
+   tiebreakers (pi1, pi2, pi3 — since 2026-12-21, §11).** Quorum semantics
+   with these roles are not "N equal voters":
    - Both data hosts connected → quorate; no tiebreaker vote is needed.
    - On loss of one diskful peer, the surviving data host **retains**
-     quorum only with BOTH tiebreakers connected on its side (2 of 2).
-     One tiebreaker is not enough.
+     quorum only with the MAJORITY of tiebreakers connected on its side
+     (2 of 3). One tiebreaker alone is not enough; with three in the pool
+     the survivor tolerates losing exactly one.
    - A side that has lost quorum cannot regain it by reconnecting
      witnesses alone — regaining needs the diskful peer back (or a
      separately authorized failover). Tiebreaker votes retain quorum
@@ -133,16 +135,17 @@ networks' Wi-Fi passwords and re-sealing every card.
    tie-break and freezes failover — an incident to repair, not a mode to
    run in. Never remove a member from the inventory to "fix" a tie.
 
-   pi3 is deferred: its sealed key is unspent and valid to 2027-01-02.
-   Enrolling pi3 (or any witness) changes nothing in DRBD by itself —
+   Enrolling a witness (or any card) changes nothing in DRBD by itself —
    membership follows the inventory, and changing the active set is an
    explicit, coordinated update (edit `hosts/ha-inventory.nix`, rebuild
-   every member from byte-identical rendered config). Add/remove never
-   happens implicitly.
-   `WITNESS.enableDrbd` (≡ `MODULES.system.serviceHa.enable`) stays false;
-   the module's fail-closed assertions block enablement until the
-   inventory's member addresses are recorded, distinct, and inside
-   100.64.0.0/10.
+   every member from byte-identical rendered config — the full-rollout
+   order that kept every live connection through the pi3 addition is
+   §11). Add/remove never happens implicitly.
+   `WITNESS.enableDrbd` (≡ `MODULES.system.serviceHa.enable`) ships false on
+   a base card and is flipped true only at its GO (pi1/pi2/pi3 all true
+   since 2026-12-21); the module's fail-closed assertions block enablement
+   until the inventory's member addresses are recorded, distinct, and
+   inside 100.64.0.0/10.
 
 ## 5. Placement and acceptance
 
@@ -165,9 +168,8 @@ RAM, swap and SD-write evidence reflects real exit load.
 
 Failover stays blocked until, under separate authorization, hp and
 akos01 run as DRBD 9 data servers and quorum plus failover pass the
-ACTIVE-mesh test - four nodes today (hp, akos01, pi1, pi2; pi3 is a
-reserved id, `active=false` in hosts/ha-inventory.nix until it joins),
-five once pi3 enrolls and is activated deliberately. Never force
+ACTIVE-mesh test - the full five nodes are live since 2026-12-21 (hp,
+akos01, pi1, pi2, pi3; pi3 onboarded per §11). Never force
 promotion by elapsed time.
 
 ## 7. SD wear: steady-state logging (pi.nix "SD-card wear" block)
@@ -242,22 +244,22 @@ NOT a rollback trigger — check it is *only* drbd.service that failed
 Pi cards never hit step 1: their shipped images already boot with
 `updates/drbd.ko` 9.3.4 (verified on pi1/pi2 2026-12-21).
 
-### 9.0 Witness quorum math (window GO 2026-12-21, 3-witnesses-dead exposure)
+### 9.0 Witness quorum math (window GO 2026-12-21; pool 2 then, 3 since §11)
 
 DRBD counts diskful voters and diskless tiebreakers SEPARATELY
 (`quorum majority` in the rendered mesh): two diskful peers up = quorate on
 their own; with ONE diskful peer down, the survivor keeps quorum only while
-it holds the MAJORITY of tiebreakers - and pi3 is NOT enrolled, so the whole
-tiebreaker pool is pi1+pi2, and MAJORITY OF TWO IS TWO: a single witness
-offline already costs a lone surviving data host its quorum -> `on-no-quorum io-error` freezes
-its app writes (deliberate: never ack into a dead mesh) until the window's
-`on-suspended-primary-outdated force-secondary` hands authority over. So
-failover REQUIRES BOTH pi1 and pi2 up next to the survivor, and any single
-witness reboot is an availability event for the degraded pair. pi3's
-enrollment (owner's later step) widens the pool to 3 -> majority 2 -> the
-survivor tolerates losing one witness. Until then: check `drbdadm status
-<res>` shows pi1+pi2 Connected/Diskless BEFORE relying on failover, and
-never schedule either Pi card's reboot without the other verified up.
+it holds the MAJORITY of tiebreakers. History of the exposure: earlier on
+2026-12-21 the pool was only pi1+pi2, and MAJORITY OF TWO IS TWO - a single
+witness offline cost a lone surviving data host its quorum -> `on-no-quorum
+io-error` froze its app writes (deliberate: never ack into a dead mesh)
+until the window's `on-suspended-primary-outdated force-secondary` handed
+authority over; any single witness reboot was an availability event for the
+degraded pair. That ended with pi3's onboarding (same day, §11): the pool
+is now 3 -> majority 2 -> the survivor tolerates losing exactly ONE
+witness. Standing rule: check `drbdadm status <res>` shows at least TWO of
+pi1/pi2/pi3 Connected/Diskless BEFORE relying on failover, and never
+schedule a Pi card's reboot without two more verified up.
 
 ### 9.1 Witness nftables backend switch: post-switch checklist (2026-12-21)
 
@@ -409,3 +411,72 @@ evidence /tmp/ha-failover-drill.txt; both points are MEASURED, not theory)
    `systemctl start drbd-services@<res>.target` brings the chain home
    (~15-20s when you go straight to the right command; the 113s restore in
    the drill was mostly flailing at exactly this).
+3. **Hazard (2026-12-22, measured): an `evict --keep-masked` on the HOME node
+   MUST be closed with `drbd-reactorctl evict --unmask <res>` when the planned
+   window ends — the mask outlives the window and is the failover inhibitor,
+   not DRBD.** After drill-2 the masked drbd-services@omniroute.target sat
+   unreleased ~8h (unmask left at 18:50 was overridden by the restore-evict
+   sequence); during akos01's 03:30 GC-storm outage hp could NOT retake
+   omniroute although it held quorum — journal 04:14:38/04:14:58/04:15:49:
+   "Failed to start drbd-services@omniroute.target: Unit ... is masked" x4 —
+   and the public URL 530'd until the manual unmask at 06:19. Rule: the window
+   is not over until `systemctl is-masked drbd-services@<res>.target` says
+   `no` on BOTH data hosts.
+
+## 11. pi3 onboarding + five-node rollout record (2026-12-21)
+
+Owner flashed and booted the third sealed card. Facts:
+
+- **pi3 = Raspberry Pi 3 Model B Rev 1.2 (plain 3B, CYW43430, 2.4 GHz only)**
+  — not a 3B+ as an older comment in `hosts/witnesses/pi.nix` assumed
+  (verified at onboarding: devicetree model + boot line `brcmfmac43430`;
+  comment fixed). Enrolled from its sealed single-use key
+  (`pi-tailscale-enroll.service`, key spent and deleted); auto-approved by
+  the tailnet policy carrying `tag:server,tag:ha-witness`.
+  **Tailnet address 100.108.178.69** — recorded in `hosts/ha-inventory.nix`
+  (`members.pi3.ip`, `active = true`, node id 4 per doctrine).
+- Health at onboarding: `systemctl --failed` empty, MemAvailable ~600 MiB,
+  load ~0.2, `pi-exit-guard` active; §9.1 firewall checklist green after
+  its switch (ha_exit_guard=1, ha_witness=1, default-deny kept).
+
+**Rollout order (additive: pi1+pi2 connections were never dropped, so
+quorum was safe at every step):** the five-node mesh text differs from the
+four-node text, so every member must run the new closure before its
+`drbdadm adjust` accepts the new peer — drbdadm refuses peers whose
+resource text mismatches. Order actually used:
+
+1. Inventory edit (`pi3.active=true` + ip) + `WITNESS.enableDrbd = true` in
+   `hosts/witnesses/pi3.nix`; closures rebuilt from ONE tree (the eval gate
+   `nix eval .#checks... || tests/service-ha-inventory.nix → all=true`
+   proves all five render byte-identical mesh text).
+2. **pi3 first** (`nix copy` + `switch-to-configuration switch`): brand-new
+   node, zero established connections — switching it can only ADD. Its
+   drbd.service starts diskless and sits `Connecting` to all four peers;
+   three accept it as soon as THEY have the new text.
+3. **pi1, then pi2** (same channel). Their switch RELOADS drbd.service
+   (`reloadIfChanged` → `drbdadm adjust all`, never a stop — a restart
+   would run `drbdadm down all` and refuse on connected resources); the
+   established hp/akos01 links were untouched across it (measured: witness
+   status shows every peer still Connected after the switch, NRestarts=0
+   for tailscaled, apps nowhere near these units).
+4. **akos01, then hp** (data hosts, last — both diskful voters keep their
+   existing 2-witness pool until the switch lands, and pi3's own votes are
+   live within one retry cycle after it). Same reload path; the omniroute
+   resync-congestion flapping the 2026-12-21 window saw (dmesg rv=-15) does
+   NOT apply to an `adjust` of an already-established resource: it only
+   adds the new peer's connection. Verify after each:
+   `drbdadm status` shows pi3 Diskless Connected on BOTH resources and
+   `quorum:yes` (hp-side check: `drbdadm status <res> | grep quorum` —
+   the field prints on the resource line when asked via `drbdsetup status
+   --json`).
+
+Acceptance (all five nodes): each data host shows pi1+pi2+pi3
+Diskless/Connected on vaultwarden AND omniroute with `quorum: yes`; pi3
+shows all four peers; the tiebreaker pool is 3, majority 2 (§9.0) — a
+single witness reboot no longer freezes failover of the degraded pair.
+
+Coordination note: hp was under another agent's switch lock
+(`/tmp/ha-hp-switch.lock`) at pi3-switch time; its face-fix commits
+(52dd309) were folded UNDER this onboarding's closure (rebuilt on top of
+0e7e170), so exactly one hp switch carried both — dry-activate restart-set
+recorded in /tmp/ha-pi3-onboard.txt before acting.

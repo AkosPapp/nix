@@ -10,8 +10,9 @@
 # (100.64.0.0/10). Membership is explicit per member in
 # hosts/ha-inventory.nix (`active`): an active member with a missing or
 # invalid address fails enablement - selected peers are never silently
-# dropped - while a reserved-inactive one (pi3) is excluded from the
-# rendered mesh entirely.
+# dropped - while a reserved-inactive one is excluded from the rendered
+# mesh entirely (no inactive member remains as of 2026-12-21: pi3 joined
+# with its address recorded).
 #
 # The version pair (LINBIT driver 9.3.4 built against each host's own
 # kernel + drbd-utils 9.34.0) is INSTALLED for cluster members while
@@ -115,8 +116,9 @@
   # sense (RUNBOOK §4.4): diskful voters and diskless tiebreakers are
   # counted separately - both diskful peers up is quorate on its own, and
   # after losing one diskful peer the survivor RETAINS quorum only with the
-  # majority of tiebreakers on its side (both, in a 2-witness mesh) and
-  # only if it was previously quorate. A lone data host without tiebreaker
+  # majority of tiebreakers on its side (2 of the 3 in the live mesh since
+  # pi3 joined 2026-12-21; both, in the earlier 2-witness mesh) and only
+  # if it was previously quorate. A lone data host without tiebreaker
   # majority can never win authority.
   activeMembers = lib.filterAttrs (_: m: m.active) members;
   dataMembers = lib.filterAttrs (_: m: m.role == "data") activeMembers;
@@ -151,8 +153,9 @@
     lib.sort (a: b: a < b) (lib.attrNames dataMembers)
     == lib.sort (a: b: a < b) [cfg.preferredHost cfg.standbyHost]
     && cfg.preferredHost != cfg.standbyHost;
-  # The two data nodes AND at least two active witnesses are required;
-  # the third is a deliberate future addition (flip `active` + record IP).
+  # The two data nodes AND at least two active witnesses are required (the
+  # floor, not the shape: the live mesh carries all three since 2026-12-21,
+  # and the floor keeps the gate green through a deliberate de-activation).
   topologySized = dataPairIsDeclared && (lib.length (lib.attrNames activeWitnesses) >= 2);
 
   # NOT config.services.tailscale.enable: reading it drags

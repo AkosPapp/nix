@@ -24,11 +24,10 @@
 # `tailscale up` as root (interactive login URL), then record the address
 # in hosts/ha-inventory.nix (piN.ip + piN.active=true together: an ACTIVE
 # member with no address fails enable - selected peers are never dropped),
-# flip WITNESS.enableDrbd, rebuild. pi3 is a RESERVED id, membership
-# deferred (2026-12-21): the shipped mesh runs on the active members
-# (hp, akos01, pi1, pi2), and enabling the third witness is one deliberate
-# inventory edit. Node ids stay doctrine: 0 hp, 1 akos01, 2..4 = pi1..pi3;
-# never renumber once enrolled.
+# flip WITNESS.enableDrbd, rebuild. All three witnesses joined by
+# 2026-12-21 (pi3 flashed+booted by the owner that day): the shipped mesh
+# is the full five-member active set. Node ids stay doctrine: 0 hp,
+# 1 akos01, 2..4 = pi1..pi3; never renumber once enrolled.
 {
   config,
   lib,
@@ -129,7 +128,9 @@ in {
     networking.networkmanager.enable = true;
 
     # ---- Wi-Fi: onboard Broadcom over SDIO (brcmfmac) ----
-    # pi1/pi3 are 3B+ (CYW43455); pi2 is a plain 3B (CYW43430). The pinned
+    # pi1 is 3B+ (CYW43455); pi2 and pi3 are plain 3B (CYW43430 - pi3's
+    # board verified at onboarding 2026-12-21: devicetree model "Model B
+    # Rev 1.2", boot line brcmfmac43430). The pinned
     # kernel 6.18.68 builds BRCMFMAC=m for both chips; udev autoloads the
     # driver, so only the firmware must be installed. The shipped
     # raspberrypiWirelessFirmware set carries both chips' board-prefixed

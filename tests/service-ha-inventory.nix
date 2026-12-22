@@ -2,9 +2,9 @@
 # step 2, eval-time only - nothing built or run, no deployment).
 #
 # ACTIVE-topology model (hosts/ha-inventory.nix `active`): the shipped mesh
-# is the four enrolled members (hp, akos01, pi1, pi2); pi3 is a RESERVED
-# id, inactive. Tests here exercise:
-#   * actual four-node happy path (production IPs, gate green, config renders)
+# is all five enrolled members (hp, akos01, pi1, pi2, pi3 - pi3 activated
+# 2026-12-21 with its recorded address). Tests here exercise:
+#   * actual five-node happy path (production IPs, gate green, config renders)
 #   * fail-closed on an ACTIVE member with a missing / duplicate / invalid
 #     selected address (never silently dropped)
 #   * the future five-node mesh via the internal membersOverride seam
@@ -32,12 +32,14 @@
     hp = "100.92.36.52";
     akos01 = "100.83.255.5";
   };
-  # active witnesses as shipped in the inventory
+  # active witnesses as shipped in the inventory (all three since 2026-12-21)
   goodWitnesses = {
     pi1 = "100.77.244.21";
     pi2 = "100.107.55.82";
+    pi3 = "100.108.178.69";
   };
-  # the reserved third, for the future-five mesh
+  # stand-in third witness for the synthetic override meshes below
+  # (production pi3 is ACTIVE now; the seam keeps testing other shapes)
   futurePi3 = "100.64.99.73";
 
   mkNode = {
@@ -84,7 +86,7 @@
   evalOk = f: (builtins.tryEval f).success;
   nodeThrows = args: !(evalOk (mkNode args).config.system.build.toplevel.drvPath);
 
-  # ---- actual four-node happy path (pi3 inactive in the inventory) ----
+  # ---- actual five-node happy path (all members active in the inventory) ----
   witnessCfg = (mkNode {name = "pi1";}).config.MODULES.system.serviceHa;
   dataCfg = (mkNode {name = "hp";}).config.MODULES.system.serviceHa;
 
@@ -94,16 +96,17 @@
 
   countSub = needle: hay: (builtins.length (lib.splitString needle hay)) - 1;
 
-  # four-node mesh: 2 resources x 2 diskless witnesses => 4 "disk none",
-  # 2 resources x 2 data members => 4 "meta-disk internal", and NO pi3.
+  # five-node mesh: 3 diskless witnesses x 2 resources => 6 "disk none",
+  # 2 data members x 2 resources => 4 "meta-disk internal", pi3 rendered.
   render4 =
     countSub "disk none;" dataCfg.renderedConfig
-    == 4
+    == 6
     && countSub "meta-disk internal;" dataCfg.renderedConfig == 4
-    && countSub "pi3" dataCfg.renderedConfig == 0
+    && countSub "address ${goodWitnesses.pi3}:7790;" dataCfg.renderedConfig == 1
+    && countSub "address ${goodWitnesses.pi3}:7791;" dataCfg.renderedConfig == 1
     && countSub "address ${goodData.hp}:7790;" dataCfg.renderedConfig == 1
     && countSub "address ${goodWitnesses.pi1}:7791;" dataCfg.renderedConfig == 1
-    && countSub "hosts akos01 hp pi1 pi2;" dataCfg.renderedConfig == 2;
+    && countSub "hosts akos01 hp pi1 pi2 pi3;" dataCfg.renderedConfig == 2;
 
   # ---- fail-closed on a broken SELECTED (active) member ----
   # forcing toplevel.drvPath throws when an assertion fails, i.e. the exact
@@ -168,7 +171,7 @@
       };
     };
   };
-  # reserved-inactive pi3 must NOT block the four-node enable (shipped state)
+  # the shipped five-member inventory evaluates (pi3 active + recorded)
   inactiveDoesNotBlock = evalOk (
     (mkNode {name = "pi1";}).config.system.build.toplevel.drvPath
   );
@@ -274,10 +277,11 @@
     && c.MODULES.system.serviceHa.renderedConfig == "";
   names' = c: map (p: baseNameOf p) c.environment.systemPackages;
 
-  # ---- enabled path on the REAL production configs (four active nodes) ----
+  # ---- enabled path on the REAL production configs (five active nodes) ----
   # extendModules over the shipped nixosConfigurations enabling serviceHa.
-  # With the shipped inventory the gate is already green (pi3 inactive), so
-  # these are the PRODUCTION edges/ports/config - no synthetic IP needed.
+  # With the shipped inventory the gate is already green (all five active),
+  # so these are the PRODUCTION edges/ports/config - no synthetic IP needed.
+  # (hp/pi1 ship serviceHa.enable=false, hence the extendModules seam.)
   hpFull =
     (flake.nixosConfigurations.hp.extendModules {
       modules = [{MODULES.system.serviceHa.enable = true;}];
@@ -298,12 +302,13 @@
     "100.83.255.5" # akos01
     "100.77.244.21" # pi1
     "100.107.55.82" # pi2
-  ]; # the three OTHER active members (self hp excluded)
+    "100.108.178.69" # pi3 (enrolled + active since 2026-12-21)
+  ]; # the four OTHER active members (self hp excluded)
 
   dataEnabled =
     hpFull.services.drbd.enable
     && countSub "connection-mesh" hpFull.services.drbd.config == 2
-    && countSub "pi3" hpFull.services.drbd.config == 0 # reserved, not in mesh
+    && countSub "100.108.178.69" hpFull.services.drbd.config == 2 # pi3 in both resources
     && (hpFull.systemd.services.drbd.serviceConfig.ExecStartPre or "") != ""
     && lib.elem "tailscaled.service" hpFull.systemd.services.drbd.requires
     && lib.all (pt: lib.elem pt hpFull.networking.firewall.interfaces.tailscale0.allowedTCPPorts) [7790 7791]
@@ -321,8 +326,10 @@
     && piFull.networking.nftables.enable
     && countSub "100.83.255.5" piFull.networking.nftables.ruleset == 1
     && countSub "100.107.55.82" piFull.networking.nftables.ruleset == 1
+    && countSub "100.92.36.52" piFull.networking.nftables.ruleset == 1
+    && countSub "100.108.178.69" piFull.networking.nftables.ruleset == 1
     && countSub "priority -10" piFull.networking.nftables.ruleset == 1
-    && countSub "pi3" piFull.networking.nftables.ruleset == 0
+    && countSub "100.77.244.21" piFull.networking.nftables.ruleset == 0 # self never peers itself
     && piFull.services.drbd.config == hpFull.services.drbd.config # byte-identical
     && piFull.networking.firewall.interfaces.tailscale0.allowedTCPPorts == [7790 7791]
     && (piFull.systemd.services.drbd.serviceConfig.ExecStartPre or "") != ""

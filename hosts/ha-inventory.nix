@@ -24,10 +24,10 @@
 # TIEBREAKERS separately (RUNBOOK §4.4), not "N equal votes": both data
 # hosts up is quorate without any tiebreaker vote; after losing one data
 # host, the survivor retains quorum only with the majority of tiebreakers
-# connected on its side (both pi1+pi2 in the active 4-node mesh) and only
-# if it was previously quorate - tiebreaker votes never re-establish lost
-# quorum. A lone data host without tiebreaker majority can never become
-# the single current primary.
+# connected on its side (2 of the 3 active witnesses pi1+pi2+pi3 as of
+# 2026-12-21) and only if it was previously quorate - tiebreaker votes
+# never re-establish lost quorum. A lone data host without tiebreaker
+# majority can never become the single current primary.
 {nixosConfigurations}: {
   # Promoter preference lives in hosts/ha-placement.nix; this pair ordering
   # is the stable node-id assignment: preferred = id 0, standby = id 1.
@@ -66,10 +66,14 @@
     pi3 = {
       nodeId = 4;
       role = "witness";
-      # RESERVED id, deliberately deferred (2026-12-21): flip active=true
-      # AND record its enrolled address together when the card joins.
-      active = false;
-      ip = null;
+      active = true;
+      # Enrolled 2026-12-21 (RUNBOOK §4): owner flashed+booted the card; it
+      # self-enrolled pre-tagged (tag:server,tag:ha-witness, approved by the
+      # tailnet policy). Address recorded together with active=true, same
+      # doctrine as pi1/pi2. Tiebreaker pool is now 3 -> majority 2: the
+      # degraded survivor tolerates losing ONE witness (was 2-of-2, where a
+      # single witness dropout froze failover).
+      ip = "100.108.178.69";
     };
   };
 }
