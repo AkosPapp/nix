@@ -41,6 +41,24 @@ in {
       description = "Calendar schedule for the GC run (systemd.time(7)); Persistent=true catches up missed runs.";
     };
 
+    cachePruneDates = mkOption {
+      type = types.str;
+      default = "06:30";
+      example = "03:30";
+      description = ''
+        Calendar schedule for the fetcher-cache sweep, deliberately NOT the
+        same as `dates`. On 2026-12-22 nix-gc and nix-cache-prune both fired at
+        03:30 on the ZFS pool that hosts akos01's live DRBD zvols; the stacked
+        unlink storm starved DRBD metadata sync (`__drbd_md_sync` waits of
+        780s), aborted the omniroute ext4 journal and flapped drbd-reactor
+        quorum - a ~30 min outage for omniroute + vaultwarden at load 150.
+        Keep the two sweeps in different minutes so their I/O never overlaps.
+        The 06:30 default also sits clear of the quiet-hours band the other
+        night timers own: 00:12 pg-dump, 01:52 tmpfiles-clean, 04:24
+        docker-images-update, 05:10 foreign-snap-prune.
+      '';
+    };
+
     deleteOlderThan = mkOption {
       type = types.str;
       default = "1d";
@@ -64,6 +82,18 @@ in {
       persistent = true;
     };
 
+    # Idle I/O priority for both GC sweeps. The 2026-12-22 akos01 outage was
+    # default-priority unlink churn competing head-to-head with DRBD metadata
+    # writes on one ZFS pool; idle scheduling class means the kernel only
+    # dispatches this unit's I/O when nothing else is queued, so the sweep
+    # yields to the DRBD/zvol write path instead of contending with it.
+    # nix-gc.service is rendered by nixpkgs - setting just these two attrs is
+    # merge-safe, the rest of its serviceConfig comes from there.
+    systemd.services.nix-gc.serviceConfig = {
+      IOSchedulingClass = "idle";
+      Nice = 19;
+    };
+
     systemd.services.nix-cache-prune = mkIf cfg.cachePrune {
       description = "Prune stale nix fetcher cache dirs and broken auto-gcroots";
       # Separate unit rather than an extra ExecStart on nix-gc.service: nixpkgs
@@ -71,6 +101,9 @@ in {
       # the process - a chained second line would never run.
       serviceConfig = {
         Type = "oneshot";
+        # See the nix-gc override above for why (2026-12-22 akos01 outage).
+        IOSchedulingClass = "idle";
+        Nice = 19;
         ExecStart = pkgs.writeShellScript "nix-cache-prune" ''
           set -u
           # Fetcher/git cache dirs older than a week (dir mtime = last use).
@@ -90,9 +123,10 @@ in {
 
     systemd.timers.nix-cache-prune = mkIf cfg.cachePrune {
       wantedBy = ["timers.target"];
-      # Same schedule as the GC it accompanies; Persistent=true matches nix.gc.
+      # Persistent=true matches nix.gc; OnCalendar is intentionally its own
+      # option so the sweep never shares a minute with the store GC.
       timerConfig = {
-        OnCalendar = cfg.dates;
+        OnCalendar = cfg.cachePruneDates;
         Persistent = true;
       };
     };
